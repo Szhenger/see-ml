@@ -30,7 +30,8 @@
 
 name: Nightly
 
-# The shell named, as in ci.yml: `bash -eo pipefail` for every step (CR3 #144).
+# The shell named, as in ci.yml: `bash -eo pipefail` for every step (CR3 #144),
+# and for the shell the toolchain retry starts itself, which inherits neither.
 defaults:
   run:
     shell: bash
@@ -244,7 +245,7 @@ jobs:
             wget -T 30 -t 1 -qO- https://apt.llvm.org/llvm.sh | sudo bash -s -- 19 all
           }
           for i in 1 2 3; do
-            if timeout 120 bash -ec "$(declare -f attempt); attempt"; then
+            if timeout 120 bash -eo pipefail -c "$(declare -f attempt); attempt"; then
               exit 0
             fi
             echo "apt.llvm.org attempt $i failed; retrying" >&2
@@ -290,7 +291,7 @@ jobs:
             wget -T 30 -t 1 -qO- https://apt.llvm.org/llvm.sh | sudo bash -s -- 19 all
           }
           for i in 1 2 3; do
-            if timeout 120 bash -ec "$(declare -f attempt); attempt"; then
+            if timeout 120 bash -eo pipefail -c "$(declare -f attempt); attempt"; then
               exit 0
             fi
             echo "apt.llvm.org attempt $i failed; retrying" >&2
@@ -334,8 +335,28 @@ jobs:
           # timeout, 1200 s, outlived the job.
           ./build-fuzz/seeml_fuzz_formats -max_total_time=900 \
             -timeout=25 -rss_limit_mb=2048 \
-            -print_final_stats=1 corpus 2>&1 | tee fuzz.log
-          test "${PIPESTATUS[0]}" -eq 0
+            -print_final_stats=1 -print_coverage=1 corpus 2>&1 | tee fuzz.log
+          # The reach gate of ci.yml's fuzz-smoke, line for line (keep the
+          # two identical): a night that executes no accepted plan fails.
+          missed=0
+          gate() {  # $1: what it is; $2: the function, an extended regex
+            if ! grep -Eq "^COVERED_FUNC: hits: [1-9][0-9]* edges: [0-9]+/[0-9]+ $2(\[abi:[a-z0-9]+\])?\(" fuzz.log; then
+              echo "::error::the fuzzer never reached $1 ($2)"
+              grep -E " $2(\[abi:[a-z0-9]+\])?\(" fuzz.log | head -n 3 || true
+              missed=1
+            fi
+          }
+          gate "the execution of an accepted plan" '\(anonymous namespace\)::ExecuteOnce'
+          gate "the validator" 'seeml::update_rt::\(anonymous namespace\)::ValidateInstructionImpl'
+          gate "the train loop" 'seeml::update_rt::UpdateEngine::Train'
+          gate "the instruction dispatch" 'seeml::update_rt::UpdateEngine::ExecuteRange'
+          gate "a completed compile" 'seeml::update::AssemblePlan'
+          gate "the tokenizer section loader" 'seeml::tokenizer::ByteLevelBpe::Load'
+          gate "the JSONL reader" 'seeml::tokenizer::DocumentsFromJsonl'
+          gate "the text ingest" 'seeml::tokenizer::Ingest'
+          gate "the recipe file parser" 'seeml::update::recipe::ParseRecipeFile'
+          gate "the export report reader" 'seeml::update::ReadExportReport'
+          test "$missed" -eq 0
       - name: Keep the log's tail
         if: always()
         run: tail -n 400 fuzz.log > fuzz-tail.log || true
@@ -421,7 +442,7 @@ jobs:
             wget -T 30 -t 1 -qO- https://apt.llvm.org/llvm.sh | sudo bash -s -- 19 all
           }
           for i in 1 2 3; do
-            if timeout 120 bash -ec "$(declare -f attempt); attempt"; then
+            if timeout 120 bash -eo pipefail -c "$(declare -f attempt); attempt"; then
               exit 0
             fi
             echo "apt.llvm.org attempt $i failed; retrying" >&2

@@ -21,7 +21,10 @@ name: CI
 
 # Every run step names its shell: GitHub then runs `bash --noprofile --norc
 # -eo pipefail {0}`, so a failing producer fails its pipeline (CR3 #144, F00 /
-# F01); the unnamed default is `bash -e {0}`, errexit without pipefail.
+# F01); the unnamed default is `bash -e {0}`, errexit without pipefail. A
+# shell a step starts itself inherits neither option: the toolchain retry
+# names both (`bash -eo pipefail -c`), or a failed download piped into
+# `sudo bash` is a green attempt.
 defaults:
   run:
     shell: bash
@@ -116,7 +119,7 @@ jobs:
               wget -T 30 -t 1 -qO- https://apt.llvm.org/llvm.sh | sudo bash -s -- 19 all
           }
           for i in 1 2 3; do
-            if timeout 180 bash -ec "$(declare -f attempt); attempt"; then
+            if timeout 180 bash -eo pipefail -c "$(declare -f attempt); attempt"; then
               exit 0
             fi
             echo "toolchain install attempt $i failed; retrying" >&2
@@ -142,20 +145,22 @@ jobs:
         run: sh build/build.sh
       - name: Run every suite
         run: |
+          # `|| fail=1` on the pipeline itself: a red suite is recorded
+          # (pipefail gives the pipeline the suite's status) and errexit
+          # does not end the loop, so the suites after it still run.
           fail=0
           for t in build/seeml_*_test; do
             echo "== $t"
-            "$t" 2>&1 | tee -a suites.log
-            test "${PIPESTATUS[0]}" -eq 0 || fail=1
+            "$t" 2>&1 | tee -a suites.log || fail=1
           done
           exit $fail
       # Review 2026-11-25: a skipped C++ test is reported and counted, and
       # nothing acted on it — a macOS image with no Metal device would turn
       # the whole Metal suite into skips under a green check. On macOS the
-      # one skip this runner is known to take is the relaxed-GEMM test (its
-      # paravirtual GPU has no Metal 4 tensor-op library); any other is a
-      # failure.
-      - name: No Metal test skipped but the relaxed-kernel one (macOS)
+      # one reason this runner is known to skip for is the relaxed-GEMM
+      # tests' (its paravirtual GPU has no Metal 4 tensor-op library); any
+      # other is a failure.
+      - name: No Metal test skipped but the relaxed-kernel ones (macOS)
         if: runner.os == 'macOS'
         run: |
           grep -E '^\[  SKIPPED \] [A-Za-z0-9_]+\.[A-Za-z0-9_]+: ' suites.log > skips.log || true
@@ -187,7 +192,6 @@ jobs:
       - name: seeml-bench rows carry the runtime screen
         run: |
           python3 -m unittest discover -s test/tool -p 'bench_runtime_test.py' -v 2>&1 | tee bench_rt.log
-          test "${PIPESTATUS[0]}" -eq 0
           ! grep -q "skipped" bench_rt.log
       # S8 #154: every built tool exits 2 on a bad command line and keeps 1
       # for work that failed. All six tools exist in this job (the e2e job
@@ -195,7 +199,6 @@ jobs:
       - name: The tools' exit-code contract (all six, nothing skipped)
         run: |
           python3 -m unittest discover -s test/tool -p 'cli_exit_codes_test.py' -v 2>&1 | tee cli_exit.log
-          test "${PIPESTATUS[0]}" -eq 0
           ! grep -q "skipped" cli_exit.log
 
   # --- Determinism: identical bits at every pool width -----------------------
@@ -233,7 +236,7 @@ jobs:
             wget -T 30 -t 1 -qO- https://apt.llvm.org/llvm.sh | sudo bash -s -- 19 all
           }
           for i in 1 2 3; do
-            if timeout 180 bash -ec "$(declare -f attempt); attempt"; then
+            if timeout 180 bash -eo pipefail -c "$(declare -f attempt); attempt"; then
               exit 0
             fi
             echo "apt.llvm.org attempt $i failed; retrying" >&2
@@ -293,7 +296,7 @@ jobs:
             wget -T 30 -t 1 -qO- https://apt.llvm.org/llvm.sh | sudo bash -s -- 19 all
           }
           for i in 1 2 3; do
-            if timeout 180 bash -ec "$(declare -f attempt); attempt"; then
+            if timeout 180 bash -eo pipefail -c "$(declare -f attempt); attempt"; then
               exit 0
             fi
             echo "apt.llvm.org attempt $i failed; retrying" >&2
@@ -348,7 +351,7 @@ jobs:
             wget -T 30 -t 1 -qO- https://apt.llvm.org/llvm.sh | sudo bash -s -- 19 all
           }
           for i in 1 2 3; do
-            if timeout 180 bash -ec "$(declare -f attempt); attempt"; then
+            if timeout 180 bash -eo pipefail -c "$(declare -f attempt); attempt"; then
               exit 0
             fi
             echo "apt.llvm.org attempt $i failed; retrying" >&2
@@ -375,7 +378,6 @@ jobs:
           ./build-fuzz/seeml_fuzz_formats -max_total_time=90 \
             -timeout=25 -rss_limit_mb=2048 \
             -print_final_stats=1 -print_coverage=1 corpus 2>&1 | tee fuzz.log
-          test "${PIPESTATUS[0]}" -eq 0
           # The gate names what must be reached (CR3 #208): a function is
           # reached when libFuzzer prints it COVERED with non-zero hits.
           # The gate this replaces grepped "COVERED_FUNC.*runtime/", which
@@ -416,7 +418,6 @@ jobs:
           cmake --build build-fuzz -j "$(nproc)" --target seeml_fuzz_replay_test
           SEEML_FUZZ_MUTATIONS=2048 ./build-fuzz/seeml_fuzz_replay_test \
             --filter=PlanOperandEdits 2>&1 | tee -a fuzz.log
-          test "${PIPESTATUS[0]}" -eq 0
       - name: Keep the log's tail
         if: failure() || cancelled()
         run: tail -n 400 fuzz.log > fuzz-tail.log || true
@@ -476,7 +477,7 @@ jobs:
             wget -T 30 -t 1 -qO- https://apt.llvm.org/llvm.sh | sudo bash -s -- 19 all
           }
           for i in 1 2 3; do
-            if timeout 180 bash -ec "$(declare -f attempt); attempt"; then
+            if timeout 180 bash -eo pipefail -c "$(declare -f attempt); attempt"; then
               exit 0
             fi
             echo "apt.llvm.org attempt $i failed; retrying" >&2
@@ -510,7 +511,8 @@ jobs:
       # The exporter suite runs after the build so its compile check (the
       # HF import must be a model the compiler accepts) runs, not skips
       # (F36). Below, every tool suite on the job that has NumPy, torch and
-      # the built tools (N45): a skip that names one of those is a failure.
+      # the built tools (N45): any skip but the ones listed there is a
+      # failure.
       - name: Exporter suite with torch (oracles, golden digests, the compile check)
         run: python3 -m unittest discover -s test/tool -p 'export_model_test.py' -v
       # The frontier executor's differential suite (P4, #78): a second,
@@ -523,12 +525,35 @@ jobs:
       # granted, refused, voided by a recompile, enforced by pack_update.py.
       - name: Numerics certifier suite
         run: python3 -m unittest discover -s test/tool -p 'certify_numerics_test.py' -v
-      - name: Every tool suite, with nothing this job provides skipped
+      - name: Every tool suite, with no skip but the ones this job is known to take
         run: |
           python3 -m unittest discover -s test/tool -p '*_test.py' -v 2>&1 | tee tools.log
-          test "${PIPESTATUS[0]}" -eq 0
-          if grep -E "skipped .*(NumPy|PyTorch|no built|no seeml|seeml-abi|C\+\+ (driver|toolchain)|transformers not installed|needs tokenizers \(tier 2\)|needs torch, transformers|tier 2: needs torch)" tools.log; then
-            echo "::error::a tool test skipped for a dependency this job installs"
+          # An allow-list, so a reason nobody listed here fails. Each line
+          # is the whole reason, as unittest prints it (its repr), of a skip
+          # this job takes for what it does not have: a seeml-bench (no
+          # SEEML_BENCH build), a Metal device, a cached SmolLM-135M
+          # checkpoint and the frontier run's corpus.
+          cat > allowed-skips.txt <<'EOF'
+          skipped 'seeml-bench absent \(a SEEML_BENCH=1 build links it\)'$
+          skipped "Metal is Apple's"$
+          skipped "the Metal backend is Apple's"$
+          skipped 'this host has no Metal device'$
+          skipped ['"]no Metal device: .*['"]$
+          skipped 'tier 2: needs the `tokenizers` package and a cached SmolLM-135M checkpoint \(~/\.cache/huggingface\)'$
+          skipped 'tier 2: needs the cached SmolLM-135M checkpoint, `tokenizers`, the built compiler and the 2026-09-22 frontier corpus \(SEEML_FRONTIER_DIR\)'$
+          EOF
+          grep -E "skipped ['\"]" tools.log > tool-skips.log || true
+          if grep -Evf allowed-skips.txt tool-skips.log; then
+            echo "::error::a tool test skipped for a reason this job is not known to skip for"
+            exit 1
+          fi
+          # Every skip unittest counted is a line judged above: a skip
+          # printed in a form the grep does not read is not a pass.
+          counted=$(grep -E '^OK( \(.*\))?$' tools.log | tail -n 1 |
+            sed -n 's/.*skipped=\([0-9][0-9]*\).*/\1/p')
+          judged=$(grep -c . tool-skips.log || true)
+          if [ "$judged" -ne "${counted:-0}" ]; then
+            echo "::error::unittest counted ${counted:-0} skips, the gate read $judged"
             exit 1
           fi
       - name: Compile the plan and build the emitted package
@@ -802,7 +827,7 @@ jobs:
             wget -T 30 -t 1 -qO- https://apt.llvm.org/llvm.sh | sudo bash -s -- 19 all
           }
           for i in 1 2 3; do
-            if timeout 180 bash -ec "$(declare -f attempt); attempt"; then
+            if timeout 180 bash -eo pipefail -c "$(declare -f attempt); attempt"; then
               exit 0
             fi
             echo "apt.llvm.org attempt $i failed; retrying" >&2
@@ -831,7 +856,6 @@ jobs:
           # was written, and its `! grep skipped` turned the ImportError into a
           # pass until F00 made the pipe's status count.
           python -W error -m unittest discover -s test/tool -p formats_test.py -v 2>&1 | tee seam.log
-          test "${PIPESTATUS[0]}" -eq 0
           if grep -q "skipped" seam.log; then
             echo "::error::a seam test skipped — the tools this job builds were not found"
             exit 1
