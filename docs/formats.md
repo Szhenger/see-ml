@@ -118,7 +118,7 @@ special[num_special]: u32 id              split before the pattern, longest matc
 
 The fixed head, through `chat_template_len`, is 52 bytes. The core implements one family — byte-level BPE with the GPT-2 pattern, optionally after the Digits splitter, special tokens first — and both planes refuse every other construct by name: the exporter writes no normalizer, explicit `Split` pattern, byte fallback, unknown token or non-BPE model, and the reader takes no kind, pre-tokenizer or flag it does not run. The encoder is proven against the reference tokenizer at export (`tool/export_model.py --tokenizer-parity`, over `test/fixtures/tokenizer/adversarial.txt`, through `seeml-tokenize`), and the vocabulary must be the embedding table's rows and the head's width.
 
-## SDS — SeeML Dataset (`.sds`, v3)
+## SDS — SeeML Dataset (`.sds`, v4)
 
 The corpus container — deliberately the simplest format in the family, because a dataset is just samples:
 
@@ -150,9 +150,9 @@ A 40-byte header (64 from v3), then fixed-size records — so sample k lives at 
 - a negative token id, an unknown flag bit, a mask without token records, a nonzero reserved word;
 - under a plan bound to a tokenizer (v22), a corpus naming another section, whose ids would mean other strings (one naming none is taken on its geometry).
 
-## SEEU — Update Plan (`.seeu`, v27)
+## SEEU — Update Plan (`.seeu`, v28)
 
-The star of the show: the fully compiled update. One file holds four instruction streams — **train**, **eval** (forward and loss, for the validation gate), **merge**, and under gradient accumulation **step** (the optimizer alone; train then computes gradients only) — with the frozen weights (*rodata*), the initial image of the arena's persistent segment, and the emit table. A `PlanHeader` at offset 0 addresses every section, each 64-byte aligned; the definition is `source/plan/schema.h` (currently v27).
+The star of the show: the fully compiled update. One file holds four instruction streams — **train**, **eval** (forward and loss, for the validation gate), **merge**, and under gradient accumulation **step** (the optimizer alone; train then computes gradients only) — with the frozen weights (*rodata*), the initial image of the arena's persistent segment, and the emit table. A `PlanHeader` at offset 0 addresses every section, each 64-byte aligned; the definition is `source/plan/schema.h` (currently v28).
 
 ### The header
 
@@ -222,7 +222,7 @@ Every instruction is exactly 64 bytes — one cache line:
 u16 opcode | u16 flags | u32 imm | u64 in[4] | u64 out[3]
 ```
 
-`in[]` holds tensor refs, `out[]` dimensions (a GEMM's M, N, K) and further refs. `seeml-seeu-dump --instrs` prints a plan's streams with the 59 opcodes' names ([usage.md](usage.md)):
+`in[]` holds tensor refs, `out[]` dimensions (a GEMM's M, N, K) and further refs. `seeml-seeu-dump --instrs` prints a plan's streams with the 61 opcodes' names ([usage.md](usage.md)):
 
 ```
  0 nop                      1 gemm.nn                  2 gemm.nt
@@ -244,7 +244,8 @@ u16 opcode | u16 flags | u32 imm | u64 in[4] | u64 out[3]
 48 attn.dq.tiled           49 attn.dk.tiled           50 attn.dv.tiled
 51 softmax_xent_masked.fwd 52 softmax_xent_masked.bwd 53 sqnorm.accum
 54 clip.global             55 segment.starts          56 attn.fwd.seg
-57 attn.fwd.tiled.seg      58 adamw8.step
+57 attn.fwd.tiled.seg      58 adamw8.step             59 ctx_kl.fwd
+60 ctx_kl.bwd
 ```
 
 `source/plan/instruction.h` lists each opcode's operands. The encodings a decoder cannot guess:

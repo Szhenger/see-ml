@@ -236,6 +236,47 @@ class ReaderTest(unittest.TestCase):
         self.assertEqual(bytes(short.initial_arena()[:17]),
                          b"\7" * 8 + bytes(9))
 
+    def test_refuses_the_ctx_kl_words_the_device_refuses(self):
+        """Context distillation (v28): the pair's words as the validator
+        holds them — T finite in [1e-3, 1e3], the scale finite and
+        positive, 1 <= k <= min(256, C) — and the loader's scan: every
+        59/60 names one class count and one temperature."""
+        bits, nan = fx.f32_bits, float("nan")
+
+        def ctx(op, t=1.5, scale=2.25, k=2, c=4, rows=1, **header):
+            word = bits(scale) << 32 | bits(t)
+            return (op, 0, (0, 16, 32, 48), (rows << 32 | c, word, k))
+
+        def plan(*ops, **header):
+            return fx.Plan(assemble(256, train=list(ops), **header))
+        for op in (59, 60):
+            for ok in ({}, {"t": 1e-3}, {"t": 1e3}, {"k": 4}, {"k": 1},
+                       {"k": 256, "c": 300}):
+                plan(ctx(op, **ok))
+            for bad, says in (
+                    ({"t": 0.0}, "temperature"), ({"t": nan}, "temperature"),
+                    ({"t": 1e4}, "temperature"), ({"t": -1.5}, "temperature"),
+                    ({"scale": 0.0}, "loss scale"),
+                    ({"scale": nan}, "loss scale"),
+                    ({"scale": -2.25}, "loss scale"),
+                    ({"k": 0}, "top-k"), ({"k": 5}, "top-k"),
+                    ({"k": 257, "c": 300}, "top-k"),
+                    ({"k": 1 << 32 | 2}, "top-k")):
+                with self.subTest(op=op, **bad), \
+                        self.assertRaisesRegex(fx.PlanError, says):
+                    plan(ctx(op, **bad))
+            with self.assertRaisesRegex(fx.PlanError, "pre-v28"):
+                plan(ctx(op), version=27)
+        both = plan(ctx(59), ctx(60))
+        self.assertEqual((both.soft_classes, both.soft_temperature_bits),
+                         (4, bits(1.5)))
+        self.assertEqual((plan().soft_classes, plan().soft_temperature_bits),
+                         (0, 0))
+        with self.assertRaisesRegex(fx.PlanError, "class count"):
+            plan(ctx(59), ctx(60, c=5))
+        with self.assertRaisesRegex(fx.PlanError, "temperature"):
+            plan(ctx(59), ctx(60, t=2.0))
+
     def test_refuses_the_immediates_the_device_refuses(self):
         """CR1 #142's validator and load-contract rules, held by the reader
         too: a plan the device refuses neither trains nor diffs here."""
@@ -566,6 +607,22 @@ class InterpreterSelfCheck(unittest.TestCase):
             lambda dy, x, dx, y: [(16, 0, (4 * (sc + 32), 4 * (sc + 64),
                                            4 * dy, 4 * dx), (nc, word, 0))],
             rng.standard_normal(n), target, tol=5e-3)
+        # Context distillation (v28): the sparse teacher staged as the
+        # label block — labels, ids, probs, rest — with a zero slot.
+        soft, k = sc + 96, 2
+        probs = np.array([[0.5, 0.2], [0.6, 0.0], [0.3, 0.3]], "<f4")
+        block = np.concatenate([
+            labels, np.array([[1, 4], [0, 2], [3, 1]], "<i4").view("<f4")
+            .ravel(), probs.ravel(),
+            (1.0 - probs.astype(np.float64).sum(1)).astype("<f4")])
+        word = fx.f32_bits(2.25) << 32 | fx.f32_bits(1.5)  # T = 1.5
+        self.check_vjp(          # ctx-kl against the staged sparse teacher
+            n, 1,
+            scalar(59, lambda x, y: (4 * x, 4 * soft, 4 * y, 4 * (sc + 32)),
+                   (nc, word, k)),
+            lambda dy, x, dx, y: [(60, 0, (4 * (sc + 32), 4 * soft, 4 * dy,
+                                           4 * dx), (nc, word, k))],
+            rng.standard_normal(n), {soft: block}, tol=5e-3)
 
     def test_a_confidently_wrong_row_reports_its_own_loss(self):
         # Review 2026-11-25: the loss family read -log(max(p, 1e-12)), so a

@@ -253,5 +253,126 @@ class CtxKlReference(unittest.TestCase):
                           np.array([0.0]), 1.0)
 
 
+
+@unittest.skipIf(np is None, "NumPy not installed")
+class CtxKlInterpreter(unittest.TestCase):
+    """Opcodes 59/60 in the interpreter: the reference above, reading the
+    staged block (labels, ids, probs, rest — structure of arrays)."""
+
+    ROWS, CLASSES, T = 3, 6, 1.7
+
+    def plan_and_block(self, k, rng):
+        """A train program of 59 then 60 over one random batch, and the
+        values to stage: logits at 0, the block at `soft`, the seed."""
+        from frontier_exec_test import assemble
+        n, c, t = self.ROWS, self.CLASSES, self.T
+        p = softmax(rng.standard_normal((n, c)) * 2.0)
+        ids, probs, rest = sparse(p, k)
+        block = np.concatenate([
+            np.zeros(n, "<i4").view("<f4"), ids.astype("<i4").view("<f4")
+            .ravel(), probs.astype("<f4").ravel(), rest.astype("<f4")])
+        nc, word = n << 32 | c, fx.f32_bits(t * t) << 32 | fx.f32_bits(t)
+        # logits | q | dlogits | loss | seed | the block (bytes)
+        q, d, loss = 4 * n * c, 8 * n * c, 12 * n * c
+        seed, soft = loss + 4, loss + 8
+        size = soft + block.nbytes
+        plan = fx.Plan(assemble(size, train=[
+            (59, 0, (0, soft, loss, q), (nc, word, k)),
+            (60, 0, (q, soft, seed, d), (nc, word, k))]))
+        values = {0: rng.standard_normal(n * c).astype("<f4").tobytes(),
+                  soft: block.tobytes(), seed: np.float32(1.0).tobytes()}
+        return plan, values, (loss, d), (ids, probs, rest)
+
+    def run_plan(self, plan, values, backend):
+        ex = fx.Executor(plan, backend)
+        for off, raw in values.items():
+            ex.mem.stage(off, raw)
+        ex.execute("train")
+        return np.frombuffer(ex.mem.export(), "<f4").astype(np.float64)
+
+    def test_59_and_60_are_the_reference(self):
+        rng = np.random.default_rng(43)
+        n, c, t = self.ROWS, self.CLASSES, self.T
+        for k in (2, c):
+            plan, values, (loss, d), (ids, probs, rest) = \
+                self.plan_and_block(k, rng)
+            out = self.run_plan(plan, values, fx.NumpyBackend("float64"))
+            z = np.frombuffer(values[0], "<f4").astype(np.float64).reshape(
+                n, c)
+            x = fx.NumpyBackend("float64")
+            want, q, _ = fx.ctx_kl_forward(
+                x, z, ids, probs.astype("<f4"), rest.astype("<f4"), t, t * t)
+            self.assertAlmostEqual(out[loss // 4], float(want[0]),
+                                   delta=1e-6 * float(want[0]))
+            # The backward reads the STORED (f32) q, as the kernel does.
+            grad = fx.ctx_kl_backward(
+                x, q.astype("<f4").astype(np.float64), ids,
+                probs.astype("<f4"), rest.astype("<f4"), t, t * t,
+                np.array([1.0]))
+            np.testing.assert_allclose(out[d // 4:d // 4 + n * c],
+                                       grad.ravel(),
+                                       atol=1e-7 * np.abs(grad).max())
+
+    def test_k_equal_c_through_the_interpreter_is_15_and_16(self):
+        from frontier_exec_test import assemble
+        rng = np.random.default_rng(47)
+        n, c, t = self.ROWS, self.CLASSES, self.T
+        plan, values, (loss, d), (ids, probs, rest) = self.plan_and_block(
+            c, rng)
+        sparse_out = self.run_plan(plan, values, fx.NumpyBackend("float64"))
+        # The same teacher as logits: log p, whose softmax at T is p ** (1/T)
+        # renormalized — so stage T log p, whose softmax at T is p.
+        p = np.zeros((n, c))
+        p[np.arange(n)[:, None], ids] = probs
+        nc, word = n << 32 | c, fx.f32_bits(t * t) << 32 | fx.f32_bits(t)
+        size = 4 * (6 * n * c + 2)
+        y, ps, pt = 4 * n * c, 4 * (2 * n * c + 1), 4 * (3 * n * c + 1)
+        lo, seed, dd = 4 * (2 * n * c), 4 * (4 * n * c + 1), 4 * (5 * n * c + 2)
+        dense = fx.Plan(assemble(size, train=[
+            (15, 0, (0, y, lo, ps), (pt, nc, word)),
+            (16, 0, (ps, pt, seed, dd), (nc, word, 0))]))
+        dense_out = self.run_plan(dense, {
+            0: values[0], y: (t * np.log(p)).astype("<f4").tobytes(),
+            seed: np.float32(1.0).tobytes()}, fx.NumpyBackend("float64"))
+        self.assertAlmostEqual(sparse_out[loss // 4], dense_out[lo // 4],
+                               delta=1e-5 * dense_out[lo // 4])
+        grad = sparse_out[d // 4:d // 4 + n * c]
+        np.testing.assert_allclose(grad, dense_out[dd // 4:dd // 4 + n * c],
+                                   atol=1e-5 * np.abs(grad).max())
+
+    def test_float32_and_torch_agree_with_float64(self):
+        rng = np.random.default_rng(53)
+        plan, values, (loss, d), _ = self.plan_and_block(2, rng)
+        exact = self.run_plan(plan, values, fx.NumpyBackend("float64"))
+        backends = [fx.NumpyBackend("float32")]
+        try:
+            backends.append(fx.TorchBackend("cpu"))
+        except ImportError:
+            pass
+        span = self.ROWS * self.CLASSES
+        for backend in backends:
+            with self.subTest(backend=backend.name):
+                out = self.run_plan(plan, values, backend)
+                self.assertAlmostEqual(out[loss // 4], exact[loss // 4],
+                                       delta=1e-5 * exact[loss // 4])
+                np.testing.assert_allclose(
+                    out[d // 4:d // 4 + span], exact[d // 4:d // 4 + span],
+                    atol=1e-5 * np.abs(exact[d // 4:d // 4 + span]).max())
+
+    def test_the_certifier_measures_59_as_a_site(self):
+        # The relaxed arm dispatches a site on its DryMemory: 59 reads the
+        # block through it and is measured under its own name.
+        import certify_numerics as cn
+        rng = np.random.default_rng(59)
+        plan, values, _, _ = self.plan_and_block(2, rng)
+        ex = cn.LockstepExecutor(plan, 8)
+        for off, raw in values.items():
+            ex.mem.stage(off, raw)
+        ex.execute("train")
+        self.assertEqual(ex.sites["ctx_kl.fwd"]["instances"], 1)
+        self.assertLess(ex.sites["ctx_kl.fwd"]["observed_rel"], 1e-5)
+        self.assertNotIn("ctx_kl.bwd", ex.sites)
+
+
 if __name__ == "__main__":
     unittest.main()

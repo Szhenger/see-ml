@@ -85,7 +85,7 @@ SMF_PREAMBLE = Layout("SmfPreamble", [
 # --- SDS: the corpus container (runtime/pipeline/dataset.h) --------------------
 
 SDS_MAGIC = 0x31534453  # "SDS1"
-SDS_VERSION = 3         # v3: tokenizer hash + flags (a per-position loss mask)
+SDS_VERSION = 4         # v4: a sparse teacher per position (soft labels)
 SDS_MIN_VERSION = 1
 SDS_LABEL_KIND_MAX = 2  # 0 none, 1 class index (i32), 2 float vector
 SDS_HEADER = Layout("SdsHeader", [
@@ -101,6 +101,12 @@ SDS_HEADER_V3_TAIL = Layout("SdsHeaderV3Tail", [
     ("reserved1", "Q")])
 SDS_HEADER_BYTES_V3 = SDS_HEADER.size + SDS_HEADER_V3_TAIL.size
 SDS_FLAG_MASKED = 1
+# v4 (context distillation): every token record carries the teacher's
+# next-token distribution per position — k ids, their probabilities and the
+# rest mass — after its tokens; the v3 tail's reserved words become soft_k
+# (reserved0) and the temperature's f32 bits (reserved1, high half zero).
+SDS_FLAG_SOFT_LABELS = 2
+SDS_SOFT_K_MAX = 256
 
 
 def sds_header_bytes(version: int) -> int:
@@ -111,6 +117,12 @@ def sds_header_bytes(version: int) -> int:
 def sds_mask_bytes(seq_len: int) -> int:
     """Bytes of a masked token record's u8 mask[S], padded to 4."""
     return (seq_len + 3) & ~3
+
+
+def sds_soft_bytes(seq_len: int, k: int) -> int:
+    """Bytes of a soft record's teacher block: i32 ids[S*k], f32 probs[S*k],
+    f32 rest[S] (SdsSoftBytes)."""
+    return 8 * seq_len * k + 4 * seq_len
 
 # --- SMTK: the SMF tokenizer section (source/tokenizer/tokenizer_format.h) ------
 
@@ -129,11 +141,12 @@ SMTK_HEAD = Layout("SmtkHead", [
 # --- SEEU: the update plan (source/plan/schema.h, instruction.h) -------------
 
 SEEU_MAGIC = 0x55454553  # "SEEU"
-SEEU_VERSION = 27
+SEEU_VERSION = 28
 SEEU_GLOBAL_CLIP_VERSION = 24  # kSqNormAccum, kClipGlobal (#190)
 SEEU_SEGMENT_MASK_VERSION = 25  # kSegmentStarts, kAttnFwdSeg (#191)
 SEEU_TILED_SEGMENT_MASK_VERSION = 26  # kAttnFwdTiledSeg (#191 step 2)
 SEEU_INT8_MOMENTS_VERSION = 27  # kAdamW8Step, the quantized ledger line (#192)
+SEEU_CTX_KL_VERSION = 28  # kCtxKlFwd/Bwd over the staged sparse teacher
 # 8-bit moments (source/plan/instruction.h, plan v27): the block, the floor,
 # the level tables as f32 bits (m and v share them) and the dither's integer
 # hash, held to the manifest's.
@@ -240,7 +253,7 @@ OPCODES = {
     50: "attn.dv.tiled", 51: "softmax_xent_masked.fwd",
     52: "softmax_xent_masked.bwd", 53: "sqnorm.accum", 54: "clip.global",
     55: "segment.starts", 56: "attn.fwd.seg", 57: "attn.fwd.tiled.seg",
-    58: "adamw8.step",
+    58: "adamw8.step", 59: "ctx_kl.fwd", 60: "ctx_kl.bwd",
 }
 # The tiled family's stats row: [row max, 1/denominator, delta, start] —
 # the fourth float is the row's document start since v26 (0 unmasked).
@@ -432,6 +445,9 @@ def check_against(abi: Dict[str, Any]) -> List[str]:
     same("sds.header_bytes_v3", SDS_HEADER_BYTES_V3, sds["header_bytes_v3"])
     same("sds.flag_masked", SDS_FLAG_MASKED, sds["flag_masked"])
     same("sds.label_kind_max", SDS_LABEL_KIND_MAX, sds["label_kind_max"])
+    same("sds.flag_soft_labels", SDS_FLAG_SOFT_LABELS,
+         sds.get("flag_soft_labels"))
+    same("sds.soft_k_max", SDS_SOFT_K_MAX, sds.get("soft_k_max"))
     smtk = abi.get("smtk")
     if smtk is None:
         bad.append("smtk: not in the manifest")

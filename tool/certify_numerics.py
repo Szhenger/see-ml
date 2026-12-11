@@ -249,6 +249,9 @@ SITES = {
     # The masked tiled forward (v26, #191 step 2) is its own site: a
     # certificate that priced the unmasked forward does not cover it.
     57: "attn.fwd.tiled.seg",
+    # The context-distillation forward (v28) reduces each row's softmax
+    # denominator, its rest mass and the batch's brackets in float64.
+    59: "ctx_kl.fwd",
 }
 # The optimizer steps reduce only when they carry a fused clip (plan v12,
 # threshold bits in out[1]): then the gradient norm is theirs. The 8-bit
@@ -265,7 +268,7 @@ NOT_SITES = frozenset({
     1, 2, 3, 4, 29, 30, 43, 44,   # the GEMMs: float32 accumulations
     5, 6, 9, 19, 20, 21, 42, 46,  # elementwise maps, fill, copy, accumulate
     7, 8, 22, 23, 24, 25,         # activations
-    12, 14, 16, 52,               # loss backwards: scale the forward's rows
+    12, 14, 16, 52, 60,           # loss backwards: scale the forward's rows
     33, 34, 45,                   # rotary embeddings and their table
     37, 39, 40,                   # cached attention dV / dQ / dK: float32
                                   # products, as the GEMMs are

@@ -419,6 +419,8 @@ class Plan:
                     blob[off:off + count * _INSTRUCTION.size])]
         self.grad_accum = max(1, self.grad_accum_steps)
         self._check_immediates()
+        self.soft_classes, self.soft_temperature_bits = \
+            self._scan_soft_teacher()
         # v18 / v20: the instructions a certified relaxed kernel may run —
         # all of them, and the frozen-weight GEMMs among them.
         relaxed = [i for name in ("train", "step") for i in self.sections[name]
@@ -486,6 +488,8 @@ class Plan:
                     if hi and not positive(hi):
                         raise PlanError(f"{where}: the kl_distill loss scale "
                                         "must be a finite positive float")
+                if op in (59, 60):
+                    self._check_ctx_kl(ins, where, positive)
                 if op in (29, 30):
                     self._check_q8_scales(ins, where, positive)
                 # The accumulating GEMM's alpha (in[3], low word): finite,
@@ -521,6 +525,42 @@ class Plan:
                     self._check_imm_word(ins, where)
                 if op == 46:
                     self._check_fused_immediates(ins, where)
+
+    def _check_ctx_kl(self, ins, where, positive):
+        """The ctx-kl pair's words (v28): T finite in [1e-3, 1e3], the loss
+        scale (written as T^2) finite and positive, k in [1, 256] and at
+        most C."""
+        if self.version < formats.SEEU_CTX_KL_VERSION:
+            raise PlanError(f"{where}: context-distillation opcode "
+                            f"{ins.opcode} in a pre-v"
+                            f"{formats.SEEU_CTX_KL_VERSION} plan")
+        _, c, t, _, k = ctx_kl_words(ins)
+        if not (math.isfinite(t) and f32(formats.KL_TEMPERATURE_MIN) <= t <=
+                f32(formats.KL_TEMPERATURE_MAX)):
+            raise PlanError(f"{where}: the ctx_kl temperature must be a "
+                            "finite float in [1e-3, 1e3]")
+        if not positive(ins.out[1] >> 32):
+            raise PlanError(f"{where}: the ctx_kl loss scale must be a "
+                            "finite positive float")
+        if not 1 <= k <= min(formats.SDS_SOFT_K_MAX, c):
+            raise PlanError(f"{where}: the ctx_kl top-k {k} is not in [1, "
+                            f"min({formats.SDS_SOFT_K_MAX}, C = {c})]")
+
+    def _scan_soft_teacher(self):
+        """The loader's scan (A2): every 59/60 of every program names one
+        class count C — the bound on the corpus's soft ids — and one
+        temperature, which the corpus's teacher must have used. (0, 0)
+        for a plan without the pair."""
+        words = {(hi_lo(i.out[0])[1], i.out[1] & 0xFFFFFFFF)
+                 for name in SECTIONS for i in self.sections[name]
+                 if i.opcode in (59, 60)}
+        if len({c for c, _ in words}) > 1:
+            raise PlanError(f"{self.path}: the ctx-kl instructions disagree "
+                            "on the class count")
+        if len({t for _, t in words}) > 1:
+            raise PlanError(f"{self.path}: the ctx-kl instructions disagree "
+                            "on the temperature")
+        return next(iter(words)) if words else (0, 0)
 
     def _check_imm_word(self, ins, where):
         """The imm word, as the device validator holds it: a normalization
@@ -1967,6 +2007,39 @@ def ctx_kl_backward(x, q, ids, probs, rest, temperature, scale, seed):
     return seed * (scale / (n * temperature)) * (q - target)
 
 
+def ctx_kl_words(ins):
+    """(N, C, T, scale, k) of opcode 59 or 60: out[0] = N<<32 | C, out[1] =
+    the loss scale's f32 bits<<32 | T's, out[2] = k."""
+    n, c = hi_lo(ins.out[0])
+    hi, lo = hi_lo(ins.out[1])
+    return n, c, bits_f32(lo), bits_f32(hi), int(ins.out[2])
+
+
+def soft_block(m, ref, n, k):
+    """The staged teacher block (label_kind 3) at `ref` as host arrays:
+    after the N labels, i32 ids [N, k], f32 probs [N, k], f32 rest [N] —
+    structure of arrays over the batch rows."""
+    ids = m.read_host(ref + 4 * n, n * k, "<i4").reshape(n, k)
+    probs = m.read_host(ref + 4 * n * (1 + k), n * k, "<f4").reshape(n, k)
+    rest = m.read_host(ref + 4 * n * (1 + 2 * k), n, "<f4")
+    return ids, probs, rest
+
+
+def _ctx_kl_fwd(m, x, ins, step):
+    n, c, t, scale, k = ctx_kl_words(ins)
+    loss, q, _ = ctx_kl_forward(x, m.read(ins.src[0], (n, c)),
+                                *soft_block(m, ins.src[1], n, k), t, scale)
+    m.write(ins.src[3], q)
+    m.write(ins.src[2], loss)
+
+
+def _ctx_kl_bwd(m, x, ins, step):
+    n, c, t, scale, k = ctx_kl_words(ins)
+    m.write(ins.src[3], ctx_kl_backward(
+        x, m.read(ins.src[0], (n, c)), *soft_block(m, ins.src[1], n, k), t,
+        scale, m.read(ins.src[2], (1,))))
+
+
 def _sgd(m, x, ins, step):
     n = (ins.out[0],)
     p, g = m.read(ins.src[0], n), _step_gradient(m, x, ins)
@@ -2546,7 +2619,7 @@ INTERPRETER = {
     43: _gemm_nn("<u2"), 44: _gemm_nt("<u2"), 45: _rope_table,
     46: _fused_map, 51: _xent_masked_fwd, 52: _xent_masked_bwd,
     53: _sqnorm_accum, 54: _clip_global, 55: _segment_starts, 56: _attn_fwd_seg,
-    57: _attn_fwd_tiled_seg, 58: _adamw8,
+    57: _attn_fwd_tiled_seg, 58: _adamw8, 59: _ctx_kl_fwd, 60: _ctx_kl_bwd,
 }
 assert sorted(INTERPRETER) == sorted(OPCODES)
 
