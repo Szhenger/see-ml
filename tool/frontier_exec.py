@@ -1891,6 +1891,82 @@ def _kl_bwd(m, x, ins, step):
             (m.read(ins.src[0], (n, c)) - m.read(ins.src[1], (n, c))))
 
 
+# --- Context distillation (plan v28): the KL against a sparse teacher ------
+# The teacher saw a context the student does not; its next-token
+# distribution is stored per position as the top-k ids, their probabilities
+# p and the rest mass r. Student q = softmax(z / T) is compared on k + 1
+# buckets — each kept id, and R, every other class together:
+#
+#     L_n = T^2 [ sum_j p_j (log p_j - log q_j) + r (log r - log q_R) ]
+#
+# and dL/dz = (T^2 / (N T)) (q - p*), p* the teacher completed by the
+# student: p_j on a kept id, r q_c / q_R on the rest. q_R is summed over the
+# rest's classes, never taken as 1 - sum q_j (which cancels to nothing when
+# the kept ids hold nearly all the mass), and with r = 0 the rest term is
+# skipped, so log q_R is never taken of an empty bucket (k = C). Written
+# from the mathematics as whole-tensor expressions over two dense [N, C]
+# host arrays (the membership and the scattered p), so every reduction
+# runs through the backend's own `sum` — the certifier's relaxed lanes
+# included.
+
+def _soft_dense(np, ids, probs, classes):
+    """(membership, teacher): [N, C] float64 host arrays — 1.0 on each
+    row's kept ids, and their probabilities scattered to their classes,
+    0.0 elsewhere. Refuses what the kernels assume proven at load: an id
+    outside [0, C) or repeated within a row."""
+    n, k = ids.shape
+    if ids.size and (int(ids.min()) < 0 or int(ids.max()) >= classes):
+        raise PlanError(f"a soft teacher id lies outside [0, {classes})")
+    rows = np.arange(n)[:, None]
+    member = np.zeros((n, classes))
+    member[rows, ids] = 1.0
+    if (member.sum(axis=1) != k).any():
+        raise PlanError("a soft teacher row repeats an id")
+    teacher = np.zeros((n, classes))
+    teacher[rows, ids] = np.asarray(probs, np.float64)
+    return member, teacher
+
+
+def ctx_kl_forward(x, logits, ids, probs, rest, temperature, scale):
+    """The ctx-kl forward over N rows of C logits (backend tensors); `ids`
+    [N, k], `probs` [N, k] and `rest` [N] are host arrays. Returns (loss
+    [1] = scale * mean of the brackets, q [N, C], brackets [N])."""
+    n, c = logits.shape
+    member_h, teacher_h = _soft_dense(x.np, ids, probs, c)
+    member, teacher = x.host(member_h), x.host(teacher_h)
+    r = x.host(x.np.asarray(rest, x.np.float64))
+    z = logits / temperature
+    shifted = z - x.max(z, -1)
+    logq = shifted - x.log(x.sum(x.exp(shifted), -1, keepdims=True))
+    q = x.exp(logq)
+    q_rest = x.sum(q * (1.0 - member), -1)
+    held = teacher > 0.0  # 0 log 0 = 0: a zero slot adds nothing
+    top = x.sum(x.where(held, teacher * (
+        x.log(x.where(held, teacher, 1.0 + 0.0 * teacher)) - logq),
+        0.0 * teacher), -1)
+    spill, ones = r > 0.0, 1.0 + 0.0 * r
+    tail = x.where(spill, r * (x.log(x.where(spill, r, ones)) -
+                               x.log(x.where(spill, q_rest, ones))), 0.0 * r)
+    brackets = top + tail
+    return (scale * x.sum(brackets, 0) / n).reshape((1,)), q, brackets
+
+
+def ctx_kl_backward(x, q, ids, probs, rest, temperature, scale, seed):
+    """dL/dz for the forward's q [N, C] (a backend tensor): seed * scale /
+    (N T) * (q - p*), with q_R summed over the rest's classes of the q
+    given (the stored f32 q, as the kernel reads it)."""
+    n, c = q.shape
+    member_h, teacher_h = _soft_dense(x.np, ids, probs, c)
+    member, teacher = x.host(member_h), x.host(teacher_h)
+    r = x.host(x.np.asarray(rest, x.np.float64)).reshape((n, 1))
+    q_rest = x.sum(q * (1.0 - member), -1, keepdims=True)
+    spill = r > 0.0
+    completed = x.where(spill, r * q / x.where(spill, q_rest, 1.0 + 0.0 * r),
+                        0.0 * q)
+    target = x.where(member > 0.0, teacher, completed)
+    return seed * (scale / (n * temperature)) * (q - target)
+
+
 def _sgd(m, x, ins, step):
     n = (ins.out[0],)
     p, g = m.read(ins.src[0], n), _step_gradient(m, x, ins)
