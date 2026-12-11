@@ -2877,7 +2877,9 @@ TEST(UpdateCompiler, CtxKlRefusesWhatCannotTrainOnASoftCorpus) {
                             "the teacher's top-k " + std::to_string(k));
     }
     c = CtxKlConfig(batch, loss, 3, 0.0f);
-    EXPECT_ERROR_CONTAINS(UpdateCompiler(c).Compile(model), "temperature");
+    EXPECT_ERROR_CONTAINS(
+        UpdateCompiler(c).Compile(model),
+        "config temperature is not a finite value in its range (got 0.0");
     c = CtxKlConfig(batch, loss, 3, 2.0f);
     c.masked_loss = true;
     EXPECT_ERROR_CONTAINS(UpdateCompiler(c).Compile(model),

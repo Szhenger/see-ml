@@ -811,6 +811,26 @@ TEST(CtxKl, TheEvalTailsRowsAreTheForwardsWithinRounding) {
   EXPECT_NEAR(sum / N * scale, loss, 1e-5 * std::max(1.0f, loss));
 }
 
+TEST(CtxKl, ARowWithNoRestMassNeverFormsQR) {
+  // SPEC A3: r = 0 skips the rest term whole. A row whose teacher holds all
+  // its mass in the top-k, while the student's rest has underflowed to 0,
+  // stays finite — log q_R and r * q_c / q_R (0 / 0) are never formed.
+  const size_t N = 2, C = 6, K = 2;
+  CtxKlCase c = MakeCtxKlCase(N, C, K, 131);
+  c.block.probs[0] += c.block.rest[0];
+  c.block.rest[0] = 0.0f;
+  c.slot = c.block.Slot();
+  for (size_t i = 0; i < C; ++i) c.logits[i] = -1e4f;
+  for (size_t j = 0; j < K; ++j) c.logits[c.block.ids[j]] = 0.0f;
+  std::vector<float> q(N * C), d(N * C);
+  float loss = 0.0f;
+  const float seed = 1.0f;
+  k::CtxKlFwd(c.logits.data(), c.soft(), &loss, q.data(), N, C, K, 1.0f, 1.0f);
+  k::CtxKlBwd(q.data(), c.soft(), &seed, d.data(), N, C, K, 1.0f, 1.0f);
+  EXPECT_TRUE(std::isfinite(loss));
+  for (float g : d) EXPECT_TRUE(std::isfinite(g));
+}
+
 TEST(CtxKl, NonFiniteValuesPropagate) {
   // No clamping (SPEC §1): a NaN logit is a NaN loss and gradient, and a
   // row whose rest bucket underflows in the student while the teacher put
