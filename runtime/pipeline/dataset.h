@@ -13,11 +13,13 @@
 // =============================================================================
 // SDS — SeeML Dataset format: fixed-shape samples for the AOT training loop.
 //
-// The on-disk layout (versions 1, 2 and 3: the 40-byte header, the v3
-// tail — tokenizer identity, flags, reserved words — and the two record
-// kinds, token records carrying a per-position loss mask under the v3 flag)
-// is stated once, in source/language/dataset_format.h, which this header
-// includes; the Dataset reads it, writes it and serves it.
+// The on-disk layout (versions 1 to 4: the 40-byte header, the v3 tail —
+// tokenizer identity, flags, two words that v4 reads as the soft labels'
+// k and temperature — and the two record kinds, token records carrying a
+// per-position loss mask under the v3 flag or a teacher's sparse
+// next-token block under v4's) is stated once, in
+// source/language/dataset_format.h, which this header includes; the
+// Dataset reads it, writes it and serves it.
 //
 // Batches are served sequentially with wraparound, or — with EnableShuffle —
 // through a seeded permutation that is re-drawn every epoch. Both modes are
@@ -31,16 +33,33 @@ namespace seeml::update_rt {
 // (source/language/dataset_format.h), shared with the compiler's data
 // path; the names stay available here for the runtime and its tests.
 using seeml::update::kSdsFlagMasked;
-using seeml::update::kSdsFlagsMask;
+using seeml::update::kSdsFlagSoftLabels;
 using seeml::update::kSdsHeaderBytes;
 using seeml::update::kSdsHeaderBytesV3;
 using seeml::update::kSdsIgnoreLabel;
 using seeml::update::kSdsLabelKindMax;
 using seeml::update::kSdsMagic;
 using seeml::update::kSdsMinVersion;
+using seeml::update::kSdsSoftKMax;
+using seeml::update::kSdsSoftVersion;
 using seeml::update::kSdsVersion;
+using seeml::update::SdsFlagsMask;
 using seeml::update::SdsHeaderBytes;
 using seeml::update::SdsMaskBytes;
+using seeml::update::SdsSoftBytes;
+
+/// SDS v4 (context distillation): a token corpus's soft labels as
+/// Dataset::FromTokens takes them — per position `k` distinct teacher ids,
+/// their probabilities and the rest mass, record-major then position-major
+/// (ids[(r * seq + s) * k + j], rest[r * seq + s]), and the f32 bits of the
+/// temperature the teacher was read at. k == 0: none.
+struct SoftLabels {
+  uint32_t k = 0;
+  uint32_t temperature_bits = 0;
+  std::vector<int32_t> ids;  // records x seq x k
+  std::vector<float> probs;  // records x seq x k
+  std::vector<float> rest;   // records x seq
+};
 
 class Dataset {
  public:
@@ -57,16 +76,24 @@ class Dataset {
   /// Token-corpus construction (input_kind 1): `tokens` holds num_records
   /// sequences of (seq + 1) non-negative i32 token ids each. Inputs are a
   /// record's tokens[0..seq); the next-token class labels are the shifted
-  /// view tokens[1..seq] — derived, never stored.
+  /// view tokens[1..seq] — derived, never stored. `soft` (SDS v4) is held
+  /// to the rules LoadFromFile holds a file's block to, and never travels
+  /// with a mask.
   [[nodiscard]] static std::expected<Dataset, std::string> FromTokens(
       std::vector<int32_t> tokens, uint64_t num_records, uint64_t seq,
-      std::vector<uint8_t> mask = {}, uint64_t tokenizer_hash = 0);
+      std::vector<uint8_t> mask = {}, uint64_t tokenizer_hash = 0,
+      SoftLabels soft = {});
 
   uint64_t num_samples() const { return num_samples_; }
   /// SDS v3: the tokenizer the records were encoded by (0 = none named),
   /// and whether the records carry a per-position loss mask.
   uint64_t tokenizer_hash() const { return tokenizer_hash_; }
   bool masked() const { return !mask_.empty(); }
+  /// SDS v4: the teacher's top-k per position (0 = no soft labels) and the
+  /// f32 bits of the temperature it was read at (0 without soft labels).
+  uint32_t soft_k() const { return soft_k_; }
+  uint32_t soft_temperature_bits() const { return soft_temperature_bits_; }
+  bool soft_labels() const { return soft_k_ != 0; }
   /// ContentHash64 of the SDS file this was loaded from (the corpus identity
   /// a v22 plan pins, kDataFlagCorpusPinned); 0 for a dataset built in memory.
   uint64_t content_hash() const { return content_hash_; }
@@ -107,14 +134,27 @@ class Dataset {
   [[nodiscard]] std::expected<void, std::string> ValidateClassLabels(
       uint64_t num_classes) const;
 
+  /// SDS v4: every teacher id lies below `bound` (0 = no bound) and, with
+  /// `rest_is_zero` — a teacher that kept every class, k == C, leaves no
+  /// rest — every rest mass is exactly 0. A no-op without soft labels.
+  /// Cached as ValidateClassLabels' verdict is: one scan answers every
+  /// bound until a split hands records to another dataset.
+  [[nodiscard]] std::expected<void, std::string> ValidateSoftLabels(
+      uint64_t bound, bool rest_is_zero) const;
+
   /// Copies the next `batch` samples (with wraparound) into the plan's I/O
   /// slots. `label_slot` may be null when the plan takes no labels
   /// (pure distillation). For token corpora, `batch` counts token ROWS
   /// (the plan's batch): it must be a whole number of records
   /// (batch % input_dim == 0, the feeder contract's job), the input slot
   /// receives i32 token ids, and the label slot receives the derived
-  /// next-token ids.
-  void FillBatch(uint64_t batch, float* input_slot, uint8_t* label_slot);
+  /// next-token ids. `label_bytes` is the label slot's size: a soft-labelled
+  /// corpus fills a slot of batch * (8 + 8k) bytes (label_kind 3) with the
+  /// labels and then the teacher block, structure of arrays over the N =
+  /// batch rows — i32 labels[N], i32 ids[N*k], f32 probs[N*k], f32
+  /// rest[N]; a slot of any other size receives the labels alone.
+  void FillBatch(uint64_t batch, float* input_slot, uint8_t* label_slot,
+                 uint64_t label_bytes = 0);
 
   /// Restarts batch serving from the beginning of the current order (the
   /// current permutation, if shuffling). Evaluation passes rewind first so
@@ -187,6 +227,16 @@ class Dataset {
   /// every record with at least one target.
   [[nodiscard]] static std::expected<void, std::string> CheckMask(
       const std::vector<uint8_t>& mask, uint64_t num_records, uint64_t seq);
+  /// The soft-label rule shared by FromTokens and LoadFromFile (SDS v4),
+  /// over the block this dataset holds: per position, ids non-negative and
+  /// distinct, every probability and the rest mass in [0, 1], their sum
+  /// within (k + 2) * 2^-22 of 1. The first offender is named by record and
+  /// position. (The bound against a model's vocabulary is the feeder
+  /// contract's: ValidateSoftLabels.)
+  [[nodiscard]] std::expected<void, std::string> CheckSoftBlock() const;
+  /// The soft labels' extent — the largest id, whether any rest mass is
+  /// nonzero — taken once and cached for ValidateSoftLabels.
+  void ScanSoftLabels() const;
 
   std::vector<float> inputs_;    // num_samples * input_dim (input_kind 0)
   std::vector<uint8_t> labels_;  // num_samples * label_bytes_per_sample
@@ -199,6 +249,14 @@ class Dataset {
   // emptiness — no second bit to keep in step); the tokenizer identity the
   // records carry.
   std::vector<uint8_t> mask_;
+  // SDS v4: the teacher's block, record-major then position-major — k ids
+  // and k probabilities, then one rest mass, per position — non-empty
+  // exactly when soft_k_ != 0.
+  std::vector<int32_t> soft_ids_;  // num_samples x input_dim x soft_k
+  std::vector<float> soft_probs_;  // num_samples x input_dim x soft_k
+  std::vector<float> soft_rest_;   // num_samples x input_dim
+  uint32_t soft_k_ = 0;
+  uint32_t soft_temperature_bits_ = 0;
   uint64_t tokenizer_hash_ = 0;
   uint64_t content_hash_ = 0;
   uint64_t split_hash_ = 0;
@@ -219,6 +277,12 @@ class Dataset {
   mutable int64_t proven_min_label_ = 0;
   mutable int64_t proven_max_label_ = -1;
   mutable bool labels_scanned_ = false;
+  // ValidateSoftLabels' extent, cached the same way: the largest teacher id
+  // (the ids are non-negative by construction) and whether any rest mass is
+  // nonzero; reset where labels_scanned_ is.
+  mutable int64_t soft_max_id_ = -1;
+  mutable bool soft_rest_nonzero_ = false;
+  mutable bool soft_scanned_ = false;
 
   // Shuffled serving order; empty when shuffling is disabled.
   std::vector<uint64_t> order_;
