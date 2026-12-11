@@ -43,7 +43,9 @@ namespace seeml::update_rt {
 class BatchPipeline {
  public:
   /// `data` must outlive the pipeline. `input_floats` / `label_bytes` are
-  /// the per-batch slot sizes from the plan header (label_bytes may be 0).
+  /// the per-batch slot sizes from the plan header (label_bytes may be 0);
+  /// the label size reaches FillBatch on both paths, which is how a
+  /// soft-labelled corpus knows to stage its teacher block (label_kind 3).
   BatchPipeline(Dataset& data, uint64_t batch, uint64_t input_floats,
                 uint64_t label_bytes);
   ~BatchPipeline();
@@ -64,6 +66,7 @@ class BatchPipeline {
 
   Dataset& data_;
   const uint64_t batch_;
+  const uint64_t label_bytes_;  // the plan's label slot, staged or direct
   std::vector<float> staged_inputs_;
   std::vector<uint8_t> staged_labels_;
 

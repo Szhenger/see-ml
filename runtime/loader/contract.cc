@@ -1,6 +1,8 @@
 #include "runtime/loader/contract.h"
 
+#include <bit>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <span>
 #include <string>
@@ -413,10 +415,44 @@ std::expected<void, std::string> VerifyRelaxedPermit(
       "beside the certificate, or recompile with --precision f32");
 }
 
+namespace {
+
+/// The f32 behind a temperature's bits, as a diagnostic prints it.
+std::string TemperatureText(uint32_t bits) {
+  char buf[32];
+  std::snprintf(buf, sizeof(buf), "%.9g",
+                static_cast<double>(std::bit_cast<float>(bits)));
+  return buf;
+}
+
+/// The value half's soft-label rules (SDS v4): the corpus's teacher read at
+/// the temperature the plan's ctx-kl loss trains at, every teacher id a
+/// class that loss has and a row the vocabulary has (`bound`, the token
+/// ids' own, narrowed by `soft_classes`), and — when the teacher kept every
+/// class, k == C — no rest mass anywhere. A soft corpus with no ctx-kl
+/// loss to read it is refused, not served unbounded.
+std::expected<void, std::string> VerifySoftLabels(
+    const Dataset& data, uint64_t bound, uint64_t soft_classes,
+    uint32_t soft_temperature_bits) {
+  if (soft_classes == 0 || soft_temperature_bits == 0)
+    return diag::executing::Error(
+        "the dataset carries a teacher's soft labels, but the plan has no "
+        "context-distillation loss (ctx-kl) to bound them");
+  if (data.soft_temperature_bits() != soft_temperature_bits)
+    return diag::executing::Error(
+        "the corpus was distilled at temperature " +
+        TemperatureText(data.soft_temperature_bits()) +
+        " and the plan trains at " + TemperatureText(soft_temperature_bits));
+  if (bound == 0 || soft_classes < bound) bound = soft_classes;
+  return data.ValidateSoftLabels(bound, data.soft_k() == soft_classes);
+}
+
+}  // namespace
+
 std::expected<void, std::string> VerifyFeederContract(
     const up::PlanHeader& header, Dataset& data, uint64_t num_classes,
-    uint64_t vocab_bound, uint64_t /*soft_classes*/,
-    uint32_t /*soft_temperature_bits*/) {
+    uint64_t vocab_bound, uint64_t soft_classes,
+    uint32_t soft_temperature_bits) {
   // The geometry half is the shared, pure rule (source/contract/); the
   // value half reads the records.
   const up::CorpusShape shape{
@@ -424,7 +460,7 @@ std::expected<void, std::string> VerifyFeederContract(
       data.label_kind(),     data.label_bytes_per_sample(),
       data.tokenizer_hash(), data.masked(),
       data.content_hash(),   data.split_hash(),
-      /*soft_k=*/0,          /*soft_temperature_bits=*/0};
+      data.soft_k(),         data.soft_temperature_bits()};
   if (auto why = up::CorpusGeometryViolation(header, shape))
     return diag::executing::Error(*why);
   if (header.input_kind == 1) {
@@ -434,7 +470,9 @@ std::expected<void, std::string> VerifyFeederContract(
     uint64_t bound = vocab_bound;
     if (num_classes != 0 && (bound == 0 || num_classes < bound))
       bound = num_classes;
-    return data.ValidateClassLabels(bound);
+    if (auto r = data.ValidateClassLabels(bound); !r || !data.soft_labels())
+      return r;
+    return VerifySoftLabels(data, bound, soft_classes, soft_temperature_bits);
   }
   if (header.label_kind == 1)
     if (auto r = data.ValidateClassLabels(num_classes); !r)

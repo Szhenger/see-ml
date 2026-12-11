@@ -341,6 +341,149 @@ TEST(EngineContract, FeederContractBindsTheTokenizerAndTheMask) {
   EXPECT_FALSE(up::CorpusGeometryViolation(header, corpus).has_value());
 }
 
+TEST(EngineContract, FeederContractBindsTheSoftTeacherBlock) {
+  // SDS v4 (context distillation): a label_kind 3 plan stages each row's
+  // label and the teacher's k ids, k probabilities and rest mass —
+  // batch x (8 + 8k) bytes, k the corpus's — and a soft-labelled corpus
+  // runs on such a plan alone.
+  namespace up = seeml::update;
+  up::PlanHeader header{};
+  header.version = up::kSeeuVersion;
+  header.input_kind = 1;
+  header.seq_len = 4;
+  header.batch = 8;
+  header.input_floats = 8;
+  header.label_kind = up::kLabelKindSoftTeacher;
+  header.label_bytes = 8 * (8 + 8 * 3);
+  up::CorpusShape corpus{1, 4, 1, 16, 0, false};
+  corpus.soft_k = 3;
+  corpus.soft_temperature_bits = std::bit_cast<uint32_t>(2.0f);
+  EXPECT_FALSE(up::CorpusGeometryViolation(header, corpus).has_value());
+  // The corpus's k is not the slot's, either way; the slot off by a word.
+  for (const uint32_t k : {2u, 4u}) {
+    corpus.soft_k = k;
+    EXPECT_STR_CONTAINS(
+        up::CorpusGeometryViolation(header, corpus).value_or(""),
+        "teacher keeps k = " + std::to_string(k) + " ids per position");
+  }
+  corpus.soft_k = 3;
+  header.label_bytes += 4;
+  EXPECT_STR_CONTAINS(up::CorpusGeometryViolation(header, corpus).value_or(""),
+                      "not batch x (8 + 8k) bytes");
+  header.label_bytes = 8 * (8 + 8 * 3);
+  // A plain corpus on the teacher plan; the soft corpus on a plain token
+  // plan, with labels or without.
+  corpus.soft_k = 0;
+  EXPECT_STR_CONTAINS(up::CorpusGeometryViolation(header, corpus).value_or(""),
+                      "(label_kind 3), but the dataset carries none");
+  corpus.soft_k = 3;
+  header.label_kind = 1;
+  header.label_bytes = 32;
+  EXPECT_STR_CONTAINS(up::CorpusGeometryViolation(header, corpus).value_or(""),
+                      "carries a teacher's soft labels, but the compiled plan "
+                      "does not train against them");
+  header.label_kind = 0;
+  header.label_bytes = 0;
+  EXPECT_STR_CONTAINS(up::CorpusGeometryViolation(header, corpus).value_or(""),
+                      "carries a teacher's soft labels");
+  // A teacher plan with no rows: the slot rule multiplies, never divides,
+  // so a zero batch is a refusal, not a division by zero.
+  header.label_kind = up::kLabelKindSoftTeacher;
+  header.batch = 0;
+  header.input_floats = 0;
+  header.label_bytes = 8;
+  EXPECT_STR_CONTAINS(up::CorpusGeometryViolation(header, corpus).value_or(""),
+                      "not batch x (8 + 8k) bytes");
+}
+
+/// A soft-labelled token corpus for the feeder's value half: `records`
+/// records of seq 2 over ids 1..3, k teacher ids per position from `ids`
+/// (cycled), a quarter each, the rest what is left.
+std::expected<Dataset, std::string> SoftFeederCorpus(uint32_t k,
+                                                     std::vector<int32_t> ids,
+                                                     float temperature,
+                                                     float rest_each = 0.25f) {
+  constexpr uint64_t kRecords = 2, kSeq = 2;
+  std::vector<int32_t> tokens = {1, 2, 3, 3, 2, 1};
+  SoftLabels soft;
+  soft.k = k;
+  soft.temperature_bits = std::bit_cast<uint32_t>(temperature);
+  const float each = (1.0f - rest_each) / static_cast<float>(k);
+  for (uint64_t p = 0; p < kRecords * kSeq; ++p) {
+    for (uint32_t j = 0; j < k; ++j) {
+      soft.ids.push_back(ids[(p * k + j) % ids.size()]);
+      soft.probs.push_back(each);
+    }
+    soft.rest.push_back(rest_each);
+  }
+  return Dataset::FromTokens(std::move(tokens), kRecords, kSeq, {}, 0,
+                             std::move(soft));
+}
+
+TEST(EngineContract, FeederContractHoldsTheSoftLabelsToThePlan) {
+  // The value half of the soft rules (SPEC §3.5, A2, A3): the temperature
+  // the plan trains at, every teacher id below the ctx-kl loss's class
+  // count C and below the vocabulary — an id EQUAL to C refused — and,
+  // when the teacher kept every class (k == C), no rest mass.
+  namespace up = seeml::update;
+  up::PlanHeader header{};
+  header.version = up::kSeeuVersion;
+  header.input_kind = 1;
+  header.seq_len = 2;
+  header.batch = 4;
+  header.input_floats = 4;
+  header.label_kind = up::kLabelKindSoftTeacher;
+  header.label_bytes = 4 * (8 + 8 * 2);
+  const uint32_t two = std::bit_cast<uint32_t>(2.0f);
+  constexpr uint64_t kC = 6;
+  // Ids 0..5: every one below C = 6.
+  ASSERT_OK_AND_ASSIGN(Dataset fits,
+                       SoftFeederCorpus(2, {0, 5, 1, 4, 2, 3}, 2.0f));
+  EXPECT_OK(VerifyFeederContract(header, fits, 0, 0, kC, two));
+  EXPECT_OK(VerifyFeederContract(header, fits, kC, kC, kC, two));
+  // Another temperature, by name.
+  const auto hot = VerifyFeederContract(header, fits, 0, 0, kC,
+                                        std::bit_cast<uint32_t>(1.5f));
+  ASSERT_FALSE(hot.has_value());
+  EXPECT_TRUE(WellFormedDiagnostic(hot.error()));
+  EXPECT_STR_CONTAINS(hot.error(),
+                      "the corpus was distilled at temperature 2 and the plan "
+                      "trains at 1.5");
+  // An id equal to C: outside the ctx-kl loss's classes. The same corpus
+  // under C + 1 passes — and then the vocabulary bounds it, or the
+  // softmax a cross-entropy beside it has.
+  ASSERT_OK_AND_ASSIGN(Dataset at_c,
+                       SoftFeederCorpus(2, {0, 1, 2, 6, 3, 4}, 2.0f));
+  EXPECT_ERROR_CONTAINS(VerifyFeederContract(header, at_c, 0, 0, kC, two),
+                        "teacher id 6 at record 0, position 1 outside [0, 6)");
+  EXPECT_OK(VerifyFeederContract(header, at_c, 0, 0, kC + 1, two));
+  EXPECT_ERROR_CONTAINS(
+      VerifyFeederContract(header, at_c, 0, /*vocab_bound=*/kC, kC + 1, two),
+      "outside [0, 6)");
+  EXPECT_ERROR_CONTAINS(
+      VerifyFeederContract(header, at_c, /*num_classes=*/kC, 0, kC + 1, two),
+      "outside [0, 6)");
+  // k == C: the teacher kept every class, so every rest must be exactly 0.
+  ASSERT_OK_AND_ASSIGN(Dataset all_kept,
+                       SoftFeederCorpus(2, {0, 1}, 2.0f, 0.0f));
+  EXPECT_OK(VerifyFeederContract(header, all_kept, 0, 0, 2, two));
+  ASSERT_OK_AND_ASSIGN(Dataset leaks, SoftFeederCorpus(2, {0, 1}, 2.0f));
+  EXPECT_ERROR_CONTAINS(VerifyFeederContract(header, leaks, 0, 0, 2, two),
+                        "the teacher kept all 2 classes, which leaves no rest "
+                        "mass, but record 0, position 0 carries 0.25");
+  EXPECT_OK(VerifyFeederContract(header, leaks, 0, 0, 3, two));
+  // No ctx-kl loss in the plan (soft_classes 0, or no temperature): a
+  // soft corpus is refused, not served unbounded.
+  EXPECT_ERROR_CONTAINS(VerifyFeederContract(header, fits, 0, 0, 0, 0),
+                        "no context-distillation loss (ctx-kl)");
+  EXPECT_ERROR_CONTAINS(VerifyFeederContract(header, fits, kC, kC, kC, 0),
+                        "no context-distillation loss (ctx-kl)");
+  // The geometry half still runs first: the wrong k for the slot.
+  header.label_bytes = 4 * (8 + 8 * 3);
+  EXPECT_ERROR_CONTAINS(VerifyFeederContract(header, fits, 0, 0, kC, two),
+                        "teacher keeps k = 2 ids per position");
+}
+
 TEST(EngineContract, ExecutorContractBindsEmbeddingTokensToTheStagedSlot) {
   // Regression: kEmbedFwd gathers table[tokens[t]] — a data-dependent
   // offset. Its token operand MUST be the staged input slot (like the

@@ -70,6 +70,9 @@ struct Counter {
 
 constexpr Counter kSmfLoaded{"the model reader accepted", &Reach::smf_loaded};
 constexpr Counter kSdsLoaded{"the corpus reader accepted", &Reach::sds_loaded};
+constexpr Counter kSdsSoftLoaded{
+    "the corpus reader accepted soft labels and the feeder staged them",
+    &Reach::sds_soft_loaded};
 constexpr Counter kPlanAccepted{"a plan was accepted by the loader",
                                 &Reach::plans_accepted};
 constexpr Counter kExecuted{"ExecuteOnce ran instructions",
@@ -98,11 +101,11 @@ constexpr Counter kReport{"an export report was read and bound",
 
 /// Every counter a seed is held to: the corpus as a whole moves them all.
 constexpr Counter kEveryCounter[] = {
-    kSmfLoaded,        kSdsLoaded,      kPlanAccepted, kExecuted,
-    kTrained,          kEvaluated,      kMerged,       kRelaxed,
-    kCompiled,         kTokenizer,      kEncoded,      kJsonl,
-    kWindows,          kIngestSds,      kReport,       kRecipeParsed,
-    kCompiledAccepted, kCorpusCompiled, kRecipeApplied};
+    kSmfLoaded,        kSdsLoaded,      kPlanAccepted,  kExecuted,
+    kTrained,          kEvaluated,      kMerged,        kRelaxed,
+    kCompiled,         kTokenizer,      kEncoded,       kJsonl,
+    kWindows,          kIngestSds,      kReport,        kRecipeParsed,
+    kCompiledAccepted, kCorpusCompiled, kRecipeApplied, kSdsSoftLoaded};
 
 struct SeedCase {
   const char* name;
@@ -144,6 +147,8 @@ const std::vector<SeedCase>& SeedCases() {
       {"sds-tokens", kArmSds, {kSdsLoaded}, {}},
       {"sds-masked", kArmSds, {kSdsLoaded}, {}},
       {"sds-segments", kArmSds, {kSdsLoaded}, {}},
+      // SDS v4: a teacher's sparse block, read and staged (label_kind 3).
+      {"sds-soft", kArmSds, {kSdsLoaded, kSdsSoftLoaded}, {}},
       // [1] one sealed plan per fixture family.
       {"plan-mlp",
        kArmPlan,
@@ -434,9 +439,9 @@ TEST(FuzzReplay, ATruncatedSeedIsRefusedOnEveryArm) {
 
 TEST(FuzzReplay, ABadMagicIsRefusedByEveryBinaryReader) {
   for (const char* name :
-       {"smf-mlp", "smf-textdec", "sds-class", "sds-masked", "plan-mlp",
-        "plan-dec-cached", "plan-raw-mlp", "compile-mlp", "tokenizer-txt",
-        "report-segdec", "compile-data-sds"}) {
+       {"smf-mlp", "smf-textdec", "sds-class", "sds-masked", "sds-soft",
+        "plan-mlp", "plan-dec-cached", "plan-raw-mlp", "compile-mlp",
+        "tokenizer-txt", "report-segdec", "compile-data-sds"}) {
     std::vector<uint8_t> input = ReadSeed(name);
     ASSERT_GT(input.size(), size_t{8});
     input[1] ^= 0x20;  // the first byte of the first file: its magic
@@ -468,6 +473,13 @@ TEST(FuzzReplay, AnOversizedCountIsRefusedNotAllocated) {
   for (const size_t at : {size_t{8}, size_t{16}})
     EXPECT_EQ(Run(Poke(ReadSeed("sds-class"), at, ~uint64_t{0} / 3)).sds_loaded,
               uint64_t{0});
+  // SDS v4: the same two counts under a teacher block, and soft_k (the
+  // word at 52) past its bound — each multiplies a record's size.
+  for (const size_t at : {size_t{8}, size_t{16}})
+    EXPECT_EQ(Run(Poke(ReadSeed("sds-soft"), at, ~uint64_t{0} / 3)).sds_loaded,
+              uint64_t{0});
+  for (const uint32_t k : {0u, 257u, 0xFFFFFFFFu})
+    EXPECT_EQ(Run(Poke(ReadSeed("sds-soft"), 52, k)).sds_loaded, uint64_t{0});
   // The plan, re-sealed, so the validator is what meets each count.
   for (const size_t at :
        {offsetof(PlanHeader, arena_size),
