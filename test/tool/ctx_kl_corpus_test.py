@@ -143,6 +143,13 @@ class SoftCorpus(unittest.TestCase):
         big_p[0, 0, 0] = 1.5
         neg_r = rest.copy()
         neg_r[1, 1] = -0.25
+        # Breaks that keep the sum at 1: only the range rules refuse them.
+        over_p, under_r = probs.copy(), rest.copy()
+        over_p[1, 3], under_r[0, 2] = (1.25, -0.125, -0.125), -0.25
+        over_r = rest.copy()
+        over_r[1, 3] = 0.0
+        under_p = probs.copy()
+        under_p[0, 2] = (0.5, 0.5, 0.25)
         cases = (
             (dict(soft=(ids, probs, rest, T), mask=np.ones((2, S))),
              "no loss mask"),
@@ -159,6 +166,10 @@ class SoftCorpus(unittest.TestCase):
                                                "probability"),
             (dict(soft=(ids, big_p, rest, T)), "record 0 position 0"),
             (dict(soft=(ids, probs, neg_r, T)), "record 1 position 1: the rest"),
+            (dict(soft=(ids, over_p, over_r, T)),
+             "record 1 position 3: a soft probability"),
+            (dict(soft=(ids, under_p, under_r, T)),
+             "record 0 position 2: the rest mass"),
             (dict(soft=(ids, probs, bad_sum, T)), "record 1 position 2: the "
                                                   "soft probabilities"))
         for kw, says in cases:
@@ -194,6 +205,14 @@ class SoftCorpus(unittest.TestCase):
                            "probs": 4 * S * K + 4 * (s * K + j),
                            "rest": 8 * S * K + 4 * s}[part]
 
+        def put(r, s, probs, rest):
+            """A position whose values still sum to 1: only a range rule
+            can refuse it."""
+            def mutate(raw):
+                struct.pack_into(f"<{K}f", raw, slot(r, s, "probs"), *probs)
+                struct.pack_into("<f", raw, slot(r, s, "rest"), rest)
+            return mutate
+
         def copy_id(raw):
             raw[slot(2, 1, "ids", 1):slot(2, 1, "ids", 1) + 4] = \
                 raw[slot(2, 1, "ids"):slot(2, 1, "ids") + 4]
@@ -218,6 +237,10 @@ class SoftCorpus(unittest.TestCase):
             (word(slot(2, 3, "rest"), "<f", float("nan")),
              "record 2 position 3: the rest mass"),
             (word(slot(1, 0, "rest"), "<f", 1.5), "record 1 position 0"),
+            (put(1, 3, (1.25, -0.125, -0.125), 0.0),
+             "record 1 position 3: a soft probability"),
+            (put(2, 2, (0.5, 0.5, 0.25), -0.25),
+             "record 2 position 2: the rest mass"),
             (lambda raw: raw.extend(b"\0"), "trailing byte"))
         for mutate, says in cases:
             with self.subTest(says=says), \
