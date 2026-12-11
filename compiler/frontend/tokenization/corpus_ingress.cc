@@ -222,7 +222,7 @@ CorpusShape ShapeOf(const Dataset& ds, uint64_t corpus_hash) {
                      ds.label_kind(),     ds.label_bytes_per_sample(),
                      ds.tokenizer_hash(), ds.masked(),
                      corpus_hash,         /*split_hash=*/0,
-                     /*soft_k=*/0,        /*soft_temperature_bits=*/0};
+                     ds.soft_k(),         ds.soft_temperature_bits()};
 }
 
 }  // namespace
