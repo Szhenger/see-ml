@@ -419,6 +419,8 @@ class Plan:
                     blob[off:off + count * _INSTRUCTION.size])]
         self.grad_accum = max(1, self.grad_accum_steps)
         self._check_immediates()
+        self.soft_classes, self.soft_temperature_bits = \
+            self._scan_soft_teacher()
         # v18 / v20: the instructions a certified relaxed kernel may run —
         # all of them, and the frozen-weight GEMMs among them.
         relaxed = [i for name in ("train", "step") for i in self.sections[name]
@@ -486,6 +488,8 @@ class Plan:
                     if hi and not positive(hi):
                         raise PlanError(f"{where}: the kl_distill loss scale "
                                         "must be a finite positive float")
+                if op in (59, 60):
+                    self._check_ctx_kl(ins, where, positive)
                 if op in (29, 30):
                     self._check_q8_scales(ins, where, positive)
                 # The accumulating GEMM's alpha (in[3], low word): finite,
@@ -521,6 +525,42 @@ class Plan:
                     self._check_imm_word(ins, where)
                 if op == 46:
                     self._check_fused_immediates(ins, where)
+
+    def _check_ctx_kl(self, ins, where, positive):
+        """The ctx-kl pair's words (v28): T finite in [1e-3, 1e3], the loss
+        scale (written as T^2) finite and positive, k in [1, 256] and at
+        most C."""
+        if self.version < formats.SEEU_CTX_KL_VERSION:
+            raise PlanError(f"{where}: context-distillation opcode "
+                            f"{ins.opcode} in a pre-v"
+                            f"{formats.SEEU_CTX_KL_VERSION} plan")
+        _, c, t, _, k = ctx_kl_words(ins)
+        if not (math.isfinite(t) and f32(formats.KL_TEMPERATURE_MIN) <= t <=
+                f32(formats.KL_TEMPERATURE_MAX)):
+            raise PlanError(f"{where}: the ctx_kl temperature must be a "
+                            "finite float in [1e-3, 1e3]")
+        if not positive(ins.out[1] >> 32):
+            raise PlanError(f"{where}: the ctx_kl loss scale must be a "
+                            "finite positive float")
+        if not 1 <= k <= min(formats.SDS_SOFT_K_MAX, c):
+            raise PlanError(f"{where}: the ctx_kl top-k {k} is not in [1, "
+                            f"min({formats.SDS_SOFT_K_MAX}, C = {c})]")
+
+    def _scan_soft_teacher(self):
+        """The loader's scan (A2): every 59/60 of every program names one
+        class count C — the bound on the corpus's soft ids — and one
+        temperature, which the corpus's teacher must have used. (0, 0)
+        for a plan without the pair."""
+        words = {(hi_lo(i.out[0])[1], i.out[1] & 0xFFFFFFFF)
+                 for name in SECTIONS for i in self.sections[name]
+                 if i.opcode in (59, 60)}
+        if len({c for c, _ in words}) > 1:
+            raise PlanError(f"{self.path}: the ctx-kl instructions disagree "
+                            "on the class count")
+        if len({t for _, t in words}) > 1:
+            raise PlanError(f"{self.path}: the ctx-kl instructions disagree "
+                            "on the temperature")
+        return next(iter(words)) if words else (0, 0)
 
     def _check_imm_word(self, ins, where):
         """The imm word, as the device validator holds it: a normalization
@@ -663,6 +703,10 @@ class Plan:
 
 SDS_MAGIC = formats.SDS_MAGIC
 _SDS_HEAD = formats.SDS_HEADER_BYTES
+# A plan's label_kind for context distillation (plan_contract.h
+# kLabelKindSoftTeacher): the label slot holds the batch's labels, then the
+# sparse teacher block — label_bytes = batch * (8 + 8k).
+LABEL_KIND_SOFT_TEACHER = 3
 _MASK64 = (1 << 64) - 1
 
 
@@ -775,29 +819,38 @@ class Corpus:
          self.input_kind, self.label_dim) = formats.SDS_HEADER.unpack_from(raw)
         if magic != SDS_MAGIC or not (
                 formats.SDS_MIN_VERSION <= version <= formats.SDS_VERSION):
-            raise PlanError(f"{path}: not an SDS v1/v2/v3 corpus")
+            raise PlanError(f"{path}: not an SDS v1-v4 corpus")
         # v3 (S2 #148 / S3 #149): the tokenizer identity and the flags —
         # a per-position loss mask on token records — mirroring
         # Dataset::LoadFromFile's rules in its words.
         head = formats.sds_header_bytes(version)
         self.tokenizer_hash, flags = 0, 0
+        self.soft_k = self.soft_temperature_bits = 0
         if version >= 3:
             if len(raw) < head:
                 raise PlanError(f"{path}: truncated (no SDS v3 header)")
             (self.tokenizer_hash, flags, reserved0,
              reserved1) = formats.SDS_HEADER_V3_TAIL.unpack_from(raw, _SDS_HEAD)
-            if reserved0 or reserved1:
+            # v4 gives the reserved words meaning: soft_k, and the soft
+            # temperature's f32 bits in reserved1's low half.
+            if version < 4 and (reserved0 or reserved1):
                 raise PlanError(f"{path}: reserved SDS header words are not "
                                 "zero")
-            if flags & ~formats.SDS_FLAG_MASKED:
+            known = formats.SDS_FLAG_MASKED | (
+                formats.SDS_FLAG_SOFT_LABELS if version >= 4 else 0)
+            if flags & ~known:
                 raise PlanError(f"{path}: unknown SDS flags")
             if flags & formats.SDS_FLAG_MASKED and self.input_kind != 1:
                 raise PlanError(f"{path}: a loss mask needs token records")
+            if version >= 4:
+                self._soft_header(path, flags, reserved0, reserved1)
         self.masked = bool(flags & formats.SDS_FLAG_MASKED)
         self._raw, self.content_hash, self.split_hash = raw, None, 0
         n, d = self.num_samples, self.input_dim
         if self.input_kind == 1:
             mask_bytes = formats.sds_mask_bytes(d) if self.masked else 0
+            if self.soft_k:
+                mask_bytes = formats.sds_soft_bytes(d, self.soft_k)
             self.record = (d + 1) * 4 + mask_bytes
             if len(raw) - head < n * self.record:
                 raise PlanError(f"{path}: truncated records")
@@ -820,6 +873,8 @@ class Corpus:
                                     "position")
             else:
                 self.mask = None
+            if self.soft_k:
+                self._soft_records(path, rows, n, d)
         else:
             self.label_nbytes = {0: 0, 1: 4, 2: 4 * self.label_dim}.get(
                 self.label_kind)
@@ -840,6 +895,64 @@ class Corpus:
             self.mask = None
         self.order, self.cursor, self.state = None, 0, 0
 
+    def _soft_header(self, path, flags, k, word):
+        """SDS v4's header rules: the soft flag (and no mask, not yet), a
+        token corpus, soft_k in [1, 256], the temperature a finite f32 in
+        [1e-3, 1e3] with reserved1's high half zero."""
+        if not flags & formats.SDS_FLAG_SOFT_LABELS:
+            raise PlanError(f"{path}: an SDS v4 corpus carries soft labels")
+        if flags & formats.SDS_FLAG_MASKED:
+            raise PlanError(f"{path}: a soft-labelled corpus carries no loss "
+                            "mask (not yet)")
+        if self.input_kind != 1 or self.label_kind != 1:
+            raise PlanError(f"{path}: soft labels need token records")
+        if not 1 <= k <= formats.SDS_SOFT_K_MAX:
+            raise PlanError(f"{path}: soft_k {k} is not in [1, "
+                            f"{formats.SDS_SOFT_K_MAX}]")
+        t = bits_f32(word & 0xFFFFFFFF)
+        if word >> 32 or not (math.isfinite(t) and f32(
+                formats.KL_TEMPERATURE_MIN) <= t <= f32(
+                    formats.KL_TEMPERATURE_MAX)):
+            raise PlanError(f"{path}: the soft temperature is not a finite "
+                            "float in [1e-3, 1e3]")
+        self.soft_k, self.soft_temperature_bits = k, word & 0xFFFFFFFF
+
+    def _soft_records(self, path, rows, n, s):
+        """The teacher blocks after the tokens — ids [n, S, k], probs [n,
+        S, k], rest [n, S] — and the corpus validity rules, each refusal
+        naming its record and position: ids in [0, 2^31) and distinct,
+        every probability and the rest finite in [0, 1], and their sum
+        within (k + 2) 2^-22 of 1. Order is not required."""
+        np, k = self.np, self.soft_k
+        at = (s + 1) * 4
+
+        def block(width, kind, shape):
+            nonlocal at
+            out = np.ascontiguousarray(rows[:, at:at + width]).view(
+                kind).reshape(shape)
+            at += width
+            return out
+        self.soft_ids = block(4 * s * k, "<i4", (n, s, k))
+        self.soft_probs = block(4 * s * k, "<f4", (n, s, k))
+        self.soft_rest = block(4 * s, "<f4", (n, s))
+        ids, probs, rest = self.soft_ids, self.soft_probs, self.soft_rest
+
+        def refuse(bad, what):
+            if bad.any():
+                r, pos = (int(v) for v in np.argwhere(bad)[0])
+                raise PlanError(f"{path}: record {r} position {pos}: {what}")
+        refuse((ids < 0).any(axis=-1), "a soft id is negative")
+        ranked = np.sort(ids, axis=-1)
+        refuse((ranked[..., 1:] == ranked[..., :-1]).any(axis=-1),
+               "the soft ids repeat")
+        refuse((~np.isfinite(probs) | (probs < 0) | (probs > 1)).any(axis=-1),
+               "a soft probability is not a finite value in [0, 1]")
+        refuse(~np.isfinite(rest) | (rest < 0) | (rest > 1),
+               "the rest mass is not a finite value in [0, 1]")
+        total = probs.astype(np.float64).sum(axis=-1) + rest
+        refuse(np.abs(total - 1.0) > (k + 2) * 2.0 ** -22,
+               "the soft probabilities and the rest mass do not sum to 1")
+
     def _view(self, lo, hi):
         return self._take(slice(lo, hi))  # a zero-copy view of the records
 
@@ -852,6 +965,10 @@ class Corpus:
             other.tokens = self.tokens[idx]
             if self.mask is not None:
                 other.mask = self.mask[idx]
+            if self.soft_k:
+                other.soft_ids = self.soft_ids[idx]
+                other.soft_probs = self.soft_probs[idx]
+                other.soft_rest = self.soft_rest[idx]
             other.num_samples = int(other.tokens.shape[0])
         else:
             other.inputs, other.labels = self.inputs[idx], self.labels[idx]
@@ -909,11 +1026,20 @@ class Corpus:
         return i
 
     def batch(self, plan):
-        """(input_bytes, label_bytes) for one compiled batch."""
+        """(input_bytes, label_bytes) for one compiled batch; a soft corpus
+        adds the batch rows' teacher (ids [N, k], probs [N, k], rest [N]),
+        which Executor.stage lays into the label slot."""
         np = self.np
         if self.input_kind == 1:
             ids = [self._next() for _ in range(plan.batch // self.input_dim)]
             recs = self.tokens[ids]
+            if self.soft_k:
+                k = self.soft_k
+                return (np.ascontiguousarray(recs[:, :-1]).tobytes(),
+                        np.ascontiguousarray(recs[:, 1:]).tobytes(),
+                        (self.soft_ids[ids].reshape(-1, k),
+                         self.soft_probs[ids].reshape(-1, k),
+                         self.soft_rest[ids].reshape(-1)))
             labels = np.ascontiguousarray(recs[:, 1:])
             if self.mask is not None:
                 # A masked position stages the label -1, which the masked
@@ -960,6 +1086,15 @@ class Corpus:
         if plan_masked and not self.masked:
             raise PlanError("the compiled plan takes a loss mask the dataset "
                             "does not carry")
+        # Context distillation (v28): a teacher's soft labels feed a plan
+        # staging the block (label_kind 3), and only such a plan.
+        plan_soft = plan.label_kind == LABEL_KIND_SOFT_TEACHER
+        if self.soft_k and not plan_soft:
+            raise PlanError("the dataset carries a teacher's soft labels, but "
+                            "the compiled plan stages none")
+        if plan_soft and not self.soft_k:
+            raise PlanError("the compiled plan stages a teacher's soft labels "
+                            "the dataset does not carry")
         if plan.input_kind == 1:
             if self.input_kind != 1:
                 raise PlanError("the compiled plan takes token ids, but the "
@@ -974,6 +1109,11 @@ class Corpus:
                 if plan.label_bytes != plan.batch * 4:
                     raise PlanError("token plan label slot does not hold one "
                                     "id per batch row")
+            elif plan_soft:
+                if plan.label_bytes != plan.batch * (8 + 8 * self.soft_k):
+                    raise PlanError("token plan label slot does not hold the "
+                                    f"dataset's teacher block (k = "
+                                    f"{self.soft_k})")
             elif plan.label_kind != 0:
                 raise PlanError("token plans take class labels or none, not "
                                 "dense labels")
@@ -984,6 +1124,8 @@ class Corpus:
             if classes and (bound == 0 or classes < bound):
                 bound = classes
             self._bounded(self.tokens, bound, "token id")
+            if self.soft_k:
+                self._check_soft(plan, bound)
             return
         if self.input_kind != 0:
             raise PlanError("the compiled plan takes feature rows, but the "
@@ -1000,6 +1142,25 @@ class Corpus:
         if plan.label_kind == 1:
             self._bounded(self.labels.view("<i4"), plan.label_classes(),
                           "class label")
+
+    def _check_soft(self, plan, bound):
+        """The soft labels' value rules: the teacher's temperature is the
+        plan's (when it carries the pair); every soft id lies below the
+        tokens' bound and the ctx-kl opcode's C; and with k = C there is no
+        rest bucket, so every rest is exactly 0."""
+        if (plan.soft_temperature_bits and
+                plan.soft_temperature_bits != self.soft_temperature_bits):
+            raise PlanError(
+                "the corpus was distilled at temperature "
+                f"{bits_f32(self.soft_temperature_bits):g} and the plan "
+                f"trains at {bits_f32(plan.soft_temperature_bits):g}")
+        classes = plan.soft_classes
+        if classes and (bound == 0 or classes < bound):
+            bound = classes
+        self._bounded(self.soft_ids, bound, "soft teacher id")
+        if self.soft_k == classes and self.soft_rest.any():
+            raise PlanError("the teacher keeps every class (k = C) but "
+                            "carries a nonzero rest mass")
 
     def _bounded(self, values, bound, what):
         """Dataset::ValidateClassLabels: every value lies in [0, bound)."""
@@ -1025,6 +1186,16 @@ class SyntheticCorpus:
         if plan.input_kind == 1:
             tokens = rng.integers(0, max(plan.vocab(), 1), plan.batch + 1,
                                   dtype=np.int32)
+            if plan.label_kind == LABEL_KIND_SOFT_TEACHER:
+                # A valid teacher block: the first k classes kept, the
+                # mass shared evenly (none left over at k = C).
+                k = (plan.label_bytes // plan.batch - 8) // 8
+                spill = k < (plan.soft_classes or k + 1)
+                share = 1.0 / (k + spill)
+                return tokens[:-1].tobytes(), tokens[1:].tobytes(), (
+                    np.tile(np.arange(k, dtype="<i4"), (plan.batch, 1)),
+                    np.full((plan.batch, k), share, "<f4"),
+                    np.full(plan.batch, share if spill else 0.0, "<f4"))
             return tokens[:-1].tobytes(), tokens[1:].tobytes()
         x = rng.standard_normal(plan.input_floats, dtype=np.float32)
         if plan.label_kind == 1:
@@ -1891,6 +2062,115 @@ def _kl_bwd(m, x, ins, step):
             (m.read(ins.src[0], (n, c)) - m.read(ins.src[1], (n, c))))
 
 
+# --- Context distillation (plan v28): the KL against a sparse teacher ------
+# The teacher saw a context the student does not; its next-token
+# distribution is stored per position as the top-k ids, their probabilities
+# p and the rest mass r. Student q = softmax(z / T) is compared on k + 1
+# buckets — each kept id, and R, every other class together:
+#
+#     L_n = T^2 [ sum_j p_j (log p_j - log q_j) + r (log r - log q_R) ]
+#
+# and dL/dz = (T^2 / (N T)) (q - p*), p* the teacher completed by the
+# student: p_j on a kept id, r q_c / q_R on the rest. q_R is summed over the
+# rest's classes, never taken as 1 - sum q_j (which cancels to nothing when
+# the kept ids hold nearly all the mass), and with r = 0 the rest term is
+# skipped, so log q_R is never taken of an empty bucket (k = C). Written
+# from the mathematics as whole-tensor expressions over two dense [N, C]
+# host arrays (the membership and the scattered p), so every reduction
+# runs through the backend's own `sum` — the certifier's relaxed lanes
+# included.
+
+def _soft_dense(np, ids, probs, classes):
+    """(membership, teacher): [N, C] float64 host arrays — 1.0 on each
+    row's kept ids, and their probabilities scattered to their classes,
+    0.0 elsewhere. Refuses what the kernels assume proven at load: an id
+    outside [0, C) or repeated within a row."""
+    n, k = ids.shape
+    if ids.size and (int(ids.min()) < 0 or int(ids.max()) >= classes):
+        raise PlanError(f"a soft teacher id lies outside [0, {classes})")
+    rows = np.arange(n)[:, None]
+    member = np.zeros((n, classes))
+    member[rows, ids] = 1.0
+    if (member.sum(axis=1) != k).any():
+        raise PlanError("a soft teacher row repeats an id")
+    teacher = np.zeros((n, classes))
+    teacher[rows, ids] = np.asarray(probs, np.float64)
+    return member, teacher
+
+
+def ctx_kl_forward(x, logits, ids, probs, rest, temperature, scale):
+    """The ctx-kl forward over N rows of C logits (backend tensors); `ids`
+    [N, k], `probs` [N, k] and `rest` [N] are host arrays. Returns (loss
+    [1] = scale * mean of the brackets, q [N, C], brackets [N])."""
+    n, c = logits.shape
+    member_h, teacher_h = _soft_dense(x.np, ids, probs, c)
+    member, teacher = x.host(member_h), x.host(teacher_h)
+    r = x.host(x.np.asarray(rest, x.np.float64))
+    z = logits / temperature
+    shifted = z - x.max(z, -1)
+    logq = shifted - x.log(x.sum(x.exp(shifted), -1, keepdims=True))
+    q = x.exp(logq)
+    q_rest = x.sum(q * (1.0 - member), -1)
+    held = teacher > 0.0  # 0 log 0 = 0: a zero slot adds nothing
+    top = x.sum(x.where(held, teacher * (
+        x.log(x.where(held, teacher, 1.0 + 0.0 * teacher)) - logq),
+        0.0 * teacher), -1)
+    spill, ones = r > 0.0, 1.0 + 0.0 * r
+    tail = x.where(spill, r * (x.log(x.where(spill, r, ones)) -
+                               x.log(x.where(spill, q_rest, ones))), 0.0 * r)
+    brackets = top + tail
+    return (scale * x.sum(brackets, 0) / n).reshape((1,)), q, brackets
+
+
+def ctx_kl_backward(x, q, ids, probs, rest, temperature, scale, seed):
+    """dL/dz for the forward's q [N, C] (a backend tensor): seed * scale /
+    (N T) * (q - p*), with q_R summed over the rest's classes of the q
+    given (the stored f32 q, as the kernel reads it)."""
+    n, c = q.shape
+    member_h, teacher_h = _soft_dense(x.np, ids, probs, c)
+    member, teacher = x.host(member_h), x.host(teacher_h)
+    r = x.host(x.np.asarray(rest, x.np.float64)).reshape((n, 1))
+    q_rest = x.sum(q * (1.0 - member), -1, keepdims=True)
+    spill = r > 0.0
+    completed = x.where(spill, r * q / x.where(spill, q_rest, 1.0 + 0.0 * r),
+                        0.0 * q)
+    target = x.where(member > 0.0, teacher, completed)
+    return seed * (scale / (n * temperature)) * (q - target)
+
+
+def ctx_kl_words(ins):
+    """(N, C, T, scale, k) of opcode 59 or 60: out[0] = N<<32 | C, out[1] =
+    the loss scale's f32 bits<<32 | T's, out[2] = k."""
+    n, c = hi_lo(ins.out[0])
+    hi, lo = hi_lo(ins.out[1])
+    return n, c, bits_f32(lo), bits_f32(hi), int(ins.out[2])
+
+
+def soft_block(m, ref, n, k):
+    """The staged teacher block (label_kind 3) at `ref` as host arrays:
+    after the N labels, i32 ids [N, k], f32 probs [N, k], f32 rest [N] —
+    structure of arrays over the batch rows."""
+    ids = m.read_host(ref + 4 * n, n * k, "<i4").reshape(n, k)
+    probs = m.read_host(ref + 4 * n * (1 + k), n * k, "<f4").reshape(n, k)
+    rest = m.read_host(ref + 4 * n * (1 + 2 * k), n, "<f4")
+    return ids, probs, rest
+
+
+def _ctx_kl_fwd(m, x, ins, step):
+    n, c, t, scale, k = ctx_kl_words(ins)
+    loss, q, _ = ctx_kl_forward(x, m.read(ins.src[0], (n, c)),
+                                *soft_block(m, ins.src[1], n, k), t, scale)
+    m.write(ins.src[3], q)
+    m.write(ins.src[2], loss)
+
+
+def _ctx_kl_bwd(m, x, ins, step):
+    n, c, t, scale, k = ctx_kl_words(ins)
+    m.write(ins.src[3], ctx_kl_backward(
+        x, m.read(ins.src[0], (n, c)), *soft_block(m, ins.src[1], n, k), t,
+        scale, m.read(ins.src[2], (1,))))
+
+
 def _sgd(m, x, ins, step):
     n = (ins.out[0],)
     p, g = m.read(ins.src[0], n), _step_gradient(m, x, ins)
@@ -2470,7 +2750,7 @@ INTERPRETER = {
     43: _gemm_nn("<u2"), 44: _gemm_nt("<u2"), 45: _rope_table,
     46: _fused_map, 51: _xent_masked_fwd, 52: _xent_masked_bwd,
     53: _sqnorm_accum, 54: _clip_global, 55: _segment_starts, 56: _attn_fwd_seg,
-    57: _attn_fwd_tiled_seg, 58: _adamw8,
+    57: _attn_fwd_tiled_seg, 58: _adamw8, 59: _ctx_kl_fwd, 60: _ctx_kl_bwd,
 }
 assert sorted(INTERPRETER) == sorted(OPCODES)
 
@@ -2501,11 +2781,19 @@ class Executor:
                 "weight_decay": f32(p.weight_decay), "step": max(step, 1)}
 
     def stage(self, batch):
-        inputs, labels = batch
+        """The feeder's staging. Under label_kind 3 the label slot is the
+        batch's labels, then its rows' teacher: ids [N, k], probs [N, k],
+        rest [N], one array after another (Dataset::FillBatch)."""
+        inputs, labels, soft = batch[0], batch[1], batch[2:]
         p = self.plan
         if len(inputs) != 4 * p.input_floats:
             raise PlanError("a staged batch does not match input_floats")
         self.mem.stage(p.input_ref, inputs)
+        if bool(soft) != (p.label_kind == LABEL_KIND_SOFT_TEACHER):
+            raise PlanError("a staged batch and the plan disagree on the "
+                            "teacher block (label_kind 3)")
+        if soft:
+            labels = labels + b"".join(a.tobytes() for a in soft[0])
         if p.label_kind:
             if len(labels) != p.label_bytes:
                 raise PlanError("a staged batch does not match label_bytes")
@@ -2577,6 +2865,13 @@ class Executor:
                     p.batch and ins.out[0] % p.batch == 0:
                 return named("mse", ins.src[0], ins.src[1],
                              ins.out[0] // p.batch)
+            # kCtxKl (v28): the stored q and the staged block score each
+            # row; the words travel in one tuple (no logits slot).
+            if ins.opcode == 59 and ins.src[2] == p.loss_ref and \
+                    ctx_kl_words(ins)[0] == p.batch:
+                n, c, t, scale, k = ctx_kl_words(ins)
+                return named("ctx_kl", ins.src[3], ins.src[1],
+                             (c, k, t, scale))
         return ("weighted",)
 
     def _real_row_loss(self, tail, real):
@@ -2619,7 +2914,36 @@ class Executor:
                 d = float(pred[i]) - float(target[i])
                 total += d * d
             return total / width, real
+        if tail[0] == "ctx_kl":
+            return self._ctx_kl_row_loss(tail, real), real
         return self.mem.loss() * real, real
+
+    def _ctx_kl_row_loss(self, tail, real):
+        """The ctx-kl rows' losses from the stored q and the staged block:
+        scale * the bracket, q_R summed over each row's rest classes in
+        float64 (log of the stored q: an f32 q that underflowed with p > 0
+        scores +inf here, as RealRowLoss reads it)."""
+        np = self.mem.np
+        _, q_ref, soft_ref, (c, k, t, scale) = tail
+        n = self.plan.batch
+        q = np.asarray(self.x.to_numpy(self.mem.read(q_ref, (n, c))),
+                       np.float64)
+        ids, probs, rest = soft_block(self.mem, soft_ref, n, k)
+        total = 0.0
+        with np.errstate(divide="ignore", invalid="ignore"):
+            for r in range(real):
+                p = probs[r].astype(np.float64)
+                held = p > 0
+                bracket = float(np.sum(p[held] * (
+                    np.log(p[held]) - np.log(q[r, ids[r][held]]))))
+                if rest[r] > 0:
+                    others = np.ones(c, bool)
+                    others[ids[r]] = False
+                    bracket += float(rest[r]) * (
+                        math.log(float(rest[r])) -
+                        float(np.log(q[r][others].sum())))
+                total += scale * bracket
+        return total
 
     def evaluate(self, corpus):
         """Eval-program loss over one pass in compiled-batch chunks, as the

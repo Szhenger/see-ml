@@ -326,7 +326,7 @@ layouts: `docs/formats.md`.
 |---|---|---|---|
 | SMF (model container) | `"SMF1"` | v7 (readers accept v1–v7; v7 carries the tokenizer section; the Python exporter writes the lowest version the model needs, the C++ test writer v6, or v7 with a tokenizer) | `source/language/model_format.*`, `compiler/frontend/ingressor/model_reader.cc`, `compiler/frontend/egressor/model_writer.cc`, Python writer in `tool/export_model.py` |
 | SDS (dataset) | `"SDS1"` | v1 (feature rows) / v2 (token records) / v3 (tokenizer hash, loss mask) | `runtime/pipeline/dataset.{h,cc}`, Python writer |
-| SEEU (update plan) | `"SEEU"` | v27, oldest-readable v4 | written by `compiler/backend/*` + driver; read by `runtime/loader`, validated by `runtime/verifier`; disassembled by `seeml-seeu-dump` |
+| SEEU (update plan) | `"SEEU"` | v28, oldest-readable v4 | written by `compiler/backend/*` + driver; read by `runtime/loader`, validated by `runtime/verifier`; disassembled by `seeml-seeu-dump` |
 | SEKP (checkpoint) | `"SEKP"` | v6, oldest-readable v6 | `runtime/storage/checkpoint_format.h`, `runtime/storage/checkpoint.cc` |
 
 The Python plane restates these layouts exactly once, in
