@@ -999,8 +999,13 @@ TEST(DatasetSoft, EveryHeaderRuleIsRefused) {
   soft = SoftFixture(kRecords, kSeq, 2);
   soft.temperature_bits = bits(0.0f);
   EXPECT_ERROR_CONTAINS(from(soft), "temperature is not a finite value");
+  // One extra element in each array: a reader that skipped a size check
+  // would read only what it expects, so the refusal is all that can fail.
   soft = SoftFixture(kRecords, kSeq, 2);
-  soft.ids.pop_back();
+  soft.ids.push_back(7);
+  EXPECT_ERROR_CONTAINS(from(soft), "soft label buffer size mismatch");
+  soft = SoftFixture(kRecords, kSeq, 2);
+  soft.probs.push_back(0.0f);
   EXPECT_ERROR_CONTAINS(from(soft), "soft label buffer size mismatch");
   soft = SoftFixture(kRecords, kSeq, 2);
   soft.rest.push_back(0.0f);
@@ -1011,6 +1016,31 @@ TEST(DatasetSoft, EveryHeaderRuleIsRefused) {
   soft = SoftFixture(kRecords, kSeq, 2);
   soft.k = 0;
   EXPECT_ERROR_CONTAINS(from(soft), "soft label arrays without a soft_k");
+}
+
+TEST(DatasetSoft, KsRangeIsInclusiveAtBothEnds) {
+  // k = 1 and k = kSdsSoftKMax (256) are corpora, in memory and on disk:
+  // one record of one position, every id distinct, the mass split evenly
+  // and nothing left over.
+  ScopedTempDir dir;
+  const std::string path = dir.File("k.sds");
+  for (const uint32_t k : {1u, seeml::update_rt::kSdsSoftKMax}) {
+    SoftLabels soft;
+    soft.k = k;
+    soft.temperature_bits = kTwoBits;
+    for (uint32_t j = 0; j < k; ++j) {
+      soft.ids.push_back(static_cast<int32_t>(j));
+      soft.probs.push_back(1.0f / static_cast<float>(k));  // 2^-8 at 256
+    }
+    soft.rest.push_back(0.0f);
+    WriteBytes(path, SoftFileBytes(1, 1, soft));
+    auto loaded = Dataset::LoadFromFile(path);
+    ASSERT_OK(loaded);
+    EXPECT_EQ(loaded->soft_k(), k);
+    auto built = Dataset::FromTokens(SoftTokens(1, 1), 1, 1, {}, 0, soft);
+    ASSERT_OK(built);
+    EXPECT_EQ(built->soft_k(), k);
+  }
 }
 
 TEST(DatasetSoft, TheCopiersCarryTheBlock) {

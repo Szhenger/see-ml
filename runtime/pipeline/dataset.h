@@ -4,6 +4,7 @@
 #include <bit>
 #include <cstdint>
 #include <expected>
+#include <iosfwd>
 #include <optional>
 #include <string>
 #include <vector>
@@ -234,6 +235,11 @@ class Dataset {
   /// position. (The bound against a model's vocabulary is the feeder
   /// contract's: ValidateSoftLabels.)
   [[nodiscard]] std::expected<void, std::string> CheckSoftBlock() const;
+  /// LoadFromFile's v4 records: num_samples_ records of `record_bytes`
+  /// each — the ids, then the teacher block — read from `f` into the
+  /// stores (tokens_ sized by the caller), then CheckSoftBlock.
+  [[nodiscard]] std::expected<void, std::string> ReadSoftRecords(
+      std::istream& f, uint64_t record_bytes);
   /// The soft labels' extent — the largest id, whether any rest mass is
   /// nonzero — taken once and cached for ValidateSoftLabels.
   void ScanSoftLabels() const;

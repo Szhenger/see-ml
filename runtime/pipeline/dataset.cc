@@ -210,6 +210,36 @@ std::expected<void, std::string> Dataset::CheckSoftBlock() const {
   return {};
 }
 
+std::expected<void, std::string> Dataset::ReadSoftRecords(
+    std::istream& f, uint64_t record_bytes) {
+  // Deinterleaved into the dataset's stores — ids, teacher ids, teacher
+  // probabilities, rest — one record at a time, then held to §2.3.
+  const uint64_t seq = input_dim_, sk = seq * soft_k_;
+  const uint64_t record_ids = (seq + 1) * sizeof(int32_t);
+  soft_ids_.resize(num_samples_ * sk);
+  soft_probs_.resize(num_samples_ * sk);
+  soft_rest_.resize(num_samples_ * seq);
+  std::vector<uint8_t> rec(static_cast<size_t>(record_bytes));
+  for (uint64_t r = 0; r < num_samples_; ++r) {
+    if (!f.read(reinterpret_cast<char*>(rec.data()),
+                static_cast<std::streamsize>(rec.size())))
+      return diag::feeding::Error("truncated inputs");
+    const uint8_t* at = rec.data();
+    std::memcpy(tokens_.data() + r * (seq + 1), at,
+                static_cast<size_t>(record_ids));
+    at += record_ids;
+    std::memcpy(soft_ids_.data() + r * sk, at,
+                static_cast<size_t>(sk * sizeof(int32_t)));
+    at += sk * sizeof(int32_t);
+    std::memcpy(soft_probs_.data() + r * sk, at,
+                static_cast<size_t>(sk * sizeof(float)));
+    at += sk * sizeof(float);
+    std::memcpy(soft_rest_.data() + r * seq, at,
+                static_cast<size_t>(seq * sizeof(float)));
+  }
+  return CheckSoftBlock();
+}
+
 std::expected<Dataset, std::string> Dataset::LoadFromFile(
     const std::string& path) {
   std::ifstream f(path, std::ios::binary);
@@ -326,29 +356,8 @@ std::expected<Dataset, std::string> Dataset::LoadFromFile(
     const uint64_t record_bytes = record_ids + extra;
     d.tokens_.resize(num_samples * (input_dim + 1));
     if (soft) {
-      // Deinterleaved into the dataset's three stores, one record at a time.
-      const uint64_t sk = input_dim * k;
-      d.soft_ids_.resize(num_samples * sk);
-      d.soft_probs_.resize(num_samples * sk);
-      d.soft_rest_.resize(num_samples * input_dim);
-      std::vector<uint8_t> rec(static_cast<size_t>(record_bytes));
-      for (uint64_t r = 0; r < num_samples; ++r) {
-        if (!read(rec.data(), rec.size()))
-          return diag::feeding::Error("truncated inputs");
-        const uint8_t* at = rec.data();
-        std::memcpy(d.tokens_.data() + r * (input_dim + 1), at,
-                    static_cast<size_t>(record_ids));
-        at += record_ids;
-        std::memcpy(d.soft_ids_.data() + r * sk, at,
-                    static_cast<size_t>(sk * sizeof(int32_t)));
-        at += sk * sizeof(int32_t);
-        std::memcpy(d.soft_probs_.data() + r * sk, at,
-                    static_cast<size_t>(sk * sizeof(float)));
-        at += sk * sizeof(float);
-        std::memcpy(d.soft_rest_.data() + r * input_dim, at,
-                    static_cast<size_t>(input_dim * sizeof(float)));
-      }
-      if (auto ok = d.CheckSoftBlock(); !ok) return std::unexpected(ok.error());
+      if (auto ok = d.ReadSoftRecords(f, record_bytes); !ok)
+        return std::unexpected(ok.error());
     } else if (!masked) {
       if (!read(d.tokens_.data(), static_cast<size_t>(payload)))
         return diag::feeding::Error("truncated inputs");
