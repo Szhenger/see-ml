@@ -359,20 +359,23 @@ class SoftCorpus(unittest.TestCase):
         logits, loss, q, label_ref = 0, 4 * n * classes, \
             4 * n * classes + 4, 8 * n * classes + 4
         label = n * (8 + 8 * K)
+        # Distinct logits per batch row, in the persistent prefix (arena
+        # offset 0): a row scored against another row's q, ids or rest
+        # classes would show.
+        rows = np.random.default_rng(3).standard_normal((n, classes)) * 2
         plan = fx.Plan(assemble(label_ref + label + 4 * n, programs={
             "eval": [(59, 0, (logits, label_ref, loss, q),
                       (n << 32 | classes, word, K))]},
             input_kind=1, seq_len=S, batch=n, input_floats=n,
             input_ref=label_ref + label, loss_ref=loss,
             label_kind=fx.LABEL_KIND_SOFT_TEACHER, label_ref=label_ref,
-            label_bytes=label))
+            label_bytes=label, persistent=rows.astype("<f4").tobytes()))
         ex = fx.Executor(plan, fx.NumpyBackend("float64"))
         self.assertEqual(ex._eval_tail()[0], "ctx_kl")
         got = ex.evaluate(corpus)
-        # The logits are the arena's initial zeros (nothing writes them):
-        # q is uniform, and every row's bracket is the reference's on it.
+        # Real row j sits at batch row j % n, under that row's logits.
         x = fx.NumpyBackend("float64")
-        z = np.zeros((5 * S, classes))
+        z = rows.astype("<f4").astype(np.float64)[np.arange(5 * S) % n]
         _, _, brackets = fx.ctx_kl_forward(
             x, z, corpus.soft_ids.reshape(-1, K),
             corpus.soft_probs.reshape(-1, K), corpus.soft_rest.reshape(-1),

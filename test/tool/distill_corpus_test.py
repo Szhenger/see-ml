@@ -99,6 +99,10 @@ class TeacherPass(unittest.TestCase):
         with open(out + ".distill.json", encoding="utf-8") as f:
             prov = json.load(f)
         self.assertEqual(prov["records"]["digest"], fr.sds_records_digest(sds))
+        # ... and by frontier_run's own reading of the text (a second
+        # implementation: the exporter and this pass share theirs).
+        self.assertEqual(prov["records"]["digest"], fr.records_digest(
+            fr.load_records(self.model, self.text, S)))
         np.testing.assert_array_equal(corpus.tokens, fx.Corpus(np, sds).tokens)
         n = corpus.num_samples
         self.assertGreaterEqual(n, 4)
@@ -220,6 +224,15 @@ class TeacherPass(unittest.TestCase):
             finally:
                 dc.load_teacher = real
             self.assertIn(says, err)
+        # --sds takes no soft corpus; a teacher needs its tokenizer.json.
+        soft, _ = self.run_pass(out="soft-input.sds")
+        _, err = self.run_pass(source=["--sds", soft], code=1)
+        self.assertIn("without soft labels", err)
+        bare = os.path.join(self.tmp, "no-tokenizer")
+        shutil.copytree(self.model, bare, dirs_exist_ok=True)
+        os.remove(os.path.join(bare, "tokenizer.json"))
+        _, err = self.run_pass("--teacher", bare, code=1)
+        self.assertIn("no tokenizer.json", err)
         empty = os.path.join(self.tmp, "empty.txt")
         open(empty, "w").close()
         _, err = self.run_pass("--context", empty, code=1)
@@ -234,14 +247,23 @@ class TeacherPass(unittest.TestCase):
 
         def shifted(*args):
             return real(*args) + 1e-2
-        dc.cached_logits = shifted
-        try:
-            out, err = self.run_pass(out="moved.sds", code=1)
-        finally:
-            dc.cached_logits = real
-        self.assertIn("moved the logits by 0.01", err)
-        self.assertFalse(os.path.exists(out))
-        self.assertFalse(os.path.exists(out + ".distill.json"))
+
+        def poisoned(*args):
+            logits = real(*args)
+            logits[0, 1, 2] = float("nan")
+            return logits
+        for fake, out, says in ((shifted, "moved.sds",
+                                 "moved the logits by 0.01"),
+                                (poisoned, "nan.sds", "not finite")):
+            dc.cached_logits = fake
+            try:
+                out, err = self.run_pass("--verify-records", "1", out=out,
+                                         code=1)
+            finally:
+                dc.cached_logits = real
+            self.assertIn(says, err)
+            self.assertFalse(os.path.exists(out))
+            self.assertFalse(os.path.exists(out + ".distill.json"))
 
 
 if __name__ == "__main__":

@@ -43,6 +43,7 @@ import hashlib
 import json
 import os
 import platform
+import struct
 import sys
 import time
 
@@ -111,17 +112,13 @@ def sds_records(np, path):
 
 
 def load_teacher(torch, model_dir, device):
-    """The teacher in float32 on `device`, checked: a checkpoint stored in
-    bfloat16 (SmolLM's) is widened, not run narrow."""
+    """The teacher in float32 on `device`: a checkpoint stored in bfloat16
+    (SmolLM's) is widened, not run narrow (the sidecar records the
+    parameters' dtypes as loaded)."""
     from transformers import AutoModelForCausalLM
     model = AutoModelForCausalLM.from_pretrained(
         model_dir, dtype=torch.float32, local_files_only=True)
-    model = model.float().to(device).eval()
-    dtypes = {str(p.dtype) for p in model.parameters()}
-    if dtypes != {"torch.float32"}:
-        raise DistillError(f"the teacher's parameters are {sorted(dtypes)}, "
-                           "not float32")
-    return model
+    return model.float().to(device).eval()
 
 
 def canonical_top_k(np, p, k):
@@ -182,6 +179,9 @@ def distill(args):
     import numpy as np
     import torch
     start_time = time.time()
+    # The temperature the corpus stores is an f32 (the header's bits) and
+    # the student divides by that f32: the teacher takes the same value.
+    temperature = struct.unpack("<f", struct.pack("<f", args.temperature))[0]
     tok, tok_path = encoder(args.teacher)
     with open(os.path.join(args.teacher, "config.json"), encoding="utf-8") as f:
         config = json.load(f)
@@ -227,7 +227,7 @@ def distill(args):
             delta = max(delta, float((plain - logits[:sample]).abs().max()))
             checked += sample
         flat = logits.reshape(-1, logits.shape[-1]).numpy()
-        i, p, r = sparse_teacher(np, flat, args.temperature, args.k)
+        i, p, r = sparse_teacher(np, flat, temperature, args.k)
         ids[lo:hi] = i.reshape(hi - lo, seq_len, args.k)
         probs[lo:hi] = p.reshape(hi - lo, seq_len, args.k)
         rest[lo:hi] = r.reshape(hi - lo, seq_len)
@@ -238,7 +238,7 @@ def distill(args):
     import export_model
     export_model.export_token_sds(
         records, args.out, tokenizer_hash=tokenizer_hash,
-        soft=(ids, probs, rest, args.temperature))
+        soft=(ids, probs, rest, temperature))
     provenance = {
         "schema": 1, "tool": "tool/distill_corpus.py",
         "teacher": {
@@ -252,7 +252,9 @@ def distill(args):
                                                           pattern)))},
             "tokenizer_sha256": sha256_file(tok_path),
             "stored_dtype": config.get("torch_dtype", config.get("dtype")),
-            "run_dtype": "float32", "vocab": vocab,
+            "run_dtypes": sorted({str(p.dtype).replace("torch.", "")
+                                  for p in model.parameters()}),
+            "vocab": vocab,
             "max_positions": max_positions,
             "attention": getattr(model.config, "_attn_implementation", None)},
         "context": {"path": os.path.abspath(args.context),
@@ -263,8 +265,8 @@ def distill(args):
                     "digest": records_digest(records), "count": n,
                     "seq_len": seq_len, "positions": n * seq_len,
                     "tokenizer_hash": f"{tokenizer_hash:016x}"},
-        "k": args.k, "temperature": args.temperature,
-        "temperature_bits": formats.f32_bits(args.temperature),
+        "k": args.k, "temperature": temperature,
+        "temperature_bits": formats.f32_bits(temperature),
         "device": args.device, "batch": args.batch,
         "cache_check": {"records": checked, "max_abs_delta": delta,
                         "tolerance": args.cache_tolerance},
@@ -283,7 +285,7 @@ def distill(args):
         json.dump(provenance, f, indent=1, sort_keys=True)
         f.write("\n")
     print(f"distill_corpus: {n} records x {seq_len} positions, k {args.k}, "
-          f"T {args.temperature:g}, context {len(context_ids)} tokens, "
+          f"T {temperature:g}, context {len(context_ids)} tokens, "
           f"cache max |delta| {delta:.3g} over {checked} records, "
           f"{provenance['wall_seconds']} s -> {args.out}", file=sys.stderr)
     return provenance
