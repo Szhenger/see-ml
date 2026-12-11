@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cmath>
 
 #include "runtime/executor/kernel_policy.h"
@@ -5,7 +6,8 @@
 #include "source/parallel/parallel_for.h"
 
 // =============================================================================
-// Loss family: softmax cross-entropy, MSE, and KL distillation, each a
+// Loss family: softmax cross-entropy, MSE, KL distillation and the context
+// distillation KL over a sparse teacher (ctx-kl), each a
 // forward-backward pair. Every loss reduces with one partial per chunk,
 // combined in chunk order — bitwise-deterministic for every thread count
 // (chunk geometry is a pure function of the shape).
@@ -30,7 +32,13 @@ namespace {
 // sum rounded to f32, so wherever the f32 accumulation was already the
 // correctly rounded sum (short rows, as in attention-sized fixtures) every
 // bit is what it was.
-void RowSoftmax(const float* logits, float* probs, size_t C, float inv_T) {
+// The row's max and f64 sum are returned for a loss that needs the row's
+// log-sum-exp (ctx-kl); the others ignore them.
+struct RowStats {
+  float max;
+  double sum;
+};
+RowStats RowSoftmax(const float* logits, float* probs, size_t C, float inv_T) {
   float max_v = logits[0] * inv_T;
   for (size_t c = 1; c < C; ++c) max_v = std::fmax(max_v, logits[c] * inv_T);
   double sum = 0.0;
@@ -40,7 +48,41 @@ void RowSoftmax(const float* logits, float* probs, size_t C, float inv_T) {
   }
   const float inv_sum = 1.0f / static_cast<float>(sum);
   for (size_t c = 0; c < C; ++c) probs[c] *= inv_sum;
+  return {max_v, sum};
 }
+
+// The top-k ids of a row, sorted, so the rest bucket R — every class not
+// among them — is walked in class order beside them: Complement calls
+// `f(c)` for each c in R, ascending. Duplicates are skipped whole (the
+// feeder refuses them; the walk stays in bounds either way).
+struct SortedIds {
+  int32_t ids[up::kCtxKlMaxK];
+  size_t k;
+  SortedIds(const int32_t* row, size_t count) : k(count) {
+    std::copy(row, row + count, ids);
+    std::sort(ids, ids + count);
+  }
+  template <typename F>
+  void Complement(size_t C, F&& f) const {
+    size_t s = 0;
+    for (size_t c = 0; c < C; ++c) {
+      bool member = false;
+      while (s < k && static_cast<size_t>(ids[s]) == c) {
+        member = true;
+        ++s;
+      }
+      if (!member) f(c);
+    }
+  }
+  /// q_R: the stored q summed in f64 over the complement, class order —
+  /// never 1 - sum q_j, which cancels when the top-k holds nearly all the
+  /// mass.
+  double RestOf(const float* q, size_t C) const {
+    double q_rest = 0.0;
+    Complement(C, [&](size_t c) { q_rest += static_cast<double>(q[c]); });
+    return q_rest;
+  }
+};
 
 }  // namespace
 
@@ -203,6 +245,116 @@ void KLDistillBwd(const float* p_s, const float* p_t, const float* seed,
   up::ParallelFor(N * C, kGrainCheap, [&](size_t b, size_t e, size_t) {
     for (size_t i = b; i < e; ++i) dlogits[i] = scale * (p_s[i] - p_t[i]);
   });
+}
+
+// --- Context distillation (plan v28) -------------------------------------------
+// The student's probabilities are RowSoftmax's, so with k = C and r = 0 the
+// stored q is KLDistillFwd's p_s bit for bit and the backward is
+// KLDistillBwd's. The forward reads log q_j off the logits (z_c * (1/T) -
+// lse, in f64), not off the rounded q, so a top-k id the student has all
+// but ruled out still scores its true, finite loss. The rest bucket's q_R
+// is the one sum both kernels take — over the stored q, in f64 — so the
+// forward's loss is infinite exactly when the backward's q_R underflows to
+// 0 and r * q_c / q_R would be 0 / 0: the finite-loss guard trips on the
+// step whose gradient is NaN, never after it.
+
+void CtxKlFwd(const float* logits, const SoftTeacher& soft, float* loss,
+              float* q, size_t N, size_t C, size_t k, float T,
+              float loss_scale) {
+  const float inv_T = 1.0f / T;
+  const size_t grain = RowGrain(C, kGrainMath);
+  double partials[up::kMaxParallelChunks] = {};
+  up::ParallelFor(N, grain, [&](size_t r0, size_t r1, size_t chunk) {
+    double total = 0.0;
+    for (size_t n = r0; n < r1; ++n) {
+      const float* z = logits + n * C;
+      const RowStats row = RowSoftmax(z, q + n * C, C, inv_T);
+      const double lse = static_cast<double>(row.max) + std::log(row.sum);
+      const int32_t* ids = soft.ids + n * k;
+      const float* probs = soft.probs + n * k;
+      double bracket = 0.0;
+      for (size_t j = 0; j < k; ++j) {
+        const float p = probs[j];
+        if (p <= 0.0f) continue;  // 0 log 0 = 0; a NaN is not skipped
+        const double log_q =
+            static_cast<double>(z[static_cast<size_t>(ids[j])] * inv_T) - lse;
+        bracket +=
+            static_cast<double>(p) * (std::log(static_cast<double>(p)) - log_q);
+      }
+      // The rest bucket: skipped whole when the teacher put no mass there
+      // (k = C, or a sharp teacher) — q_R is then never summed or logged.
+      const float r = soft.rest[n];
+      if (!(r <= 0.0f)) {
+        const double q_rest = SortedIds(ids, k).RestOf(q + n * C, C);
+        bracket += static_cast<double>(r) *
+                   (std::log(static_cast<double>(r)) - std::log(q_rest));
+      }
+      total += bracket;
+    }
+    partials[chunk] = total;
+  });
+  double total = 0.0;
+  const size_t chunks = up::ParallelChunkCount(N, grain);
+  for (size_t c = 0; c < chunks; ++c) total += partials[c];
+  // Rounded to f32, then scaled: KLDistillFwd's order.
+  *loss = static_cast<float>(total / static_cast<double>(N)) * loss_scale;
+}
+
+void CtxKlBwd(const float* q, const SoftTeacher& soft, const float* seed,
+              float* dlogits, size_t N, size_t C, size_t k, float T,
+              float loss_scale) {
+  // KLDistillBwd's scale: seed * loss_scale / (N * T), one f32 expression.
+  const float scale = (*seed * loss_scale) / (static_cast<float>(N) * T);
+  up::ParallelFor(N, RowGrain(C, kGrainCheap),
+                  [&](size_t r0, size_t r1, size_t) {
+    for (size_t n = r0; n < r1; ++n) {
+      const float* qn = q + n * C;
+      float* dn = dlogits + n * C;
+      const int32_t* ids = soft.ids + n * k;
+      const float* probs = soft.probs + n * k;
+      const float r = soft.rest[n];
+      if (r <= 0.0f) {
+        // No rest mass: p* is 0 off the top-k (KLDistillBwd's expression
+        // with p_t = 0), and q_R, which may be 0 here, is never divided by.
+        for (size_t c = 0; c < C; ++c) dn[c] = scale * (qn[c] - 0.0f);
+      } else {
+        // p*_c = r * q_c / q_R off the top-k: the teacher's rest mass,
+        // shared out as the student shares its own. q_R in f64 over the
+        // complement of the stored q, class order; the difference in f64,
+        // rounded once.
+        const SortedIds sorted(ids, k);
+        const double ratio = static_cast<double>(r) / sorted.RestOf(qn, C);
+        const double s = static_cast<double>(scale);
+        sorted.Complement(C, [&](size_t c) {
+          const double qc = static_cast<double>(qn[c]);
+          dn[c] = static_cast<float>(s * (qc - qc * ratio));
+        });
+      }
+      // The top-k: p*_c = p_j.
+      for (size_t j = 0; j < k; ++j) {
+        const size_t c = static_cast<size_t>(ids[j]);
+        dn[c] = scale * (qn[c] - probs[j]);
+      }
+    }
+  });
+}
+
+double CtxKlRowFromQ(const float* q, const int32_t* ids, const float* probs,
+                     float rest, size_t C, size_t k) {
+  double bracket = 0.0;
+  for (size_t j = 0; j < k; ++j) {
+    const float p = probs[j];
+    if (p <= 0.0f) continue;
+    const double qj = static_cast<double>(q[static_cast<size_t>(ids[j])]);
+    bracket += static_cast<double>(p) *
+               (std::log(static_cast<double>(p)) - std::log(qj));
+  }
+  if (!(rest <= 0.0f)) {
+    const double q_rest = SortedIds(ids, k).RestOf(q, C);
+    bracket += static_cast<double>(rest) *
+               (std::log(static_cast<double>(rest)) - std::log(q_rest));
+  }
+  return bracket;
 }
 
 }  // namespace seeml::update_rt::kernels

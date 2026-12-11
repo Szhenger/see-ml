@@ -10,10 +10,19 @@
 //                                      JSON object; a flag overrides the
 //                                      field it names
 //       [--data-batch 32]              compiled batch size
-//       [--loss xent|mse|kl|xent+kl]   training objective (default xent)
+//       [--loss xent|mse|kl|xent+kl|ctx-kl|xent+ctx-kl]
+//                                      training objective (default xent);
+//                                      ctx-kl / xent+ctx-kl: context
+//                                      distillation against the teacher
+//                                      distribution a soft-labelled --data
+//                                      corpus carries (SDS v4, written by
+//                                      tool/distill_corpus.py; plan v28)
 //       [--teacher open_model.smf]     open-weights teacher (kl / xent+kl)
 //       [--distill-weight 0.5]         KL weight for the composite loss
-//       [--temperature 2.0]            distillation temperature
+//                                      (xent+kl, xent+ctx-kl)
+//       [--temperature 2.0]            distillation temperature (ctx-kl:
+//                                      the corpus's; a different one is
+//                                      refused)
 //       [--lora-rank 8] [--lora-alpha 16] [--lora-seed 42]
 //       [--lora-scaling alpha_over_r|alpha_over_sqrt_r]
 //                                      the adapter scale: alpha / r (the
@@ -153,7 +162,10 @@ void PrintUsage() {
       "  [--recipe recipe.json]  the fields below as one JSON object;\n"
       "                      a flag overrides the field it names;\n"
       "                      a boolean flag --x has the form --no-x\n"
-      "  [--data-batch N] [--loss xent|mse|kl|xent+kl]\n"
+      "  [--data-batch N] [--loss xent|mse|kl|xent+kl|ctx-kl|xent+ctx-kl]\n"
+      "                      ctx-kl: context distillation against the\n"
+      "                      teacher distribution of a soft-labelled\n"
+      "                      --data corpus (SDS v4, tool/distill_corpus.py)\n"
       "  [--teacher t.smf] [--distill-weight W] [--temperature T]\n"
       "  [--lora-rank R] [--lora-alpha A] [--lora-seed S]\n"
       "  [--lora-scaling alpha_over_r|alpha_over_sqrt_r]  the adapter scale\n"

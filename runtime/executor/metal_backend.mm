@@ -778,6 +778,10 @@ bool IsGpuOpcode(up::OpCode op) {
     case up::OpCode::kMseBwd:
     case up::OpCode::kKLDistillFwd:
     case up::OpCode::kKLDistillBwd:
+    // The ctx-kl pair (v28) as well: a k-id walk per row over the label
+    // slot, CPU-resident as the KL family is.
+    case up::OpCode::kCtxKlFwd:
+    case up::OpCode::kCtxKlBwd:
       // The embedding gather (41) and the RoPE angle table (45) run on the
       // GPU since F8 (#139) step 1's follow-up: the table was the last
       // CPU-resident instruction of a SmolLM-shaped train program, written
@@ -2497,11 +2501,13 @@ std::expected<void, std::string> MetalBackend::Execute(
     if (profile_) {
       if (op == up::OpCode::kSoftmaxXEntFwd ||
           op == up::OpCode::kSoftmaxXEntMaskedFwd ||
-          op == up::OpCode::kMseFwd || op == up::OpCode::kKLDistillFwd)
+          op == up::OpCode::kMseFwd || op == up::OpCode::kKLDistillFwd ||
+          op == up::OpCode::kCtxKlFwd)
         profile_log_.CountPass(/*forward=*/true);
       else if (op == up::OpCode::kSoftmaxXEntBwd ||
                op == up::OpCode::kSoftmaxXEntMaskedBwd ||
-               op == up::OpCode::kMseBwd || op == up::OpCode::kKLDistillBwd)
+               op == up::OpCode::kMseBwd || op == up::OpCode::kKLDistillBwd ||
+               op == up::OpCode::kCtxKlBwd)
         profile_log_.CountPass(/*forward=*/false);
     }
     const InstructionExtents* ex = ExtentsOf(ins);

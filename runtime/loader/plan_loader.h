@@ -32,14 +32,19 @@ namespace seeml::update_rt {
 /// real-row weight for a composite loss. The engine reads a named tail's
 /// operands through its own pointers, so none of them is a source ref: a
 /// loss with an operand in the source model is kWeighted.
+/// kCtxKl (v28): a lone ctx-kl forward, a = q (its in[3]), b = the soft
+/// teacher block (in[1], the label slot), width = classes, with its top-k,
+/// and the loss scale its out[1] word carries.
 struct EvalTail {
-  enum Kind { kWeighted, kXent, kMse, kXentMasked } kind = kWeighted;
+  enum Kind { kWeighted, kXent, kMse, kXentMasked, kCtxKl } kind = kWeighted;
   uint64_t a = seeml::update::kNullRef;
   uint64_t b = seeml::update::kNullRef;
   uint64_t width = 0;
   /// The cross-entropy's logits (its softmax's input), which a row whose
   /// probability underflowed is scored from (kernels::NegLogPicked).
   uint64_t logits = seeml::update::kNullRef;
+  uint64_t soft_k = 0;      // kCtxKl: the teacher's top-k
+  float loss_scale = 1.0f;  // kCtxKl: T^2, as the forward multiplies
 };
 
 /// A plan proven and decoded: its header and metadata, the four programs and

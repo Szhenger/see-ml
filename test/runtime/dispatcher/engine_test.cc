@@ -1205,6 +1205,187 @@ constexpr const char* kAnotherPlan =
     "relaxed instruction(s) and this package was built with a certificate "
     "for another plan";
 
+// --- Context distillation (plan v28): the soft teacher block's contract -------
+
+constexpr uint64_t kSoftK = 3;
+constexpr float kSoftT = 2.0f;
+std::vector<uint8_t> CtxKlPlan(up::LossKind loss = up::LossKind::kCtxKl) {
+  up::SmfModel model = seeml::testing::MakeTinyTokenDecoder(
+      kTokVocab, kTokDim, /*heads=*/2, kTokSeq, /*ffn=*/16, 41);
+  up::UpdateConfig c = AccumulatingConfig(kTokBatch);
+  c.loss = loss;
+  c.soft_k = kSoftK;
+  c.temperature = kSoftT;
+  auto compiled = up::UpdateCompiler(c).Compile(model);
+  return compiled ? compiled->plan : std::vector<uint8_t>{};
+}
+/// The index of `program`'s first instruction of `op`, or SIZE_MAX.
+size_t FindOp(const OpenPlan& open, int program, up::OpCode op) {
+  for (size_t i = 0; i < open.Count(program); ++i) {
+    up::UpdateInstruction ins;
+    std::memcpy(&ins,
+                open.bytes.data() + open.Offset(program) + i * sizeof(ins),
+                sizeof(ins));
+    if (ins.opcode == static_cast<uint16_t>(op)) return i;
+  }
+  return SIZE_MAX;
+}
+up::UpdateInstruction InstructionAt(const OpenPlan& open, int program,
+                                    size_t index) {
+  up::UpdateInstruction ins;
+  std::memcpy(&ins,
+              open.bytes.data() + open.Offset(program) + index * sizeof(ins),
+              sizeof(ins));
+  return ins;
+}
+std::string LoadError(OpenPlan& open) {
+  const std::vector<uint8_t> edited = open.Sealed();
+  UpdateEngine engine;
+  const auto loaded = engine.LoadFromMemory(edited.data(), edited.size());
+  return loaded.has_value() ? std::string("loaded") : loaded.error();
+}
+
+TEST(CoverageTable, ACtxKlPlanLoadsWithItsSoftBoundsAndEvalTail) {
+  // The compiled pair loads; the loader recovers the class count that bounds
+  // the soft ids and the temperature the corpus must have been distilled at
+  // (SPEC A2), and names the eval program's lone ctx-kl its tail (§3.6). A
+  // composite stays weighted, as xent + kl is.
+  const std::vector<uint8_t> plan = CtxKlPlan();
+  ASSERT_FALSE(plan.empty());
+  ASSERT_OK_AND_ASSIGN(DecodedPlan d, DecodePlan(plan.data(), plan.size()));
+  EXPECT_EQ(d.header.version, up::kSeeuCtxKlVersion);
+  EXPECT_EQ(d.header.label_kind, up::kLabelKindSoftTeacher);
+  EXPECT_EQ(d.soft_classes, uint64_t{kTokVocab});
+  EXPECT_EQ(d.soft_temperature_bits, std::bit_cast<uint32_t>(kSoftT));
+  EXPECT_EQ(d.eval_tail.kind, EvalTail::kCtxKl);
+  EXPECT_EQ(d.eval_tail.b, d.header.label_ref);
+  EXPECT_EQ(d.eval_tail.width, uint64_t{kTokVocab});
+  EXPECT_EQ(d.eval_tail.soft_k, kSoftK);
+  EXPECT_EQ(d.eval_tail.loss_scale, kSoftT * kSoftT);
+  EXPECT_EQ(d.num_classes, 0u);  // no softmax: the soft ids are bounded alone
+  const std::vector<uint8_t> composite =
+      CtxKlPlan(up::LossKind::kXEntPlusCtxKl);
+  ASSERT_FALSE(composite.empty());
+  ASSERT_OK_AND_ASSIGN(DecodedPlan dc,
+                       DecodePlan(composite.data(), composite.size()));
+  EXPECT_EQ(dc.eval_tail.kind, EvalTail::kWeighted);
+  EXPECT_EQ(dc.num_classes, uint64_t{kTokVocab});
+  EXPECT_EQ(dc.soft_classes, uint64_t{kTokVocab});
+  // A plan without the pair has neither bound.
+  const std::vector<uint8_t> token = TokenPlan();
+  ASSERT_OK_AND_ASSIGN(DecodedPlan plain,
+                       DecodePlan(token.data(), token.size()));
+  EXPECT_EQ(plain.soft_classes, 0u);
+  EXPECT_EQ(plain.soft_temperature_bits, 0u);
+}
+
+TEST(CoverageTable, TheSoftTeacherBlockIsTheStagedLabelSlot) {
+  // SoftTeacherBlockIsStaged (§3.5): a ctx-kl reads the soft ids as raw
+  // indices, so — in every program — its soft operand is the label slot,
+  // the plan declares label_kind 3, its rows are the batch, and the slot
+  // holds the block of exactly its k.
+  const std::vector<uint8_t> token = TokenPlan();
+  const std::vector<uint8_t> ctx = CtxKlPlan();
+  ASSERT_FALSE(token.empty());
+  ASSERT_FALSE(ctx.empty());
+  // The pair planted in a plan of class labels, in each program.
+  OpenPlan source(ctx);
+  const size_t at = FindOp(source, 0, up::OpCode::kCtxKlFwd);
+  ASSERT_TRUE(at != SIZE_MAX);
+  for (int p = 0; p < kPrograms; ++p) {
+    OpenPlan open(token);
+    ASSERT_TRUE(open.Count(p) > 0);
+    // The operands past the arena's old end, apart from everything else.
+    const uint64_t rows = uint64_t{kTokBatch} * kTokVocab * 4;
+    const uint64_t logits = (open.h.arena_size + 63) & ~uint64_t{63};
+    const uint64_t loss = logits + rows, q = loss + 64;
+    open.h.arena_size = q + rows;
+    up::UpdateInstruction ins = InstructionAt(source, 0, at);
+    ins.in[0] = up::MakeArenaRef(logits);
+    ins.in[1] = open.h.label_ref;
+    ins.in[2] = up::MakeArenaRef(loss);
+    ins.in[3] = up::MakeArenaRef(q);
+    // The label slot holds 4 bytes a row: k = 1 covers 16 bytes a row, so
+    // the soft extent runs past the slot but inside the arena.
+    ins.out[2] = 1;
+    open.h.version = up::kSeeuCtxKlVersion;
+    open.Replace(p, 0, ins);
+    const std::string why = LoadError(open);
+    std::printf("  [ %-5s ] ctx-kl over class labels: %s\n", kProgramName[p],
+                why.c_str());
+    EXPECT_STR_CONTAINS(why, "without the soft teacher block");
+  }
+  // The compiled plan, each binding broken in its train program.
+  const auto broken = [&](auto mutate, const char* needle) {
+    OpenPlan open(ctx);
+    for (const up::OpCode op : {up::OpCode::kCtxKlFwd, up::OpCode::kCtxKlBwd}) {
+      const size_t i = FindOp(open, 0, op);
+      ASSERT_TRUE(i != SIZE_MAX);
+      up::UpdateInstruction ins = InstructionAt(open, 0, i);
+      mutate(ins, open);
+      open.Replace(0, i, ins);
+      EXPECT_STR_CONTAINS(LoadError(open), needle);
+      open = OpenPlan(ctx);
+    }
+  };
+  using I = up::UpdateInstruction;
+  // Another arena range the size of the slot — past the arena's old end,
+  // where nothing else lives: not the staged slot.
+  broken([](I& i, OpenPlan& o) {
+    const uint64_t fresh = (o.h.arena_size + 63) & ~uint64_t{63};
+    o.h.arena_size = fresh + o.h.label_bytes;
+    i.in[1] = up::MakeArenaRef(fresh);
+  }, "not the plan's staged label slot");
+  broken([](I& i, OpenPlan&) {
+    i.out[0] = (up::HighWord(i.out[0]) / 2) << 32 | up::LowWord(i.out[0]);
+  }, "row count disagrees with the plan batch");
+  broken([](I& i, OpenPlan&) { i.out[2] = kSoftK - 1; },
+         "does not hold the soft teacher block");
+  // The header's label kind, or its slot's width, against the pair.
+  OpenPlan kind(ctx);
+  kind.h.label_kind = 1;
+  EXPECT_STR_CONTAINS(LoadError(kind), "without the soft teacher block");
+  OpenPlan width(ctx);
+  width.h.label_bytes -= 4;
+  EXPECT_STR_CONTAINS(LoadError(width), "does not hold the soft teacher block");
+  // A soft-teacher plan whose train (or eval) program lost its ctx-kl.
+  for (const int p : {0, 2}) {
+    OpenPlan open(ctx);
+    for (const up::OpCode op : {up::OpCode::kCtxKlFwd, up::OpCode::kCtxKlBwd}) {
+      const size_t i = FindOp(open, p, op);
+      if (i != SIZE_MAX) open.Replace(p, i, up::UpdateInstruction{});
+    }
+    EXPECT_STR_CONTAINS(LoadError(open),
+                        "train and eval programs do not both carry a ctx_kl");
+  }
+}
+
+TEST(CoverageTable, EveryCtxKlInstructionAgreesOnItsClassesAndTemperature) {
+  // SPEC A2: one class count bounds the soft ids and one temperature binds
+  // the corpus, so the loader refuses a plan whose ctx-kl instructions name
+  // two of either.
+  const std::vector<uint8_t> ctx = CtxKlPlan();
+  ASSERT_FALSE(ctx.empty());
+  const auto f32 = [](float f) { return uint64_t{std::bit_cast<uint32_t>(f)}; };
+  {
+    OpenPlan open(ctx);
+    const size_t i = FindOp(open, 0, up::OpCode::kCtxKlBwd);
+    ASSERT_TRUE(i != SIZE_MAX);
+    up::UpdateInstruction ins = InstructionAt(open, 0, i);
+    ins.out[1] = (f32(kSoftT * kSoftT) << 32) | f32(1.0f);
+    open.Replace(0, i, ins);
+    EXPECT_STR_CONTAINS(LoadError(open), "temperatures disagree");
+  }
+  {
+    OpenPlan open(ctx);
+    const size_t i = FindOp(open, 0, up::OpCode::kCtxKlBwd);
+    up::UpdateInstruction ins = InstructionAt(open, 0, i);
+    ins.out[0] = up::PackWords(up::HighWord(ins.out[0]), kTokVocab / 2);
+    open.Replace(0, i, ins);
+    EXPECT_STR_CONTAINS(LoadError(open), "class counts disagree");
+  }
+}
+
 TEST(RelaxedPermit, ARelaxedPlanLoadsOnlyUnderItsCertifiedSeal) {
   const std::vector<uint8_t> relaxed = MlpPlanAt(up::Precision::kCertifiedBf16);
   ASSERT_FALSE(relaxed.empty());

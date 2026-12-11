@@ -282,8 +282,31 @@ enum class OpCode : uint16_t {
   // Arithmetic the f32 opcode does not compute: the plan's ledger records
   // it as a quantized pass, and the compiler emits it only when asked.
   kAdamW8Step = 58,  // in: p, g, m8, v8; out[0]=count, out[1]=clip bits, out[2]=scales ref
+  // Context distillation (plan v28): the KL between the teacher's sparse
+  // next-token distribution — its top-k ids, their probabilities and the
+  // rest mass, staged in the label slot (label_kind 3, schema.h) — and the
+  // student's softmax(logits / T), over k + 1 buckets: each top-k id, and
+  // the rest of the vocabulary. Scaled by T^2 as the KL pair is; the
+  // gradient is softmax cross-entropy against the "student-completed
+  // teacher" p* (p_j on the top-k, r * q_c / q_R off it). The soft operand
+  // is the label slot itself: i32 labels[N], i32 ids[N*k], f32 probs[N*k],
+  // f32 rest[N], structure of arrays. The forward writes the student's
+  // probabilities q for the backward.
+  kCtxKlFwd = 59,  // in: logits, soft, loss, q; out[0]=N<<32|C,
+                   // out[1]=loss_scale bits<<32 | T bits, out[2]=k
+  kCtxKlBwd = 60,  // in: q, soft, seed, dlogits; out[0]=N<<32|C,
+                   // out[1]=loss_scale bits<<32 | T bits, out[2]=k
 };
 // clang-format on
+
+/// The widest teacher top-k a ctx-kl instruction carries (out[2]): the SDS
+/// v4 corpus's bound (kSdsSoftKMax), which also sizes the kernels' per-row
+/// scratch.
+inline constexpr uint64_t kCtxKlMaxK = 256;
+/// The label slot of a ctx-kl plan: per row, its label (4 bytes), k ids
+/// (4 bytes each), k probabilities (4 bytes each) and the rest mass (4
+/// bytes) — 8 + 8k bytes, 2 + 2k four-byte words.
+inline constexpr uint64_t CtxKlSoftWords(uint64_t k) { return 2 + 2 * k; }
 
 // --- 8-bit moments (plan v27, S5 #192). ----------------------------------------
 // A block is kMomentBlock consecutive values of one tensor; each carries

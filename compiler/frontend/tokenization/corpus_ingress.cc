@@ -165,7 +165,9 @@ std::expected<void, std::string> HoldToModel(const Dataset& ds,
     narrow(topology.vocabulary, table(topology));
     if (teacher)
       narrow(teacher->vocabulary, "the teacher's " + table(*teacher));
-    if (labels.kind == 1)
+    // Under ctx-kl (label kind 3) the next-token labels sit beside the
+    // teacher's ids, which index the head as the labels do.
+    if (labels.kind == 1 || labels.kind == kLabelKindSoftTeacher)
       narrow(labels.width,
              "the head [" + std::to_string(labels.width) + " classes]");
     if (auto ok = ds.ValidateClassLabels(bound); !ok)
@@ -234,6 +236,9 @@ PlanLabels LabelsOf(LossKind loss, uint64_t width) {
       return {1, width};
     case LossKind::kMse:
       return {2, width};
+    case LossKind::kCtxKl:  // v28: the labels, then the teacher's block
+    case LossKind::kXEntPlusCtxKl:
+      return {kLabelKindSoftTeacher, width};
     case LossKind::kKLDistill:
       break;
   }

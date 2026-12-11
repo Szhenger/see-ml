@@ -1084,6 +1084,21 @@ double UpdateEngine::RealRowLoss(uint64_t real, const uint8_t* label_slot,
       }
       return sum / static_cast<double>(w);
     }
+    case EvalTail::kCtxKl: {
+      // v28: each real row's bracket from the q the forward wrote and the
+      // soft teacher block in the label slot (kernels::CtxKlRowFromQ: log q
+      // of the stored q, q_R summed in f64 over the complement), times the
+      // loss scale, as the forward multiplies its mean.
+      const float* q = ReadPtr(eval_tail_.a);
+      const uint64_t C = eval_tail_.width, k = eval_tail_.soft_k;
+      const kernels::SoftTeacher soft =
+          kernels::SoftTeacherAt(label_slot, header_.batch, k);
+      double sum = 0.0;
+      for (uint64_t r = 0; r < real; ++r)
+        sum += kernels::CtxKlRowFromQ(q + r * C, soft.ids + r * k,
+                                      soft.probs + r * k, soft.rest[r], C, k);
+      return sum * static_cast<double>(eval_tail_.loss_scale);
+    }
     case EvalTail::kWeighted:
       break;
   }
