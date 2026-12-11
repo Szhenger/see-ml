@@ -519,10 +519,12 @@ class UpdateEngine {
   uint32_t CheckpointBackend() const;
   GateState gate_;       // the source model's score, the best state, patience
   LossWindows windows_;  // the train-loss gate's windows, the run's
-  uint64_t resume_evaluations_ = 0;  // RemeasureGate's passes, this call
-  double eval_seconds_ = 0.0;        // accumulated by EvaluateMetrics
-  uint64_t num_classes_ = 0;         // softmax width, 0 = no class loss
-  uint64_t vocab_bound_ = 0;         // narrowest embedding table, 0 = none
+  uint64_t resume_evaluations_ = 0;     // RemeasureGate's passes, this call
+  double eval_seconds_ = 0.0;           // accumulated by EvaluateMetrics
+  uint64_t num_classes_ = 0;            // softmax width, 0 = no class loss
+  uint64_t vocab_bound_ = 0;            // narrowest embedding table, 0 = none
+  uint64_t soft_classes_ = 0;           // the ctx-kl opcode's C, 0 = none
+  uint32_t soft_temperature_bits_ = 0;  // its temperature's f32 bits
   bool merged_ = false;
 
   // Where the eval program materializes its softmax probabilities — the

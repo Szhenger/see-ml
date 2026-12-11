@@ -305,6 +305,8 @@ std::expected<void, std::string> UpdateEngine::Initialize(
   emit_table_ = std::move(d.emit);
   num_classes_ = d.num_classes;
   vocab_bound_ = d.vocab_bound;
+  soft_classes_ = d.soft_classes;
+  soft_temperature_bits_ = d.soft_temperature_bits;
   eval_probs_ref_ = d.eval_probs_ref;
   eval_softmax_rows_ = d.eval_softmax_rows;
   eval_softmax_cols_ = d.eval_softmax_cols;
@@ -433,7 +435,8 @@ void UpdateEngine::ExecuteTrainOnce() {
 std::expected<void, std::string> UpdateEngine::ValidateDataset(
     Dataset& data) const {
   // Feeder boundary: the corpus must match the compiled plan's geometry.
-  return VerifyFeederContract(header_, data, num_classes_, vocab_bound_);
+  return VerifyFeederContract(header_, data, num_classes_, vocab_bound_,
+                              soft_classes_, soft_temperature_bits_);
 }
 
 std::expected<float, std::string> UpdateEngine::Evaluate(Dataset& data) {

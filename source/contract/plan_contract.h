@@ -219,7 +219,17 @@ struct CorpusShape {
   // partitioned by, source/contract/split.h; 0 = not split, or split by
   // position), checked only when the plan compiled one (kDataFlagSplit).
   uint64_t split_hash = 0;
+  // SDS v4 (context distillation): the teacher's top-k per position and the
+  // f32 bits of the temperature it was taken at; 0 = no soft labels.
+  uint32_t soft_k = 0;
+  uint32_t soft_temperature_bits = 0;
 };
+
+/// A plan's label_kind for context distillation: the label slot holds the
+/// batch's next-token labels followed by the sparse teacher block — ids,
+/// probabilities and the rest mass, structure of arrays over the batch rows
+/// (label_bytes = batch * (8 + 8k)).
+inline constexpr uint32_t kLabelKindSoftTeacher = 3;
 
 /// The corpus's shape fits the plan's I/O slots — the feeder contract's
 /// geometry half. (Its value half — every class label and token id below

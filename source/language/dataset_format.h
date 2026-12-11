@@ -44,6 +44,14 @@ inline constexpr uint64_t kSdsHeaderBytes = 40;  // v1 and v2
 inline constexpr uint64_t kSdsHeaderBytesV3 = 64;
 inline constexpr uint32_t kSdsFlagMasked = 1u << 0;
 inline constexpr uint32_t kSdsFlagsMask = kSdsFlagMasked;
+// SDS v4 (context distillation): the records carry the teacher's sparse
+// next-token distribution — per position k ids, k probabilities and the rest
+// mass (i32 ids[S*k], f32 probs[S*k], f32 rest[S] after the tokens).
+inline constexpr uint32_t kSdsFlagSoftLabels = 1u << 1;
+inline constexpr uint32_t kSdsSoftKMax = 256;
+inline constexpr uint64_t SdsSoftBytes(uint64_t seq, uint64_t k) {
+  return 8 * seq * k + 4 * seq;
+}
 inline constexpr uint64_t SdsHeaderBytes(uint32_t version) {
   return version >= 3 ? kSdsHeaderBytesV3 : kSdsHeaderBytes;
 }

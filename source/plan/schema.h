@@ -175,6 +175,10 @@ inline constexpr uint32_t kSeeuSegmentMaskVersion = 25;
 inline constexpr uint32_t kSeeuTiledSegmentMaskVersion = 26;
 inline constexpr uint32_t kSeeuInt8MomentsVersion = 27;
 inline constexpr uint32_t kSeeuPreInt8MomentsVersion = 26;
+// v28: context distillation — the ctx-kl loss pair (opcodes 59/60) over the
+// sparse teacher block staged in the label slot (label_kind 3). A plan
+// without the pair keeps its v26/v27 stamp, byte for byte.
+inline constexpr uint32_t kSeeuCtxKlVersion = 28;
 
 // The version that grew the header with the data contract.
 inline constexpr uint32_t kSeeuDataContractVersion = 22;

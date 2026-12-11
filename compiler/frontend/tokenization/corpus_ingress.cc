@@ -221,7 +221,8 @@ CorpusShape ShapeOf(const Dataset& ds, uint64_t corpus_hash) {
   return CorpusShape{ds.input_kind(),     ds.input_dim(),
                      ds.label_kind(),     ds.label_bytes_per_sample(),
                      ds.tokenizer_hash(), ds.masked(),
-                     corpus_hash,         /*split_hash=*/0};
+                     corpus_hash,         /*split_hash=*/0,
+                     /*soft_k=*/0,        /*soft_temperature_bits=*/0};
 }
 
 }  // namespace

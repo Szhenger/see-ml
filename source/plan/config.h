@@ -129,6 +129,10 @@ struct UpdateConfig {
   LossKind loss = LossKind::kSoftmaxXEnt;
   float distill_weight = 0.5f;  // weight on the KL term for kXEntPlusKL
   float temperature = 2.0f;     // distillation softmax temperature
+  // Context distillation (kCtxKl / kXEntPlusCtxKl): the corpus teacher's
+  // top-k per position; the driver fills it, and `temperature`, from the
+  // SDS v4 corpus (0 = no soft labels).
+  uint32_t soft_k = 0;
   LoRASpec lora;
   OptimizerSpec optimizer;
   uint64_t default_steps = 1000;

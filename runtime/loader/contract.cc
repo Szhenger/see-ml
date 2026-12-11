@@ -415,14 +415,16 @@ std::expected<void, std::string> VerifyRelaxedPermit(
 
 std::expected<void, std::string> VerifyFeederContract(
     const up::PlanHeader& header, Dataset& data, uint64_t num_classes,
-    uint64_t vocab_bound) {
+    uint64_t vocab_bound, uint64_t /*soft_classes*/,
+    uint32_t /*soft_temperature_bits*/) {
   // The geometry half is the shared, pure rule (source/contract/); the
   // value half reads the records.
   const up::CorpusShape shape{
       data.input_kind(),     data.input_dim(),
       data.label_kind(),     data.label_bytes_per_sample(),
       data.tokenizer_hash(), data.masked(),
-      data.content_hash(),   data.split_hash()};
+      data.content_hash(),   data.split_hash(),
+      /*soft_k=*/0,          /*soft_temperature_bits=*/0};
   if (auto why = up::CorpusGeometryViolation(header, shape))
     return diag::executing::Error(*why);
   if (header.input_kind == 1) {

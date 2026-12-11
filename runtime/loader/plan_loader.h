@@ -56,6 +56,10 @@ struct DecodedPlan {
   uint64_t eval_softmax_cols = 0;
   EvalTail eval_tail;
   uint64_t source_required = 0;  // bytes of the source model the programs read
+  // Context distillation: the ctx-kl opcode's class count C (the bound on
+  // the corpus's soft ids) and its temperature's f32 bits; 0 = none.
+  uint64_t soft_classes = 0;
+  uint32_t soft_temperature_bits = 0;
   bool train_reads_source = false;
   bool merge_reads_source = false;
 };
