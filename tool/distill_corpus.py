@@ -1,0 +1,342 @@
+#!/usr/bin/env python3
+"""The context-distillation teacher pass: an SDS v4 corpus of what a model
+predicts WITH a context, for a student trained WITHOUT it (out/ctx/SPEC.md
+§5; the loss is --loss ctx-kl, plan v28).
+
+The teacher reads [context ; record] and is asked, at each of the record's
+S positions, for its next-token distribution. Run once, offline, on the
+build host: its probabilities at temperature T are taken in float64 on the
+CPU, the k most probable kept in canonical order (probability descending,
+ties by ascending id), and the rest mass summed directly over every other
+class — never 1 minus the kept mass, which cancels when the top-k holds
+nearly everything. The corpus stores, per position, the k ids, their
+probabilities and the rest (export_model.export_token_sds(..., soft=)).
+
+The context is global and the same for every record, so its keys and
+values are computed once and reused: each batch starts from a copy of the
+context's KV cache. The reuse is verified, not assumed — a sample of
+records also runs uncached over [context ; record], and the largest
+logit difference is reported and held to --cache-tolerance.
+
+Usage:
+    distill_corpus.py --teacher MODEL_DIR --context CONTEXT.txt
+                      (--text CORPUS.txt --seq-len S | --sds tokens.sds)
+                      --out corpus.sds [--k 32] [--temperature 1.0]
+                      [--device cpu|mps] [--batch 4] [--verify-records 2]
+                      [--cache-tolerance 1e-3]
+
+--text takes exactly export_model.py --text-corpus's records (the
+teacher's tokenizer.json, no BOS / EOS, consecutive S + 1-id windows, the
+remainder dropped); --sds an unmasked token corpus (SDS v2 / v3). Beside
+the corpus, <out>.distill.json records the provenance: the teacher's
+files' hashes, the context's hash and length, k, T, the device, the
+records' digest, the counts, the cache check and the library versions.
+
+Tier 2: torch, transformers, tokenizers. Exit 0 done, 1 refused, 2 a bad
+command line.
+"""
+
+import argparse
+import copy
+import glob
+import hashlib
+import json
+import os
+import platform
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from seeml import content_hash, formats  # noqa: E402
+from seeml import tokenizer_section  # noqa: E402
+
+
+class DistillError(Exception):
+    """An input this pass refuses (exit 1)."""
+
+
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 24), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def records_digest(records):
+    """frontier_run.py's digest of a record array: the first 16 hex digits
+    of the SHA-256 of its i32 ids."""
+    return hashlib.sha256(records.astype("<i4").tobytes()).hexdigest()[:16]
+
+
+def encoder(model_dir):
+    from tokenizers import Tokenizer
+    path = os.path.join(model_dir, "tokenizer.json")
+    if not os.path.isfile(path):
+        raise DistillError(f"{model_dir}: no tokenizer.json")
+    tok = Tokenizer.from_file(path)
+    tok.no_truncation()  # whole texts, as export_model.py encodes them
+    tok.no_padding()
+    return tok, path
+
+
+def text_records(model_dir, tok_path, text, seq_len, vocab):
+    """--text: export_model.py --text-corpus's records, and the tokenizer
+    hash its corpus would carry (0 where no section can be built)."""
+    import export_model
+    try:
+        records, _ = export_model.text_corpus_records(tok_path, text, seq_len,
+                                                      vocab)
+    except ValueError as e:
+        raise DistillError(str(e)) from e
+    try:
+        section = tokenizer_section.build_section(model_dir)
+    except tokenizer_section.UnsupportedTokenizer:
+        return records, 0
+    return records, content_hash.content_hash64(section)
+
+
+def sds_records(np, path):
+    """--sds: the records of an unmasked token corpus without soft labels,
+    and its tokenizer hash."""
+    import frontier_exec
+    try:
+        corpus = frontier_exec.Corpus(np, path)
+    except frontier_exec.PlanError as e:
+        raise DistillError(str(e)) from e
+    if corpus.input_kind != 1 or corpus.masked or corpus.soft_k:
+        raise DistillError(f"{path}: --sds takes an unmasked token corpus "
+                           "without soft labels")
+    return np.ascontiguousarray(corpus.tokens), corpus.tokenizer_hash
+
+
+def load_teacher(torch, model_dir, device):
+    """The teacher in float32 on `device`, checked: a checkpoint stored in
+    bfloat16 (SmolLM's) is widened, not run narrow."""
+    from transformers import AutoModelForCausalLM
+    model = AutoModelForCausalLM.from_pretrained(
+        model_dir, dtype=torch.float32, local_files_only=True)
+    model = model.float().to(device).eval()
+    dtypes = {str(p.dtype) for p in model.parameters()}
+    if dtypes != {"torch.float32"}:
+        raise DistillError(f"the teacher's parameters are {sorted(dtypes)}, "
+                           "not float32")
+    return model
+
+
+def canonical_top_k(np, p, k):
+    """Each row's k most probable classes, probability descending, ties by
+    ascending id: every class above the k-th largest value, then the
+    lowest ids among those equal to it."""
+    n, v = p.shape
+    kth = np.partition(p, v - k, axis=1)[:, v - k]
+    out = np.empty((n, k), np.int64)
+    for r in range(n):
+        above = np.flatnonzero(p[r] > kth[r])
+        ties = np.flatnonzero(p[r] == kth[r])[:k - above.size]
+        kept = np.concatenate([above, ties])
+        out[r] = kept[np.lexsort((kept, -p[r, kept]))]
+    return out
+
+
+def sparse_teacher(np, logits, temperature, k):
+    """(ids [N, k], probs [N, k], rest [N]) from float32 logits [N, V]:
+    softmax(logits / T) in float64, the canonical top-k, and the rest
+    summed directly over the classes not kept."""
+    z = np.asarray(logits, np.float64) / temperature
+    if not np.isfinite(z).all():
+        raise DistillError("the teacher's logits are not finite")
+    z -= z.max(axis=1, keepdims=True)
+    e = np.exp(z)
+    p = e / e.sum(axis=1, keepdims=True)
+    ids = canonical_top_k(np, p, k)
+    rows = np.arange(p.shape[0])[:, None]
+    others = np.ones(p.shape, bool)
+    others[rows, ids] = False
+    return ids, p[rows, ids], np.where(others, p, 0.0).sum(axis=1)
+
+
+def cached_logits(torch, model, cache, start, inputs):
+    """The teacher's logits over `inputs` [B, S] after the context: a copy
+    of the context's cache, widened to the batch, at positions start..."""
+    b, s = inputs.shape
+    past = copy.deepcopy(cache)
+    past.batch_repeat_interleave(b)
+    positions = torch.arange(start, start + s, device=inputs.device)
+    with torch.no_grad():
+        out = model(input_ids=inputs, past_key_values=past, use_cache=True,
+                    position_ids=positions.unsqueeze(0).expand(b, s))
+    return out.logits.float().cpu()
+
+
+def uncached_logits(torch, model, context, inputs):
+    """The same positions' logits from one pass over [context ; record]."""
+    b = inputs.shape[0]
+    full = torch.cat([context.expand(b, -1), inputs], dim=1)
+    with torch.no_grad():
+        out = model(input_ids=full, use_cache=False)
+    return out.logits[:, context.shape[1]:].float().cpu()
+
+
+def distill(args):
+    import numpy as np
+    import torch
+    start_time = time.time()
+    tok, tok_path = encoder(args.teacher)
+    with open(os.path.join(args.teacher, "config.json"), encoding="utf-8") as f:
+        config = json.load(f)
+    model = load_teacher(torch, args.teacher, args.device)
+    vocab = int(model.config.vocab_size)
+    max_positions = int(getattr(model.config, "max_position_embeddings", 0))
+    if args.k > vocab:
+        raise DistillError(f"--k {args.k} exceeds the teacher's {vocab} "
+                           "classes")
+    if args.text:
+        records, tokenizer_hash = text_records(
+            args.teacher, tok_path, args.text, args.seq_len, vocab)
+    else:
+        records, tokenizer_hash = sds_records(np, args.sds)
+    n, seq_len = records.shape[0], records.shape[1] - 1
+    if records.max() >= vocab:
+        raise DistillError(f"a record id of {int(records.max())} lies outside "
+                           f"the teacher's {vocab}-token vocabulary")
+    with open(args.context, "rb") as f:
+        context_bytes = f.read()
+    context_ids = tok.encode(context_bytes.decode("utf-8")).ids
+    if not context_ids:
+        raise DistillError(f"{args.context}: the context encodes to no tokens")
+    if max_positions and len(context_ids) + seq_len > max_positions:
+        raise DistillError(
+            f"the context ({len(context_ids)} tokens) and a record "
+            f"({seq_len}) exceed the teacher's {max_positions} positions")
+    device = torch.device(args.device)
+    context = torch.tensor([context_ids], device=device)
+    with torch.no_grad():
+        cache = model(input_ids=context, use_cache=True).past_key_values
+    ids = np.empty((n, seq_len, args.k), np.int32)
+    probs = np.empty((n, seq_len, args.k))
+    rest = np.empty((n, seq_len))
+    delta, checked = 0.0, 0
+    for lo in range(0, n, args.batch):
+        hi = min(n, lo + args.batch)
+        inputs = torch.tensor(records[lo:hi, :seq_len], device=device)
+        logits = cached_logits(torch, model, cache, len(context_ids), inputs)
+        if checked < args.verify_records:
+            sample = min(args.verify_records - checked, hi - lo)
+            plain = uncached_logits(torch, model, context, inputs[:sample])
+            delta = max(delta, float((plain - logits[:sample]).abs().max()))
+            checked += sample
+        flat = logits.reshape(-1, logits.shape[-1]).numpy()
+        i, p, r = sparse_teacher(np, flat, args.temperature, args.k)
+        ids[lo:hi] = i.reshape(hi - lo, seq_len, args.k)
+        probs[lo:hi] = p.reshape(hi - lo, seq_len, args.k)
+        rest[lo:hi] = r.reshape(hi - lo, seq_len)
+    if not delta <= args.cache_tolerance:
+        raise DistillError(f"the reused context cache moved the logits by "
+                           f"{delta:.3g} (> --cache-tolerance "
+                           f"{args.cache_tolerance:g}): not written")
+    import export_model
+    export_model.export_token_sds(
+        records, args.out, tokenizer_hash=tokenizer_hash,
+        soft=(ids, probs, rest, args.temperature))
+    provenance = {
+        "schema": 1, "tool": "tool/distill_corpus.py",
+        "teacher": {
+            "dir": os.path.abspath(args.teacher),
+            "config_sha256": sha256_file(os.path.join(args.teacher,
+                                                      "config.json")),
+            "weights_sha256": {
+                os.path.basename(path): sha256_file(path)
+                for pattern in ("*.safetensors", "*.bin")
+                for path in sorted(glob.glob(os.path.join(args.teacher,
+                                                          pattern)))},
+            "tokenizer_sha256": sha256_file(tok_path),
+            "stored_dtype": config.get("torch_dtype", config.get("dtype")),
+            "run_dtype": "float32", "vocab": vocab,
+            "max_positions": max_positions,
+            "attention": getattr(model.config, "_attn_implementation", None)},
+        "context": {"path": os.path.abspath(args.context),
+                    "sha256": hashlib.sha256(context_bytes).hexdigest(),
+                    "tokens": len(context_ids)},
+        "records": {"source": "text" if args.text else "sds",
+                    "path": os.path.abspath(args.text or args.sds),
+                    "digest": records_digest(records), "count": n,
+                    "seq_len": seq_len, "positions": n * seq_len,
+                    "tokenizer_hash": f"{tokenizer_hash:016x}"},
+        "k": args.k, "temperature": args.temperature,
+        "temperature_bits": formats.f32_bits(args.temperature),
+        "device": args.device, "batch": args.batch,
+        "cache_check": {"records": checked, "max_abs_delta": delta,
+                        "tolerance": args.cache_tolerance},
+        "rest": {"min": float(rest.min()), "max": float(rest.max()),
+                 "mean": float(rest.mean())},
+        "corpus": {"path": os.path.abspath(args.out),
+                   "sha256": sha256_file(args.out),
+                   "bytes": os.path.getsize(args.out)},
+        "versions": {"python": platform.python_version(),
+                     "torch": torch.__version__,
+                     "transformers": __import__("transformers").__version__,
+                     "tokenizers": __import__("tokenizers").__version__,
+                     "numpy": np.__version__},
+        "wall_seconds": round(time.time() - start_time, 3)}
+    with open(args.out + ".distill.json", "w", encoding="utf-8") as f:
+        json.dump(provenance, f, indent=1, sort_keys=True)
+        f.write("\n")
+    print(f"distill_corpus: {n} records x {seq_len} positions, k {args.k}, "
+          f"T {args.temperature:g}, context {len(context_ids)} tokens, "
+          f"cache max |delta| {delta:.3g} over {checked} records, "
+          f"{provenance['wall_seconds']} s -> {args.out}", file=sys.stderr)
+    return provenance
+
+
+def build_parser():
+    p = argparse.ArgumentParser(
+        prog="distill_corpus.py",
+        description="The context-distillation teacher pass (SDS v4).")
+    p.add_argument("--teacher", required=True, metavar="MODEL_DIR")
+    p.add_argument("--context", required=True, metavar="FILE")
+    source = p.add_mutually_exclusive_group(required=True)
+    source.add_argument("--text", metavar="CORPUS.txt")
+    source.add_argument("--sds", metavar="tokens.sds")
+    p.add_argument("--seq-len", type=int, metavar="S")
+    p.add_argument("--out", required=True)
+    p.add_argument("--k", type=int, default=32)
+    p.add_argument("--temperature", type=float, default=1.0)
+    p.add_argument("--device", choices=("cpu", "mps"), default="cpu")
+    p.add_argument("--batch", type=int, default=4)
+    p.add_argument("--verify-records", type=int, default=2)
+    p.add_argument("--cache-tolerance", type=float, default=1e-3)
+    return p
+
+
+def parse(argv):
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.text and (args.seq_len is None or args.seq_len < 1):
+        parser.error("--text needs --seq-len S >= 1")
+    if args.sds and args.seq_len is not None:
+        parser.error("--seq-len belongs to --text (an SDS corpus has its own)")
+    if not 1 <= args.k <= formats.SDS_SOFT_K_MAX:
+        parser.error(f"--k must lie in [1, {formats.SDS_SOFT_K_MAX}]")
+    t = args.temperature
+    if not formats.KL_TEMPERATURE_MIN <= t <= formats.KL_TEMPERATURE_MAX:
+        parser.error("--temperature must lie in [1e-3, 1e3]")
+    if args.batch < 1 or args.verify_records < 1:
+        parser.error("--batch and --verify-records must be at least 1")
+    if not args.cache_tolerance >= 0.0:
+        parser.error("--cache-tolerance must be a non-negative number")
+    return args
+
+
+def main(argv=None):
+    args = parse(argv)
+    try:
+        distill(args)
+    except (DistillError, OSError) as e:
+        print(f"distill_corpus: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
