@@ -175,6 +175,13 @@ class TeacherPass(unittest.TestCase):
             np, np.log(np.array([[1.0, 1.0, 2.0]], np.float32)), 1.0, 1)
         self.assertEqual(ids.tolist(), [[2]])
         self.assertAlmostEqual(float(probs[0, 0] + rest[0]), 1.0, places=15)
+        # The kept class holds all but ~1e-26: 1 - p cancels to 0 in
+        # float64, the direct sum over the others does not.
+        _, _, rest = dc.sparse_teacher(
+            np, np.array([[0.0, -60.0, -60.0, -60.0]], np.float32), 1.0, 1)
+        e = np.exp(np.float64(-60.0))
+        self.assertAlmostEqual(float(rest[0]) / (3 * e / (1 + 3 * e)), 1.0,
+                               places=12)
 
     def test_refusals(self):
         small = os.path.join(self.tmp, "short-teacher")
