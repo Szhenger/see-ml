@@ -145,7 +145,10 @@ std::expected<void, std::string> SoftmaxLabelsAreStaged(
         "plain cross-entropy in a plan that carries the masked-loss flag");
   }
   if (plain_op || masked_op) {
-    if (header.label_kind != 1)
+    // Context distillation (v28): label_kind 3 stages the class labels at
+    // the slot's offset 0, the soft teacher block after them.
+    if (header.label_kind != 1 &&
+        header.label_kind != up::kLabelKindSoftTeacher)
       return diag::executing::Error(
           "softmax cross-entropy in a plan without class labels");
     if (ins.in[1] != header.label_ref)
@@ -155,6 +158,40 @@ std::expected<void, std::string> SoftmaxLabelsAreStaged(
       return diag::executing::Error(
           "softmax row count disagrees with the plan batch");
   }
+  return {};
+}
+
+/// The context-distillation pair (v28) indexes the logits and q with the
+/// teacher's raw i32 ids, and walks k of them a row — a data-dependent
+/// dereference like the softmax's. The feeder proves the STAGED ids below
+/// the plan's class count, so, as for the labels: the soft operand is the
+/// staged label slot, the plan declares the soft teacher block (label_kind
+/// 3), the rows are the staged batch, and the slot holds exactly the block
+/// of this instruction's top-k — a block of another k would be read at
+/// the wrong offsets. `saw` is set when `ins` is one.
+std::expected<void, std::string> SoftTeacherBlockIsStaged(
+    const up::UpdateInstruction& ins, const up::PlanHeader& header, bool* saw) {
+  const auto op = static_cast<up::OpCode>(ins.opcode);
+  if (op != up::OpCode::kCtxKlFwd && op != up::OpCode::kCtxKlBwd) return {};
+  *saw = true;
+  if (header.label_kind != up::kLabelKindSoftTeacher)
+    return diag::executing::Error(
+        "context distillation in a plan without the soft teacher block "
+        "(label_kind 3)");
+  if (ins.in[1] != header.label_ref)
+    return diag::executing::Error(
+        "the soft teacher block is not the plan's staged label slot");
+  if (up::HighWord(ins.out[0]) != header.batch)
+    return diag::executing::Error(
+        "ctx_kl row count disagrees with the plan batch");
+  uint64_t bytes = 0;
+  if (!MulOk(header.batch, up::CtxKlSoftWords(ins.out[2]) * sizeof(int32_t),
+             &bytes) ||
+      bytes != header.label_bytes)
+    return diag::executing::Error(
+        "the label slot does not hold the soft teacher block of ctx_kl's "
+        "top-k " +
+        std::to_string(ins.out[2]));
   return {};
 }
 
@@ -310,7 +347,7 @@ std::expected<void, std::string> Q8ColumnScalesArePositive(
 std::expected<void, std::string> VerifyProgram(
     std::span<const up::UpdateInstruction> program, const ProgramRole& role,
     std::span<const uint8_t> rodata, const up::PlanHeader& header,
-    bool* saw_masked) {
+    bool* saw_masked, bool* saw_ctx_kl) {
   LiveSegmentStarts starts;
   for (const up::UpdateInstruction& ins : program) {
     const auto extents =
@@ -329,6 +366,8 @@ std::expected<void, std::string> VerifyProgram(
           "(opcode " +
           std::to_string(ins.opcode) + ")");
     if (auto r = SoftmaxLabelsAreStaged(ins, header, saw_masked); !r) return r;
+    if (auto r = SoftTeacherBlockIsStaged(ins, header, saw_ctx_kl); !r)
+      return r;
     if (auto r = EmbeddingTokensAreStaged(ins, header); !r) return r;
     if (auto r = starts.Step(ins, *extents); !r) return r;
     if (auto r = OptimizerStepInItsPlace(ins, header, role); !r) return r;
@@ -354,24 +393,41 @@ std::expected<void, std::string> VerifyExecutorContract(
         "header");
   const bool source_anywhere = header.version >= up::kSeeuSourceWeightsVersion;
   bool saw_masked = false;
+  // Which programs carry the ctx-kl pair: train, merge, eval, step.
+  bool saw_ctx_kl[4] = {false, false, false, false};
   const ProgramRole train_role{"train", false, source_anywhere};
   const ProgramRole merge_role{"merge", true, source_anywhere};
   const ProgramRole eval_role{"eval", true, true};
   const ProgramRole step_role{"step", false, source_anywhere};
-  if (auto r = VerifyProgram(train, train_role, rodata, header, &saw_masked);
+  if (auto r = VerifyProgram(train, train_role, rodata, header, &saw_masked,
+                             &saw_ctx_kl[0]);
       !r)
     return r;
-  if (auto r = VerifyProgram(merge, merge_role, rodata, header, &saw_masked);
+  if (auto r = VerifyProgram(merge, merge_role, rodata, header, &saw_masked,
+                             &saw_ctx_kl[1]);
       !r)
     return r;
-  if (auto r = VerifyProgram(eval, eval_role, rodata, header, &saw_masked); !r)
+  if (auto r = VerifyProgram(eval, eval_role, rodata, header, &saw_masked,
+                             &saw_ctx_kl[2]);
+      !r)
     return r;
-  if (auto r = VerifyProgram(step, step_role, rodata, header, &saw_masked); !r)
+  if (auto r = VerifyProgram(step, step_role, rodata, header, &saw_masked,
+                             &saw_ctx_kl[3]);
+      !r)
     return r;
 
   if ((header.data_flags & up::kDataFlagMaskedLoss) != 0 && !saw_masked)
     return diag::executing::Error(
         "plan carries the masked-loss flag but no masked cross-entropy");
+  // A soft-teacher plan trains and scores on its block: the feeder stages
+  // it for the ctx-kl pair, and a plan whose train or eval program never
+  // reads it would train (or be gated) on an objective the label kind does
+  // not name.
+  if (header.label_kind == up::kLabelKindSoftTeacher &&
+      (!saw_ctx_kl[0] || !saw_ctx_kl[2]))
+    return diag::executing::Error(
+        "plan stages the soft teacher block (label_kind 3) but its train and "
+        "eval programs do not both carry a ctx_kl");
 
   // The emit table's arena side is fixed at compile time; its file side is
   // validated against the actual model at commit. Commit reads the delta
