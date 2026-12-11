@@ -1112,8 +1112,8 @@ TEST(DatasetSoft, ValidateSoftLabelsBoundsTheIdsAndTheRestExactly) {
 }
 
 TEST(DatasetFormats, EarlierVersionsLoadAndSaveByteIdentical) {
-  // v1 (class and dense feature rows), v2 (token records) and v3 (a masked
-  // corpus): the fuzz seeds, written by test/fuzz/make_seeds.py from
+  // v1 (class and dense feature rows), v2 (token records), v3 (a masked
+  // corpus) and v4: the fuzz seeds, written by test/fuzz/make_seeds.py from
   // integers — another writer than this one — load and save back to the
   // very bytes. And v3's two other forms written here: an unmasked token
   // corpus naming its tokenizer, and feature rows naming one.
@@ -1134,8 +1134,8 @@ TEST(DatasetFormats, EarlierVersionsLoadAndSaveByteIdentical) {
       ADD_FAILURE(std::string(what) + ": bytes moved");
   };
   const std::string seeds = seeml::testing::RepoRoot() + "/test/fuzz/seeds/";
-  for (const char* seed :
-       {"sds-class", "sds-dense", "sds-tokens", "sds-masked", "sds-segments"}) {
+  for (const char* seed : {"sds-class", "sds-dense", "sds-tokens", "sds-masked",
+                           "sds-segments", "sds-soft"}) {
     std::vector<uint8_t> bytes = ReadFile(seeds + seed);
     ASSERT_GT(bytes.size(), size_t{40});
     bytes.erase(bytes.begin());  // the fuzz harness's arm selector
@@ -1144,6 +1144,7 @@ TEST(DatasetFormats, EarlierVersionsLoadAndSaveByteIdentical) {
   EXPECT_EQ(ValueAt<uint32_t>(ReadFile(seeds + "sds-class"), 5), 1u);
   EXPECT_EQ(ValueAt<uint32_t>(ReadFile(seeds + "sds-tokens"), 5), 2u);
   EXPECT_EQ(ValueAt<uint32_t>(ReadFile(seeds + "sds-masked"), 5), 3u);
+  EXPECT_EQ(ValueAt<uint32_t>(ReadFile(seeds + "sds-soft"), 5), 4u);
   ASSERT_OK_AND_ASSIGN(Dataset named,
                        Dataset::FromTokens(SoftTokens(2, 3), 2, 3, {}, 0xFEED));
   ASSERT_OK(named.SaveToFile(out));

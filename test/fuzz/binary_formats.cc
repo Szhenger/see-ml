@@ -111,6 +111,16 @@ void WriteBytes(const std::string& path, Bytes bytes) {
   std::fclose(f);
 }
 
+/// Stages one record of a soft-labelled corpus as a label_kind 3 plan's
+/// feeder would: its ids, then labels, ids, probs and rest in one slot of
+/// S x (8 + 8k) bytes. Bounded by the input: the file held that record.
+void ServeOneSoftRecord(Dataset& corpus) {
+  const uint64_t seq = corpus.input_dim(), k = corpus.soft_k();
+  std::vector<float> input(static_cast<size_t>(seq));
+  std::vector<uint8_t> labels(static_cast<size_t>(seq * (8 + 8 * k)));
+  corpus.FillBatch(seq, input.data(), labels.data(), labels.size());
+}
+
 /// The input's files: split at every kPartSeparator.
 std::vector<Bytes> SplitParts(Bytes input) {
   const std::string_view sep = seeml::fuzz::kPartSeparator;
@@ -645,8 +655,16 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     case seeml::fuzz::kArmSds: {
       const std::string path = TempPath("sds");
       WriteBytes(path, body);
-      if (Seen("Dataset::LoadFromFile", Dataset::LoadFromFile(path)))
+      auto corpus = Dataset::LoadFromFile(path);
+      if (Seen("Dataset::LoadFromFile", corpus)) {
         ++reach.sds_loaded;
+        // SDS v4: what the reader accepted is what the feeder trusts —
+        // one record's teacher block is staged into a label_kind 3 slot.
+        if (corpus->soft_labels()) {
+          ServeOneSoftRecord(*corpus);
+          ++reach.sds_soft_loaded;
+        }
+      }
       std::remove(path.c_str());
       break;
     }

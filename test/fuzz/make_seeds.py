@@ -278,6 +278,51 @@ def token_sds(records, mask=False):
     return out
 
 
+# SDS v4 (context distillation, source/language/dataset_format.h): stated
+# here until tool/seeml/formats.py carries the version and the flag.
+SDS_VERSION_SOFT = 4
+SDS_FLAG_SOFT_LABELS = 1 << 1
+SOFT_K = 3
+SOFT_TEMPERATURE = 2.0
+# A teacher position's top-k probabilities and rest mass: dyadic, so each
+# sums to exactly 1 in float32; non-increasing, as a writer emits them.
+SOFT_SHAPES = [
+    (0.5, 0.25, 0.125, 0.125),
+    (0.25, 0.25, 0.25, 0.25),
+    (0.75, 0.125, 0.0625, 0.0625),
+    (0.5, 0.25, 0.25, 0.0),  # every mass in the top k: rest 0
+]
+
+
+def soft_sds(records):
+    """A soft-labelled token corpus (SDS v4): each record's ids, then per
+    position SOFT_K distinct teacher ids below VOCAB, their probabilities
+    and the rest mass — canonical (probability descending, ties by
+    ascending id) and position-major, as dataset_format.h lays them out."""
+    rng = Lcg(10)
+    t_bits = struct.unpack("<I", struct.pack("<f", SOFT_TEMPERATURE))[0]
+    out = formats.SDS_HEADER.pack(formats.SDS_MAGIC, SDS_VERSION_SOFT,
+                                  len(records), SEQ, 1, 1, 0)
+    out += formats.SDS_HEADER_V3_TAIL.pack(0, SDS_FLAG_SOFT_LABELS, SOFT_K,
+                                           t_bits)
+    for ids in records:
+        teacher, probs, rest = [], [], []
+        for _ in range(SEQ):
+            pool = list(range(VOCAB))
+            picked = [pool.pop(rng.below(len(pool))) for _ in range(SOFT_K)]
+            shape = SOFT_SHAPES[rng.below(len(SOFT_SHAPES))]
+            pairs = sorted(zip(shape[:SOFT_K], picked),
+                           key=lambda pair: (-pair[0], pair[1]))
+            teacher += [i for _, i in pairs]
+            probs += [p for p, _ in pairs]
+            rest.append(shape[SOFT_K])
+        out += struct.pack(f"<{SEQ + 1}i", *ids)
+        out += struct.pack(f"<{SEQ * SOFT_K}i", *teacher)
+        out += struct.pack(f"<{SEQ * SOFT_K}f", *probs)
+        out += struct.pack(f"<{SEQ}f", *rest)
+    return out
+
+
 JSONL = "".join(json.dumps(doc) + "\n" for doc in [
     {"text": "the cat sat by the door and ate 3 plums."},
     {"text": "the owl sat by the barn; the fox by the gate."},
@@ -450,6 +495,7 @@ def build_seeds(compiler):
             "tokens.sds": token_sds(token_records(4, 7)),
             "masked.sds": token_sds(token_records(4, 8), mask=True),
             "segments.sds": token_sds(token_records(4, 9, eos_every=2)),
+            "soft.sds": soft_sds(token_records(4, 11)),
         }
         for name, data in models.items():
             path = os.path.join(work, name + ".smf")
