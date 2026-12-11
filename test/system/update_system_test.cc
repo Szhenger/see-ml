@@ -956,6 +956,47 @@ TEST(UpdateSystem, TokenDecoderGradientsMatchFiniteDifferences) {
   GradientCheck(compiled, engine, 3737);
 }
 
+TEST(UpdateSystem, ContextDistillationGradientsMatchFiniteDifferences) {
+  // Plan v28: the ctx-kl pair and the composite (1 - w) xent + w ctx-kl,
+  // each through the compiled backward against the compiled forward, the
+  // soft teacher block staged straight into the label slot (SPEC A1: k and
+  // T set on the config, no corpus). One row's teacher puts no mass off its
+  // top-k (r = 0), and one top-k slot holds probability 0.
+  const int64_t vocab = 11, dim = 8, heads = 2, seq = 4, ffn = 10;
+  const int64_t batch = 8;
+  SmfModel model =
+      seeml::testing::MakeTinyTokenDecoder(vocab, dim, heads, seq, ffn, 38);
+  const uint32_t k = 3;
+  for (const LossKind loss : {LossKind::kCtxKl, LossKind::kXEntPlusCtxKl}) {
+    UpdateConfig config = BaseConfig(batch);
+    config.loss = loss;
+    config.soft_k = k;
+    config.temperature = 2.0f;
+    config.distill_weight = 0.4f;
+    config.lora.rank = 2;
+    config.emit_optimizer = false;
+    ASSERT_OK_AND_ASSIGN(CompiledUpdate compiled,
+                         UpdateCompiler(config).Compile(model));
+    UpdateEngine engine;
+    ASSERT_OK(
+        engine.LoadFromMemory(compiled.plan.data(), compiled.plan.size()));
+    std::vector<int32_t> tokens(batch);
+    int32_t t = 3;
+    for (int64_t i = 0; i < batch; ++i) {
+      tokens[i] = t;
+      t = static_cast<int32_t>((3 * t + 1) % vocab);
+    }
+    seeml::testing::SoftTeacherBlock block =
+        seeml::testing::MakeSoftTeacher(batch, vocab, k, 3838);
+    block.probs[2 * k] += block.rest[2];  // row 2: r = 0
+    block.rest[2] = 0.0f;
+    block.rest[5] += block.probs[5 * k + 2];  // row 5: a slot of p = 0
+    block.probs[5 * k + 2] = 0.0f;
+    seeml::testing::FillSoftTeacherSlots(engine, tokens, block);
+    GradientCheck(compiled, engine, 3838);
+  }
+}
+
 TEST(UpdateSystem, TokenDecoderResumeMatchesUninterruptedRun) {
   const int64_t vocab = 16, dim = 8, heads = 2, seq = 4, ffn = 16;
   const int64_t batch = 16;  // 4 records per step: on resume the feeder

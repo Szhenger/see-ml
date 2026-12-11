@@ -238,6 +238,57 @@ TEST(MetalBackend, EveryProgramFamilyMatchesCpuAtTolerance) {
   }
 }
 
+TEST(MetalBackend, ACtxKlPlanStepsWithItsCpuResidentLossAtTolerance) {
+  // Plan v28: the ctx-kl pair stays on the CPU (IsGpuOpcode), between a GPU
+  // forward that writes the logits and a GPU backward that reads its
+  // dlogits — the backend waits for the one and hands the other over. Eight
+  // AdamW steps of a token decoder on the staged soft teacher block match
+  // the CPU's at the family table's tolerance.
+  if (Skip()) return;
+  SmfModel m = MakeTinyTokenDecoder(16, 8, 2, 4, 16, 43);
+  UpdateConfig c = BaseConfig(16);
+  c.loss = LossKind::kCtxKl;
+  c.soft_k = 4;
+  c.temperature = 2.0f;
+  c.optimizer.kind = OptimizerKind::kAdamW;
+  auto compiled = UpdateCompiler(c).Compile(m);
+  ASSERT_OK(compiled);
+  const SoftTeacherBlock block = MakeSoftTeacher(16, 16, 4, 4343);
+  std::vector<int32_t> tokens(16);
+  for (size_t i = 0; i < tokens.size(); ++i)
+    tokens[i] = static_cast<int32_t>((5 * i + 3) % 16);
+  struct Steps {
+    std::vector<float> curve, persistent;
+  };
+  const auto run = [&](BackendKind kind) -> std::expected<Steps, std::string> {
+    UpdateEngine engine;
+    if (auto r = engine.SelectBackend(kind); !r)
+      return std::unexpected(r.error());
+    if (auto r =
+            engine.LoadFromMemory(compiled->plan.data(), compiled->plan.size());
+        !r)
+      return std::unexpected(r.error());
+    FillSoftTeacherSlots(engine, tokens, block);
+    Steps out;
+    for (int step = 0; step < 8; ++step) {
+      engine.ExecuteTrainOnce();
+      out.curve.push_back(engine.LossValue());
+    }
+    out.persistent.resize(engine.header().persistent_size / sizeof(float));
+    std::memcpy(out.persistent.data(), engine.arena(),
+                out.persistent.size() * sizeof(float));
+    return out;
+  };
+  auto cpu = run(BackendKind::kCpu);
+  auto gpu = run(BackendKind::kMetal);
+  ASSERT_OK(cpu);
+  ASSERT_OK(gpu);
+  EXPECT_LT(cpu->curve.back(), cpu->curve.front());  // it learns
+  ExpectClose("ctx-kl loss curve", gpu->curve, cpu->curve, 2e-3, 1e-4);
+  ExpectClose("ctx-kl persistent", gpu->persistent, cpu->persistent, 5e-3,
+              1e-6);
+}
+
 TEST(MetalBackend, IsBitwiseReproducibleRunToRun) {
   if (Skip()) return;
   SmfModel m = MakeTinyDecoder(8, 2, 4, 16, 2, 41);

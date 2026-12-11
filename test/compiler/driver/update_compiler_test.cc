@@ -2749,4 +2749,165 @@ TEST(UpdateCompiler, ConfigFloatsAreFiniteAndInRange) {
   EXPECT_OK(UpdateCompiler(xent).Compile(model));
 }
 
+// --- Context distillation (plan v28) -------------------------------------------------
+
+UpdateConfig CtxKlConfig(int64_t batch, LossKind loss, uint32_t k, float T) {
+  UpdateConfig c = BaseConfig(batch);
+  c.loss = loss;
+  c.soft_k = k;  // SPEC A1: no corpus, the compile seam set directly
+  c.temperature = T;
+  c.distill_weight = 0.25f;
+  return c;
+}
+
+TEST(UpdateCompiler, CtxKlLowersThePairOverTheSoftTeacherSlot) {
+  // The pair 59 / 60 over the label slot: label_kind 3, label_bytes =
+  // batch (8 + 8k), the words N<<32|C, T^2<<32|T and k on both; the soft
+  // operand is label_ref itself, the forward's q the backward's input; v28.
+  const int64_t vocab = 13, dim = 8, heads = 2, seq = 4, ffn = 12, batch = 8;
+  SmfModel model =
+      seeml::testing::MakeTinyTokenDecoder(vocab, dim, heads, seq, ffn, 51);
+  const uint32_t k = 4;
+  const float T = 2.0f;
+  const auto bits = [](float f) {
+    return uint64_t{std::bit_cast<uint32_t>(f)};
+  };
+  for (const LossKind loss : {LossKind::kCtxKl, LossKind::kXEntPlusCtxKl}) {
+    ASSERT_OK_AND_ASSIGN(
+        CompiledUpdate compiled,
+        UpdateCompiler(CtxKlConfig(batch, loss, k, T)).Compile(model));
+    const PlanHeader h = HeaderOf(compiled);
+    EXPECT_EQ(h.version, kSeeuCtxKlVersion);
+    EXPECT_EQ(h.label_kind, kLabelKindSoftTeacher);
+    EXPECT_EQ(h.label_bytes, uint64_t{batch} * (8 + 8 * k));
+    const auto train = TrainProgramOf(compiled);
+    const auto eval = EvalProgramOf(compiled);
+    EXPECT_EQ(CountOpcode(train, OpCode::kCtxKlFwd), 1u);
+    EXPECT_EQ(CountOpcode(train, OpCode::kCtxKlBwd), 1u);
+    EXPECT_EQ(CountOpcode(eval, OpCode::kCtxKlFwd), 1u);
+    EXPECT_EQ(CountOpcode(eval, OpCode::kCtxKlBwd), 0u);
+    const size_t xents = loss == LossKind::kXEntPlusCtxKl ? 1 : 0;
+    EXPECT_EQ(CountOpcode(train, OpCode::kSoftmaxXEntFwd), xents);
+    EXPECT_EQ(CountOpcode(eval, OpCode::kSoftmaxXEntFwd), xents);
+    uint64_t q = kNullRef;
+    for (const auto* program : {&train, &eval})
+      for (const auto& ins : *program) {
+        const auto op = static_cast<OpCode>(ins.opcode);
+        if (op == OpCode::kCtxKlFwd || op == OpCode::kCtxKlBwd) {
+          EXPECT_EQ(ins.in[1], h.label_ref);
+          EXPECT_EQ(ins.out[0], (uint64_t{batch} << 32) | uint64_t{vocab});
+          EXPECT_EQ(ins.out[1], (bits(T * T) << 32) | bits(T));
+          EXPECT_EQ(ins.out[2], uint64_t{k});
+          if (op == OpCode::kCtxKlFwd && program == &train) q = ins.in[3];
+          if (op == OpCode::kCtxKlBwd) EXPECT_EQ(ins.in[0], q);
+        }
+        // xent + ctx-kl: the labels at the slot's offset 0.
+        if (op == OpCode::kSoftmaxXEntFwd || op == OpCode::kSoftmaxXEntBwd)
+          EXPECT_EQ(ins.in[1], h.label_ref);
+      }
+    // The plan the compiler emits is one the device loads.
+    ASSERT_OK(seeml::update_rt::DecodePlan(compiled.plan.data(),
+                                           compiled.plan.size()));
+  }
+  // Every other plan keeps its stamp: the same model under xent is v26.
+  UpdateConfig xent = BaseConfig(batch);
+  ASSERT_OK_AND_ASSIGN(CompiledUpdate plain,
+                       UpdateCompiler(xent).Compile(model));
+  EXPECT_EQ(HeaderOf(plain).version, kSeeuPreInt8MomentsVersion);
+  EXPECT_EQ(HeaderOf(plain).label_kind, 1u);
+}
+
+TEST(UpdateCompiler, CtxKlCompositeIsTheXentPlusKlFormula) {
+  // xent + ctx-kl mirrors xent + kl (update_compiler.cc GraftLoss): loss =
+  // (1 - w) * xent + w * ctx_kl, two kScale and one kAddEW after the pair
+  // (unfused, so the program spells the formula out).
+  const int64_t vocab = 11, batch = 8;
+  SmfModel model = seeml::testing::MakeTinyTokenDecoder(vocab, 8, 2, 4, 12, 52);
+  UpdateConfig config = CtxKlConfig(batch, LossKind::kXEntPlusCtxKl, 3, 1.5f);
+  config.fuse_elementwise = false;
+  ASSERT_OK_AND_ASSIGN(CompiledUpdate compiled,
+                       UpdateCompiler(config).Compile(model));
+  const auto eval = EvalProgramOf(compiled);
+  std::vector<UpdateInstruction> scales;
+  uint64_t xent_loss = kNullRef, ctx_loss = kNullRef;
+  for (const auto& ins : eval) {
+    const auto op = static_cast<OpCode>(ins.opcode);
+    if (op == OpCode::kScale) scales.push_back(ins);
+    if (op == OpCode::kSoftmaxXEntFwd) xent_loss = ins.in[2];
+    if (op == OpCode::kCtxKlFwd) ctx_loss = ins.in[2];
+  }
+  ASSERT_EQ(scales.size(), 2u);
+  const auto alpha = [](const UpdateInstruction& ins) {
+    return std::bit_cast<float>(static_cast<uint32_t>(ins.in[2]));
+  };
+  EXPECT_EQ(scales[0].in[0], xent_loss);  // 1 - w on the cross-entropy
+  EXPECT_EQ(alpha(scales[0]), 0.75f);
+  EXPECT_EQ(scales[1].in[0], ctx_loss);  // w on the context KL
+  EXPECT_EQ(alpha(scales[1]), 0.25f);
+  const UpdateInstruction& total = eval.back();  // their sum, the loss slot
+  EXPECT_EQ(total.opcode, static_cast<uint16_t>(OpCode::kAddEW));
+  EXPECT_EQ(total.in[0], scales[0].in[1]);
+  EXPECT_EQ(total.in[1], scales[1].in[1]);
+  EXPECT_EQ(total.in[2], HeaderOf(compiled).loss_ref);
+}
+
+TEST(UpdateCompiler, CtxKlRefusesWhatCannotTrainOnASoftCorpus) {
+  // SPEC §4 / A1: no top-k (no corpus and no soft_k), a teacher model, a
+  // feature model, a top-k past the head or the bound, a temperature out of
+  // range, a loss mask — each refused by name. (The corpus refusals — a
+  // masked or plain corpus, a contradicting --temperature — read SDS v4.)
+  const int64_t batch = 8;
+  SmfModel model = seeml::testing::MakeTinyTokenDecoder(11, 8, 2, 4, 12, 53);
+  SmfModel teacher = seeml::testing::MakeTinyTokenDecoder(11, 8, 2, 4, 12, 54);
+  for (const LossKind loss : {LossKind::kCtxKl, LossKind::kXEntPlusCtxKl}) {
+    UpdateConfig c = CtxKlConfig(batch, loss, 3, 2.0f);
+    c.soft_k = 0;
+    EXPECT_ERROR_CONTAINS(
+        UpdateCompiler(c).Compile(model),
+        "--loss ctx-kl needs a soft-labelled corpus (SDS v4) or a soft_k");
+    c = CtxKlConfig(batch, loss, 3, 2.0f);
+    EXPECT_ERROR_CONTAINS(UpdateCompiler(c).Compile(model, &teacher),
+                          "the context teacher is offline");
+    EXPECT_ERROR_CONTAINS(
+        UpdateCompiler(c).Compile(MakeMlp(kInDim, kHidden, kOutDim, 55)),
+        "applies to token models alone");
+    for (const uint32_t k : {12u, 257u}) {
+      c.soft_k = k;
+      EXPECT_ERROR_CONTAINS(UpdateCompiler(c).Compile(model),
+                            "the teacher's top-k " + std::to_string(k));
+    }
+    c = CtxKlConfig(batch, loss, 3, 0.0f);
+    EXPECT_ERROR_CONTAINS(UpdateCompiler(c).Compile(model), "temperature");
+    c = CtxKlConfig(batch, loss, 3, 2.0f);
+    c.masked_loss = true;
+    EXPECT_ERROR_CONTAINS(UpdateCompiler(c).Compile(model),
+                          "a loss mask applies to the cross-entropy alone");
+  }
+  // A loss outside the enum is no objective (the recipe's mapping is the
+  // one table both ways): refused by its number, never read as xent+kl.
+  UpdateConfig unknown = BaseConfig(batch);
+  unknown.loss = static_cast<LossKind>(9);
+  EXPECT_ERROR_CONTAINS(UpdateCompiler(unknown).Compile(model),
+                        "loss kind 9 is not a known objective");
+}
+
+TEST(UpdateCompiler, CtxKlFeedsTheResolvedRecipeTheTemperatureItTrainsAt) {
+  // Two configs that compile the same plan share a recipe hash; the hash
+  // moves with the temperature the plan trains at, and with k (the label
+  // slot, so the bytes).
+  SmfModel model = seeml::testing::MakeTinyTokenDecoder(11, 8, 2, 4, 12, 56);
+  const auto compile = [&](uint32_t k, float T) {
+    return UpdateCompiler(CtxKlConfig(8, LossKind::kCtxKl, k, T))
+        .Compile(model);
+  };
+  ASSERT_OK_AND_ASSIGN(CompiledUpdate a, compile(3, 2.0f));
+  ASSERT_OK_AND_ASSIGN(CompiledUpdate b, compile(3, 2.0f));
+  ASSERT_OK_AND_ASSIGN(CompiledUpdate hot, compile(3, 1.0f));
+  ASSERT_OK_AND_ASSIGN(CompiledUpdate wide, compile(5, 2.0f));
+  EXPECT_TRUE(a.plan == b.plan);
+  EXPECT_NE(a.recipe_hash, hot.recipe_hash);
+  EXPECT_FALSE(a.plan == wide.plan);
+  EXPECT_EQ(HeaderOf(wide).label_bytes, 8u * (8 + 8 * 5));
+}
+
 }  // namespace

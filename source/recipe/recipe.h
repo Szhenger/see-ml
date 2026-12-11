@@ -91,7 +91,7 @@ inline constexpr Field kFields[] = {
     {"grad_accum", "--grad-accum", Kind::kUInt, 1, kMaxGradAccumSteps, 0, 0,
      false, false, "", "micro-batches folded into one optimizer step"},
     {"loss", "--loss", Kind::kEnum, 0, 0, 0, 0, false, false,
-     "xent|mse|kl|xent+kl", "the objective"},
+     "xent|mse|kl|xent+kl|ctx-kl|xent+ctx-kl", "the objective"},
     {"distill_weight", "--distill-weight", Kind::kFloat, 0, 0, 0.0, 1.0, false,
      false, "", "weight of the KL term under xent+kl"},
     {"temperature", "--temperature", Kind::kFloat, 0, 0, kKlTemperatureMin,
@@ -162,6 +162,30 @@ inline constexpr Field kFields[] = {
     {"memory_budget_mib", "--memory-budget-mib", Kind::kUInt, 1, kMibMax, 0, 0,
      false, false, "", "the memory gate's budget; unset = the host's memory"},
 };
+
+// The objective's spellings, one table both ways: a recipe value with no
+// row here, or a LossKind with none, is refused — never read as another
+// objective (before, an unknown value fell through to xent+kl).
+struct LossSpelling {
+  const char* name;
+  LossKind kind;
+};
+inline constexpr LossSpelling kLossSpellings[] = {
+    {"xent", LossKind::kSoftmaxXEnt}, {"mse", LossKind::kMse},
+    {"kl", LossKind::kKLDistill},     {"xent+kl", LossKind::kXEntPlusKL},
+    {"ctx-kl", LossKind::kCtxKl},     {"xent+ctx-kl", LossKind::kXEntPlusCtxKl},
+};
+[[nodiscard]] inline std::optional<LossKind> LossKindOf(std::string_view v) {
+  for (const LossSpelling& l : kLossSpellings)
+    if (v == l.name) return l.kind;
+  return std::nullopt;
+}
+/// The recipe's name for `loss`, or nullptr for a value outside the enum.
+[[nodiscard]] inline const char* LossName(LossKind loss) {
+  for (const LossSpelling& l : kLossSpellings)
+    if (l.kind == loss) return l.name;
+  return nullptr;
+}
 
 inline const Field* FindField(std::string_view name) {
   for (const Field& f : kFields)
@@ -349,12 +373,11 @@ struct Inputs {
       c.default_steps = u;
     else if (n == "grad_accum")
       c.grad_accum_steps = static_cast<uint32_t>(u);
-    else if (n == "loss")
-      c.loss = v == "xent"  ? LossKind::kSoftmaxXEnt
-               : v == "mse" ? LossKind::kMse
-               : v == "kl"  ? LossKind::kKLDistill
-                            : LossKind::kXEntPlusKL;
-    else if (n == "distill_weight")
+    else if (n == "loss") {
+      const std::optional<LossKind> kind = LossKindOf(v);
+      if (!kind) return Refuse(*f, v);  // the table and the mapping disagree
+      c.loss = *kind;
+    } else if (n == "distill_weight")
       c.distill_weight = static_cast<float>(d);
     else if (n == "temperature")
       c.temperature = static_cast<float>(d);
@@ -459,9 +482,29 @@ struct Inputs {
   };
   const bool distills =
       c.loss == LossKind::kKLDistill || c.loss == LossKind::kXEntPlusKL;
+  // Context distillation (plan v28): the teacher ran offline, with the
+  // context, and its distribution is the corpus's (SDS v4).
+  const bool from_corpus =
+      c.loss == LossKind::kCtxKl || c.loss == LossKind::kXEntPlusCtxKl;
+  if (from_corpus) {
+    if (inputs.teacher)
+      return std::unexpected(
+          "--teacher with --loss " + std::string(LossName(c.loss)) +
+          ": the context teacher is offline (tool/distill_corpus.py writes "
+          "its distribution into the corpus); --teacher is the in-plan "
+          "teacher of --loss kl / xent+kl");
+    if (!inputs.data)
+      return std::unexpected(
+          "--loss " + std::string(LossName(c.loss)) +
+          " needs --data naming a soft-labelled corpus (SDS v4): the "
+          "teacher's top-k and temperature are read from it");
+    // The corpus fixed the temperature; one given here must agree with it
+    // (the driver checks, once the corpus is read).
+    c.temperature_given = set("temperature");
+  }
   // Review N15: the teacher and its two knobs were silently ignored unless
   // the loss used them.
-  if (!distills) {
+  if (!distills && !from_corpus) {
     if (inputs.teacher)
       return std::unexpected(
           "--teacher applies to a distillation loss only (--loss kl or "
@@ -471,13 +514,14 @@ struct Inputs {
     for (const char* knob : {"distill_weight", "temperature"})
       if (set(knob))
         return needs(knob,
-                     "applies to a distillation loss only (loss kl or "
-                     "xent+kl)");
+                     "applies to a distillation loss only (loss kl, xent+kl, "
+                     "ctx-kl or xent+ctx-kl)");
   }
-  if (c.loss != LossKind::kXEntPlusKL && set("distill_weight"))
+  if (c.loss != LossKind::kXEntPlusKL && c.loss != LossKind::kXEntPlusCtxKl &&
+      set("distill_weight"))
     return needs("distill_weight",
-                 "weighs the KL term of loss xent+kl; under loss kl there is "
-                 "nothing to weigh it against");
+                 "weighs the KL term of loss xent+kl (or xent+ctx-kl); under "
+                 "loss kl or ctx-kl there is nothing to weigh it against");
   if (c.optimizer.clip_global && !(c.optimizer.clip_norm > 0.0f))
     return needs("clip_mode",
                  "global measures one norm to clip at clip_norm; it needs "
@@ -537,6 +581,11 @@ struct Inputs {
       c.optimizer.kind != OptimizerKind::kAdamW)
     return std::string(
         "moments int8 stores AdamW's moments; optimizer sgd keeps none");
+  // A loss outside the enum would print as no recipe value and lower to no
+  // objective: refused by its number.
+  if (!LossName(c.loss))
+    return "loss kind " + std::to_string(static_cast<int>(c.loss)) +
+           " is not a known objective";
   return std::nullopt;
 }
 
@@ -581,10 +630,7 @@ inline std::string ResolvedText(const UpdateConfig& c) {
       {"data_batch", std::to_string(c.batch)},
       {"steps", std::to_string(c.default_steps)},
       {"grad_accum", std::to_string(c.grad_accum_steps)},
-      {"loss", c.loss == LossKind::kSoftmaxXEnt ? "xent"
-               : c.loss == LossKind::kMse       ? "mse"
-               : c.loss == LossKind::kKLDistill ? "kl"
-                                                : "xent+kl"},
+      {"loss", LossName(c.loss) ? LossName(c.loss) : "?"},
       {"distill_weight", bits(c.distill_weight)},
       {"temperature", bits(c.temperature)},
       {"lora_rank", std::to_string(c.lora.rank)},
