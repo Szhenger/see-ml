@@ -260,6 +260,12 @@ void FillAnalysis(const CompileFacts& f, const UpdateConfig& config,
                 ? "on, " + std::to_string(f.segment_masked_ops) + " op(s): "
                 : std::string("off: ")) +
                f.segment_mask_why);
+  // Context distillation (plan v28): no rows on any other plan, so every
+  // other report keeps its bytes.
+  if (f.soft_k != 0) {
+    an.Set("soft_k", static_cast<uint64_t>(f.soft_k));
+    an.Set("soft_temperature", static_cast<double>(f.soft_temperature));
+  }
   std::string remat;
   if (r.remat_applied)
     remat = "on, " + std::to_string(r.remat_recomputed_values) +

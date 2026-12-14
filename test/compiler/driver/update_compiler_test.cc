@@ -13,6 +13,7 @@
 #include <optional>
 #include <random>
 #include <string>
+#include <variant>
 #include <vector>
 
 #include "compiler/driver/statistics.h"
@@ -3019,6 +3020,68 @@ TEST(UpdateCompiler, CtxKlTakesItsTeacherFromASoftLabelledCorpus) {
                 .Compile(model));
   ASSERT_OK(UpdateCompiler(config(LossKind::kSoftmaxXEnt, corpora.masked))
                 .Compile(model));
+}
+
+TEST(UpdateCompiler, CtxKlStatesItsTeacherOnTheAnalysisScreen) {
+  // SPEC §4: the report's analysis screen carries the plan's soft_k and
+  // soft_temperature — the values the plan trains against, the corpus's
+  // when it took one (k = 3 at T = 1.5 over a config left at 2.0) and the
+  // config's without — and no plan of any other loss gains a row, so every
+  // existing report keeps its bytes.
+  seeml::testing::ScopedTempDir dir;
+  const int64_t vocab = 11, seq = 4, batch = 8;
+  const SmfModel model =
+      seeml::testing::MakeTinyTokenDecoder(vocab, 8, 2, seq, 12, 57);
+  const CtxKlCorpora corpora = WriteCtxKlCorpora(dir, vocab, seq, 6, 3, 1.5f);
+  ASSERT_FALSE(corpora.soft.empty());
+  const auto count = [](const Screen& s, const char* key) {
+    const StatValue* v = s.Get(key);
+    return v && std::holds_alternative<uint64_t>(*v) ? std::get<uint64_t>(*v)
+                                                     : UINT64_MAX;
+  };
+  const auto real = [](const Screen& s, const char* key) {
+    const StatValue* v = s.Get(key);
+    return v && std::holds_alternative<double>(*v) ? std::get<double>(*v)
+                                                   : -1.0;
+  };
+  UpdateConfig fed = BaseConfig(batch);
+  fed.loss = LossKind::kCtxKl;
+  fed.data_path = corpora.soft;
+  ASSERT_OK_AND_ASSIGN(CompiledUpdate from_corpus,
+                       UpdateCompiler(fed).Compile(model));
+  const Screen& an = from_corpus.screens.analysis;
+  EXPECT_EQ(count(an, "soft_k"), 3u);
+  EXPECT_EQ(real(an, "soft_temperature"), 1.5);
+  EXPECT_STR_CONTAINS(an.Json(0), "\"soft_k\": 3");
+  EXPECT_STR_CONTAINS(an.Json(0), "\"soft_temperature\": 1.5");
+  EXPECT_TRUE(an.Problems().empty());
+  ASSERT_OK_AND_ASSIGN(
+      CompiledUpdate from_config,
+      UpdateCompiler(CtxKlConfig(batch, LossKind::kXEntPlusCtxKl, 4, 2.0f))
+          .Compile(model));
+  EXPECT_EQ(count(from_config.screens.analysis, "soft_k"), 4u);
+  EXPECT_EQ(real(from_config.screens.analysis, "soft_temperature"), 2.0);
+  // Cross-entropy over the same records, and the in-plan KL: no row.
+  UpdateConfig xent = BaseConfig(batch);
+  xent.data_path = corpora.plain;
+  SmfModel teacher =
+      seeml::testing::MakeTinyTokenDecoder(vocab, 8, 2, seq, 12, 58);
+  UpdateConfig kl = BaseConfig(batch);
+  kl.loss = LossKind::kXEntPlusKL;
+  ASSERT_OK_AND_ASSIGN(CompiledUpdate plain,
+                       UpdateCompiler(xent).Compile(model));
+  ASSERT_OK_AND_ASSIGN(CompiledUpdate distilled,
+                       UpdateCompiler(kl).Compile(model, &teacher));
+  for (const CompiledUpdate* c : {&plain, &distilled}) {
+    EXPECT_TRUE(c->screens.analysis.Get("soft_k") == nullptr);
+    EXPECT_TRUE(c->screens.analysis.Get("soft_temperature") == nullptr);
+    const std::string json = c->screens.analysis.Json(0);
+    EXPECT_TRUE(json.find("soft_") == std::string::npos);
+    EXPECT_TRUE(RenderCompileScreens(c->screens, true).find("teacher top-k") ==
+                std::string::npos);
+  }
+  EXPECT_STR_CONTAINS(RenderCompileScreens(from_corpus.screens, false),
+                      "teacher top-k");
 }
 
 TEST(UpdateCompiler, CtxKlFeedsTheResolvedRecipeTheTemperatureItTrainsAt) {
