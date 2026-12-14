@@ -1,0 +1,374 @@
+{
+  "_comment": "The cost of the fixture plans (tool/plan_cost.py FIXTURES), from seeml-plan-probe --cost: a function of the plan alone, the same on every host. test/tool/plan_cost_test.py holds the compiler to it; `python3 tool/plan_cost.py ledger --update` rewrites it when a change is meant to move a number.",
+  "fixtures": {
+    "ctx_kl": {
+      "arena_bytes": 154432,
+      "sections": {
+        "eval": {
+          "attention_flops": 13824,
+          "bytes_read": 176368,
+          "bytes_written": 80452,
+          "gemm_flops": 384000,
+          "instructions": 67,
+          "rodata_bytes_read": 54240,
+          "source_bytes_read": 0
+        },
+        "merge": {
+          "attention_flops": 0,
+          "bytes_read": 14080,
+          "bytes_written": 99840,
+          "gemm_flops": 99840,
+          "instructions": 30,
+          "rodata_bytes_read": 0,
+          "source_bytes_read": 0
+        },
+        "step": {
+          "attention_flops": 0,
+          "bytes_read": 0,
+          "bytes_written": 0,
+          "gemm_flops": 0,
+          "instructions": 0,
+          "rodata_bytes_read": 0,
+          "source_bytes_read": 0
+        },
+        "train": {
+          "attention_flops": 41472,
+          "bytes_read": 434260,
+          "bytes_written": 211848,
+          "gemm_flops": 804096,
+          "instructions": 195,
+          "rodata_bytes_read": 97632,
+          "source_bytes_read": 0
+        }
+      }
+    },
+    "defaults": {
+      "arena_bytes": 153984,
+      "sections": {
+        "eval": {
+          "attention_flops": 13824,
+          "bytes_read": 175936,
+          "bytes_written": 80452,
+          "gemm_flops": 384000,
+          "instructions": 67,
+          "rodata_bytes_read": 54240,
+          "source_bytes_read": 0
+        },
+        "merge": {
+          "attention_flops": 0,
+          "bytes_read": 14080,
+          "bytes_written": 99840,
+          "gemm_flops": 99840,
+          "instructions": 30,
+          "rodata_bytes_read": 0,
+          "source_bytes_read": 0
+        },
+        "step": {
+          "attention_flops": 0,
+          "bytes_read": 0,
+          "bytes_written": 0,
+          "gemm_flops": 0,
+          "instructions": 0,
+          "rodata_bytes_read": 0,
+          "source_bytes_read": 0
+        },
+        "train": {
+          "attention_flops": 41472,
+          "bytes_read": 433396,
+          "bytes_written": 211848,
+          "gemm_flops": 804096,
+          "instructions": 195,
+          "rodata_bytes_read": 97632,
+          "source_bytes_read": 0
+        }
+      }
+    },
+    "xent": {
+      "arena_bytes": 153984,
+      "sections": {
+        "eval": {
+          "attention_flops": 13824,
+          "bytes_read": 175936,
+          "bytes_written": 80452,
+          "gemm_flops": 384000,
+          "instructions": 67,
+          "rodata_bytes_read": 54240,
+          "source_bytes_read": 0
+        },
+        "merge": {
+          "attention_flops": 0,
+          "bytes_read": 14080,
+          "bytes_written": 99840,
+          "gemm_flops": 99840,
+          "instructions": 30,
+          "rodata_bytes_read": 0,
+          "source_bytes_read": 0
+        },
+        "step": {
+          "attention_flops": 0,
+          "bytes_read": 0,
+          "bytes_written": 0,
+          "gemm_flops": 0,
+          "instructions": 0,
+          "rodata_bytes_read": 0,
+          "source_bytes_read": 0
+        },
+        "train": {
+          "attention_flops": 41472,
+          "bytes_read": 433396,
+          "bytes_written": 211848,
+          "gemm_flops": 804096,
+          "instructions": 195,
+          "rodata_bytes_read": 97632,
+          "source_bytes_read": 0
+        }
+      }
+    },
+    "xent_accum2": {
+      "arena_bytes": 168064,
+      "sections": {
+        "eval": {
+          "attention_flops": 13824,
+          "bytes_read": 175936,
+          "bytes_written": 80452,
+          "gemm_flops": 384000,
+          "instructions": 67,
+          "rodata_bytes_read": 54240,
+          "source_bytes_read": 0
+        },
+        "merge": {
+          "attention_flops": 0,
+          "bytes_read": 14080,
+          "bytes_written": 99840,
+          "gemm_flops": 99840,
+          "instructions": 30,
+          "rodata_bytes_read": 0,
+          "source_bytes_read": 0
+        },
+        "step": {
+          "attention_flops": 0,
+          "bytes_read": 14080,
+          "bytes_written": 56320,
+          "gemm_flops": 0,
+          "instructions": 60,
+          "rodata_bytes_read": 0,
+          "source_bytes_read": 0
+        },
+        "train": {
+          "attention_flops": 41472,
+          "bytes_read": 433396,
+          "bytes_written": 183688,
+          "gemm_flops": 804096,
+          "instructions": 195,
+          "rodata_bytes_read": 97632,
+          "source_bytes_read": 0
+        }
+      }
+    },
+    "xent_adapter_only": {
+      "arena_bytes": 153984,
+      "sections": {
+        "eval": {
+          "attention_flops": 13824,
+          "bytes_read": 175936,
+          "bytes_written": 80452,
+          "gemm_flops": 384000,
+          "instructions": 67,
+          "rodata_bytes_read": 0,
+          "source_bytes_read": 54240
+        },
+        "merge": {
+          "attention_flops": 0,
+          "bytes_read": 14080,
+          "bytes_written": 99840,
+          "gemm_flops": 99840,
+          "instructions": 30,
+          "rodata_bytes_read": 0,
+          "source_bytes_read": 0
+        },
+        "step": {
+          "attention_flops": 0,
+          "bytes_read": 0,
+          "bytes_written": 0,
+          "gemm_flops": 0,
+          "instructions": 0,
+          "rodata_bytes_read": 0,
+          "source_bytes_read": 0
+        },
+        "train": {
+          "attention_flops": 41472,
+          "bytes_read": 433396,
+          "bytes_written": 211848,
+          "gemm_flops": 804096,
+          "instructions": 195,
+          "rodata_bytes_read": 0,
+          "source_bytes_read": 97632
+        }
+      }
+    },
+    "xent_bf16": {
+      "arena_bytes": 153984,
+      "sections": {
+        "eval": {
+          "attention_flops": 13824,
+          "bytes_read": 175936,
+          "bytes_written": 80452,
+          "gemm_flops": 384000,
+          "instructions": 67,
+          "rodata_bytes_read": 4320,
+          "source_bytes_read": 49920
+        },
+        "merge": {
+          "attention_flops": 0,
+          "bytes_read": 14080,
+          "bytes_written": 99840,
+          "gemm_flops": 99840,
+          "instructions": 30,
+          "rodata_bytes_read": 0,
+          "source_bytes_read": 0
+        },
+        "step": {
+          "attention_flops": 0,
+          "bytes_read": 0,
+          "bytes_written": 0,
+          "gemm_flops": 0,
+          "instructions": 0,
+          "rodata_bytes_read": 0,
+          "source_bytes_read": 0
+        },
+        "train": {
+          "attention_flops": 41472,
+          "bytes_read": 391540,
+          "bytes_written": 216456,
+          "gemm_flops": 804096,
+          "instructions": 199,
+          "rodata_bytes_read": 51168,
+          "source_bytes_read": 0
+        }
+      }
+    },
+    "xent_ctx_kl": {
+      "arena_bytes": 158208,
+      "sections": {
+        "eval": {
+          "attention_flops": 13824,
+          "bytes_read": 178348,
+          "bytes_written": 82384,
+          "gemm_flops": 384000,
+          "instructions": 70,
+          "rodata_bytes_read": 54240,
+          "source_bytes_read": 0
+        },
+        "merge": {
+          "attention_flops": 0,
+          "bytes_read": 14080,
+          "bytes_written": 99840,
+          "gemm_flops": 99840,
+          "instructions": 30,
+          "rodata_bytes_read": 0,
+          "source_bytes_read": 0
+        },
+        "step": {
+          "attention_flops": 0,
+          "bytes_read": 0,
+          "bytes_written": 0,
+          "gemm_flops": 0,
+          "instructions": 0,
+          "rodata_bytes_read": 0,
+          "source_bytes_read": 0
+        },
+        "train": {
+          "attention_flops": 41472,
+          "bytes_read": 442060,
+          "bytes_written": 217628,
+          "gemm_flops": 804096,
+          "instructions": 202,
+          "rodata_bytes_read": 97632,
+          "source_bytes_read": 0
+        }
+      }
+    },
+    "xent_q8": {
+      "arena_bytes": 153984,
+      "sections": {
+        "eval": {
+          "attention_flops": 13824,
+          "bytes_read": 175936,
+          "bytes_written": 80452,
+          "gemm_flops": 384000,
+          "instructions": 67,
+          "rodata_bytes_read": 4320,
+          "source_bytes_read": 49920
+        },
+        "merge": {
+          "attention_flops": 0,
+          "bytes_read": 14080,
+          "bytes_written": 99840,
+          "gemm_flops": 99840,
+          "instructions": 30,
+          "rodata_bytes_read": 0,
+          "source_bytes_read": 0
+        },
+        "step": {
+          "attention_flops": 0,
+          "bytes_read": 0,
+          "bytes_written": 0,
+          "gemm_flops": 0,
+          "instructions": 0,
+          "rodata_bytes_read": 0,
+          "source_bytes_read": 0
+        },
+        "train": {
+          "attention_flops": 41472,
+          "bytes_read": 371796,
+          "bytes_written": 216456,
+          "gemm_flops": 804096,
+          "instructions": 199,
+          "rodata_bytes_read": 31424,
+          "source_bytes_read": 0
+        }
+      }
+    },
+    "xent_tiled": {
+      "arena_bytes": 153216,
+      "sections": {
+        "eval": {
+          "attention_flops": 13824,
+          "bytes_read": 175936,
+          "bytes_written": 79684,
+          "gemm_flops": 384000,
+          "instructions": 67,
+          "rodata_bytes_read": 54240,
+          "source_bytes_read": 0
+        },
+        "merge": {
+          "attention_flops": 0,
+          "bytes_read": 14080,
+          "bytes_written": 99840,
+          "gemm_flops": 99840,
+          "instructions": 30,
+          "rodata_bytes_read": 0,
+          "source_bytes_read": 0
+        },
+        "step": {
+          "attention_flops": 0,
+          "bytes_read": 0,
+          "bytes_written": 0,
+          "gemm_flops": 0,
+          "instructions": 0,
+          "rodata_bytes_read": 0,
+          "source_bytes_read": 0
+        },
+        "train": {
+          "attention_flops": 41472,
+          "bytes_read": 441076,
+          "bytes_written": 208008,
+          "gemm_flops": 804096,
+          "instructions": 191,
+          "rodata_bytes_read": 97632,
+          "source_bytes_read": 0
+        }
+      }
+    }
+  }
+}

@@ -11,6 +11,8 @@
 //                    [--source model.smf]
 //                    [--relaxed-for-measurement]
 //                    [--version]
+//   seeml-plan-probe --plan update_plan.seeu --section S --cost
+//                    [--relaxed-for-measurement]
 //
 // A pure function of its inputs: (plan, section, arena image, step scalars)
 // -> (arena image, write trace). It binds one executor backend to the
@@ -60,6 +62,22 @@
 // they do not predict the unprofiled step. The object also states the
 // section's work per execution (gemm_flops, attention_flops — plan_work.h,
 // the unit of the compiler's analysis screen; S5 #151).
+//
+// --cost is the deterministic half of the performance question: the
+// section's work as a pure function of the plan — no arena, no backend, no
+// clock — so it reads the same on every run, thread count, power state and
+// machine, and a test can hold a plan to it (test/tool/plan_cost_test.py).
+// One JSON object on stdout: the instruction count, the GEMM and attention
+// FLOPs (plan_work.h), and the operand traffic — bytes_read over every
+// operand the validator proved read-only (rodata_bytes_read and
+// source_bytes_read are its frozen-weight parts) and bytes_written over
+// every operand it proved written — with one row per opcode, ascending. An
+// operand an instruction both reads and writes (an accumulating GEMM's C,
+// an optimizer step's parameter) counts once, as written. Traffic is the
+// volume a step must move, not the passes a kernel makes over it: it bounds
+// the bandwidth-bound opcodes (losses, adapters, elementwise) the way FLOPs
+// bound the GEMMs. (2026-12-14: a wall-clock ratio on this host moves 30 %
+// with the GPU's power cap; this number cannot.)
 //
 // The extents come from DescribeInstruction — the bounds proof itself — so
 // the trace can never claim less than the instruction was allowed to write.
@@ -116,6 +134,8 @@
 #include "source/identity/hash.h"
 #include "source/identity/version.h"
 #include "source/parallel/parallel_for.h"
+#include "source/contract/bounds.h"
+#include "source/plan/opcode_names.h"
 #include "source/plan/update_types.h"
 #include "source/statistics/plan_work.h"
 #include "tool/probe_trace.h"
@@ -201,6 +221,7 @@ struct Options {
   rt::BackendKind backend = rt::BackendKind::kCpu;
   uint32_t lr_bits = 0;
   uint64_t step = 1, threads = 0, timed = 0, profiled = 0;
+  bool cost = false;  // --cost: the static work of the section, nothing run
   // --relaxed-for-measurement: by default no relaxed plan, as on a device.
   rt::RelaxedPlanPermit relaxed_permit;
 };
@@ -270,12 +291,23 @@ struct Options {
   const auto source = args.TakeValue("--source");
   if (args.Take("--relaxed-for-measurement"))
     opts->relaxed_permit = rt::RelaxedPlanPermit::UncertifiedForMeasurement();
+  opts->cost = args.Take("--cost");
   if (const auto& flag = args.MissingValue())
     return Usage(*flag + " is missing its value");
   if (const auto unknown = args.FirstUnknown())
     return Usage("unknown argument '" + *unknown + "'");
-  if (!plan || !section || !arena_in || !arena_out)
+  if (opts->cost) {
+    // The cost is read off the plan: nothing is staged, bound or run, so
+    // every execution argument is refused rather than silently ignored.
+    if (arena_in || arena_out || trace || backend || lr_bits || step ||
+        threads || timed || profiled || source)
+      return Usage(
+          "--cost reads the plan alone: it takes --plan, --section "
+          "and --relaxed-for-measurement, nothing else");
+    if (!plan || !section) return Usage("--cost wants --plan and --section");
+  } else if (!plan || !section || !arena_in || !arena_out) {
     return Usage("--plan, --section, --arena-in and --arena-out are required");
+  }
   if (*section != "train" && *section != "eval" && *section != "merge" &&
       *section != "step")
     return Usage("--section wants train, eval, merge or step");
@@ -309,6 +341,10 @@ struct Options {
   std::string why;
   const auto in_plan = InputFile(*plan, &why);
   if (!in_plan) return Fail(why);
+  if (opts->cost) {
+    opts->plan = *in_plan;
+    return 0;
+  }
   const auto in_arena = InputFile(*arena_in, &why);
   if (!in_arena) return Fail(why);
   const auto out_arena = OutputFile(*arena_out, &why);
@@ -474,6 +510,55 @@ std::string LoadProgram(const std::vector<uint8_t>& plan,
     out->extents.push_back(*e);
   }
   return {};
+}
+
+/// Cost mode: the section's work read off its validated instructions and the
+/// extents the validator proved — one JSON object on stdout, byte-identical
+/// for a given plan and section wherever and whenever it is asked.
+void PrintCost(const Program& program, const std::string& section) {
+  struct Row {
+    uint64_t count = 0, read = 0, written = 0;
+  };
+  std::map<uint16_t, Row> rows;  // by opcode, ascending
+  uint64_t read = 0, written = 0, rodata = 0, source = 0;
+  for (size_t i = 0; i < program.instructions.size(); ++i) {
+    Row& row = rows[program.instructions[i].opcode];
+    ++row.count;
+    const rt::InstructionExtents& ex = program.extents[i];
+    for (size_t j = 0; j < ex.count; ++j) {
+      const rt::OperandExtent& operand = ex.ranges[j];
+      if (operand.write) {
+        row.written = up::SatAdd(row.written, operand.bytes);
+        written = up::SatAdd(written, operand.bytes);
+        continue;
+      }
+      row.read = up::SatAdd(row.read, operand.bytes);
+      read = up::SatAdd(read, operand.bytes);
+      if (operand.rodata) rodata = up::SatAdd(rodata, operand.bytes);
+      if (operand.source) source = up::SatAdd(source, operand.bytes);
+    }
+  }
+  const std::span<const up::UpdateInstruction> stream(program.instructions);
+  std::printf(
+      "{\"section\": \"%s\", \"plan_version\": %u, "
+      "\"instructions\": %zu, \"gemm_flops\": %" PRIu64
+      ", \"attention_flops\": %" PRIu64 ", \"bytes_read\": %" PRIu64
+      ", \"rodata_bytes_read\": %" PRIu64 ", \"source_bytes_read\": %" PRIu64
+      ", \"bytes_written\": %" PRIu64 ", \"rows\": [",
+      section.c_str(), program.header.version, program.instructions.size(),
+      up::GemmFlops(stream), up::AttentionFlops(stream), read, rodata, source,
+      written);
+  bool first = true;
+  for (const auto& [opcode, row] : rows) {
+    const char* name = up::OpCodeName(opcode);
+    std::printf("%s{\"opcode\": %u, \"name\": \"%s\", \"count\": %" PRIu64
+                ", \"bytes_read\": %" PRIu64 ", \"bytes_written\": %" PRIu64
+                "}",
+                first ? "" : ", ", static_cast<unsigned>(opcode),
+                name ? name : "?", row.count, row.read, row.written);
+    first = false;
+  }
+  std::printf("]}\n");
 }
 
 /// Pricing mode: one warm-up execution, then `timed` flushed executions
@@ -643,6 +728,10 @@ int main(int argc, char** argv) {
           LoadProgram(plan, opts.section, opts.relaxed_permit, &program);
       !err.empty())
     return Fail(err);
+  if (opts.cost) {
+    PrintCost(program, opts.section);
+    return 0;
+  }
   const up::PlanHeader& h = program.header;
 
   // The arena: the caller's image read straight into the backend-aligned
