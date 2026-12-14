@@ -56,7 +56,11 @@ BATCH = 12  # --data-batch: two records of six positions
 # Every flag that decides the instruction stream is spelled out, so a
 # fixture's cost moves when the compiler's output for those flags moves,
 # never because a default did; "defaults" is the one fixture that follows
-# the defaults, and says so.
+# the defaults, and says so. No fixture's cost depends on the build host:
+# a decision that changes a plan's bytes may not consult the host (the
+# compiler's own rule — DecideAttention weighs a configured memory budget,
+# never the host's memory — and the kernel policy is header words, not
+# instructions), so the ledger written on one machine holds on another.
 FIXTURES = {
     "defaults": (None, []),
     "xent": ("decoder_corpus.sds",

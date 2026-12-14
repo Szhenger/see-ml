@@ -334,13 +334,20 @@ class ProbeCostTest(Fixtures):
         import frontier_exec as fx
         for name in ("xent", "ctx_kl", "xent_tiled", "xent_accum2"):
             parsed = fx.Plan.load(self.plans[name])
+            # The arena as the engine would hand it over: one batch of the
+            # fixture's own corpus staged in the input and label slots (a
+            # ctx-kl kernel's ids must be the distinct ids a feeder stages).
+            corpus = fx.corpus_for_plan(
+                np, parsed, os.path.join(self.dir, tool.FIXTURES[name][0]),
+                default=0.0)[0]
+            ex = fx.Executor(parsed, fx.make_backend("numpy"))
+            ex.stage(corpus.batch(parsed))
             probe = fx.Probe(PROBE, self.plans[name])
             self.addCleanup(probe.close)
             for section_name in ("train", "step", "eval"):
                 with self.subTest(plan=name, section=section_name):
-                    _, trace = probe.trace(np, section_name,
-                                           bytes(parsed.initial_arena()),
-                                           {"lr": 1e-3, "step": 1})
+                    _, trace = probe.trace(np, section_name, ex.mem.export(),
+                                           ex.step_scalars(1))
                     written = {}
                     for _, opcode, writes, _ in trace:
                         key = fx.OPCODES[opcode]
