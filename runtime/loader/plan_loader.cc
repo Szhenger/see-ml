@@ -1,7 +1,6 @@
 #include "runtime/loader/plan_loader.h"
 
 #include <algorithm>
-#include <bit>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -171,25 +170,6 @@ void ScanEvalTail(const std::vector<up::UpdateInstruction>& eval,
                header.batch > 0 && ins.out[0] % header.batch == 0) {
       eval_tail = {EvalTail::kMse, ins.in[0], ins.in[1],
                    ins.out[0] / header.batch, up::kNullRef};
-    } else if (op == up::OpCode::kCtxKlFwd && ins.in[2] == header.loss_ref &&
-               up::HighWord(ins.out[0]) == header.batch) {
-      // v28: a row is rescored from the logits this forward read and the q
-      // it wrote, so the forward is the program's last instruction —
-      // nothing after it can have reused either range. The soft block is
-      // the label slot, which no program writes (the executor contract).
-      // The scale is the word's high half as written: the validator
-      // refuses a v28 pair that leaves it zero, so nothing here reads an
-      // absent scale as 1.0.
-      eval_tail = EvalTail{};
-      if (last)
-        eval_tail = {EvalTail::kCtxKl,
-                     ins.in[3],
-                     ins.in[1],
-                     up::LowWord(ins.out[0]),
-                     ins.in[0],
-                     ins.out[2],
-                     std::bit_cast<float>(up::HighWord32(ins.out[1])),
-                     std::bit_cast<float>(up::LowWord32(ins.out[1]))};
     }
   }
   // The engine reads a tail's operands itself, after the program, where
@@ -203,38 +183,6 @@ void ScanEvalTail(const std::vector<up::UpdateInstruction>& eval,
   out.eval_softmax_rows = eval_softmax_rows;
   out.eval_softmax_cols = eval_softmax_cols;
   out.eval_tail = eval_tail;
-}
-
-/// Context distillation (v28): the feeder bounds every staged soft
-/// id by the class count the ctx-kl pair indexes with them, and holds the
-/// corpus's teacher to the temperature the pair trains at — so every ctx-kl
-/// instruction of every program must agree on both, or no one bound and no
-/// one temperature is the plan's.
-[[nodiscard]] std::expected<void, std::string> ScanSoftTeacher(
-    const Programs& programs, DecodedPlan& out) {
-  uint64_t classes = 0;
-  uint32_t temperature_bits = 0;
-  bool seen = false;
-  for (const auto* program :
-       {&programs.train, &programs.merge, &programs.eval, &programs.step})
-    for (const up::UpdateInstruction& ins : *program) {
-      const auto op = static_cast<up::OpCode>(ins.opcode);
-      if (op != up::OpCode::kCtxKlFwd && op != up::OpCode::kCtxKlBwd) continue;
-      const uint64_t c = up::LowWord(ins.out[0]);
-      const uint32_t t = up::LowWord32(ins.out[1]);
-      if (seen && c != classes)
-        return diag::executing::Error(
-            "plan ctx_kl class counts disagree across instructions");
-      if (seen && t != temperature_bits)
-        return diag::executing::Error(
-            "plan ctx_kl temperatures disagree across instructions");
-      classes = c;
-      temperature_bits = t;
-      seen = true;
-    }
-  out.soft_classes = classes;
-  out.soft_temperature_bits = temperature_bits;
-  return {};
 }
 
 /// Class count for validating class-index labels at Train() time. The raw
@@ -368,8 +316,6 @@ std::expected<DecodedPlan, std::string> DecodePlan(const uint8_t* plan,
     return std::unexpected(ok.error());
 
   DecodedPlan out;
-  if (auto ok = ScanSoftTeacher(programs, out); !ok)
-    return std::unexpected(ok.error());
   ScanSourceReads(programs, header, out);
   ScanEvalTail(eval, header, out);
   out.num_classes = NarrowestSoftmax(programs);

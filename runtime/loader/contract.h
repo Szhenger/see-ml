@@ -150,14 +150,9 @@ class RelaxedPlanPermit {
 /// record length equals the plan's seq_len, and every token id must index
 /// inside BOTH the narrowest embedding table (`vocab_bound`) and — via the
 /// derived next-token labels — the narrowest softmax width.
-/// Context distillation: `soft_classes` is the ctx-kl opcode's class count C
-/// (0 = the plan has none) — the bound on the corpus's soft ids — and
-/// `soft_temperature_bits` the f32 bits of its temperature, which the
-/// corpus's teacher must have used.
 [[nodiscard]] std::expected<void, std::string> VerifyFeederContract(
     const seeml::update::PlanHeader& header, Dataset& data,
-    uint64_t num_classes, uint64_t vocab_bound, uint64_t soft_classes = 0,
-    uint32_t soft_temperature_bits = 0);
+    uint64_t num_classes, uint64_t vocab_bound);
 
 }  // namespace seeml::update_rt
 
