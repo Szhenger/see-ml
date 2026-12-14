@@ -27,6 +27,7 @@
 #include "runtime/storage/checkpoint_format.h"
 #include "runtime/storage/durable_io.h"
 #include "runtime/dispatcher/update_engine.h"
+#include "runtime/executor/kernel_policy.h"
 #include "runtime/loader/plan_loader.h"
 #include "runtime/profiler/energy_meter.h"
 #include "runtime/profiler/runtime_screen.h"
@@ -1669,6 +1670,90 @@ UpdateInstruction EvalCtxKlForward(const std::vector<uint8_t>& plan) {
   return {};
 }
 
+/// SPEC §1's bracket for one row, in f64 from the f32 logits — written
+/// here, apart from the kernels: x = z / T, the log-sum-exp, log q_j =
+/// x_j - lse and q_R summed over the complement.
+double ReferenceBracket(const float* z, size_t C, const int32_t* ids,
+                        const float* probs, float r, uint32_t k, float T) {
+  std::vector<double> x(C);
+  double max = -INFINITY;
+  for (size_t c = 0; c < C; ++c)
+    max = std::max(max, x[c] = static_cast<double>(z[c]) / T);
+  double sum = 0.0;
+  for (size_t c = 0; c < C; ++c) sum += std::exp(x[c] - max);
+  const double lse = max + std::log(sum);
+  std::vector<bool> in_k(C, false);
+  double bracket = 0.0;
+  for (uint32_t j = 0; j < k; ++j) {
+    in_k[static_cast<size_t>(ids[j])] = true;
+    const double p = probs[j];
+    if (p > 0.0)
+      bracket += p * (std::log(p) - (x[static_cast<size_t>(ids[j])] - lse));
+  }
+  if (r > 0.0f) {
+    double q_rest = 0.0;
+    for (size_t c = 0; c < C; ++c)
+      if (!in_k[c]) q_rest += std::exp(x[c] - lse);
+    bracket += r * (std::log(static_cast<double>(r)) - std::log(q_rest));
+  }
+  return bracket;
+}
+
+TEST(UpdateEngineEval, ACtxKlPlanTrainsThenScoresARaggedHeldOutSetExactly) {
+  // RESUME fix f: the kCtxKl tail had never run. A ctx-kl plan trains on
+  // an SDS v4 corpus, then scores a held-out set of three records at two
+  // records a batch — the final batch wraps — and the reported loss is the
+  // mean over the REAL rows alone. The oracle is written here: each
+  // record evaluated as a whole batch of its own copies (the forward, no
+  // tail), its logits read out of the arena, its rows' brackets summed in
+  // f64 apart from the kernels.
+  const int64_t vocab = 13, batch = 2 * kCtxSeq;
+  const uint32_t k = 3;
+  const float T = 2.0f;
+  const SmfModel model =
+      seeml::testing::MakeTinyTokenDecoder(vocab, 8, 2, kCtxSeq, 12, 61);
+  const std::vector<uint8_t> plan = CompileCtxKl(model, batch, k, T);
+  ASSERT_FALSE(plan.empty());
+  ASSERT_OK_AND_ASSIGN(seeml::update_rt::DecodedPlan d,
+                       seeml::update_rt::DecodePlan(plan.data(), plan.size()));
+  ASSERT_EQ(d.eval_tail.kind, seeml::update_rt::EvalTail::kCtxKl);
+  UpdateEngine engine;
+  ASSERT_OK(engine.LoadFromMemory(plan.data(), plan.size()));
+  const SoftRecords train = MakeSoftRecords(10, vocab, k, T, 62);
+  ASSERT_OK_AND_ASSIGN(Dataset train_ds, train.Pick(train.All()));
+  train_ds.EnableShuffle(3);
+  ASSERT_OK(engine.Train(train_ds, 6, Quiet()));
+  const SoftRecords held = MakeSoftRecords(3, vocab, k, T, 63);
+  ASSERT_OK_AND_ASSIGN(Dataset held_ds, held.Pick(held.All()));
+  ASSERT_NE(held_ds.num_samples() % (batch / kCtxSeq), 0u);  // ragged
+  ASSERT_OK_AND_ASSIGN(float got, engine.Evaluate(held_ds));
+
+  const UpdateInstruction fwd = EvalCtxKlForward(plan);
+  ASSERT_EQ(fwd.opcode, static_cast<uint16_t>(OpCode::kCtxKlFwd));
+  const size_t C = static_cast<size_t>(vocab);
+  double sum = 0.0;
+  for (uint64_t i = 0; i < 3; ++i) {
+    ASSERT_OK_AND_ASSIGN(Dataset copies, held.Pick({i, i}));
+    ASSERT_OK_AND_ASSIGN(float forward, engine.Evaluate(copies));
+    const auto* logits =
+        reinterpret_cast<const float*>(engine.arena() + RefOffset(fwd.in[0]));
+    double record = 0.0;
+    for (int64_t s = 0; s < kCtxSeq; ++s) {
+      const size_t at = static_cast<size_t>(i * kCtxSeq + s);
+      record +=
+          ReferenceBracket(logits + s * C, C, held.ids.data() + at * k,
+                           held.probs.data() + at * k, held.rest[at], k, T);
+    }
+    // The arena's logits are this record's: their brackets are what the
+    // forward itself reported for its copies.
+    const double mean = T * T * record / kCtxSeq;
+    EXPECT_NEAR(forward, mean, 1e-5 * std::max(1.0, mean));
+    sum += record;
+  }
+  const double want = T * T * sum / (3 * kCtxSeq);
+  EXPECT_NEAR(got, want, 2e-6 * std::max(1.0, want));
+}
+
 TEST(UpdateEngineEval, ACtxKlTailScoresATopKIdTheStudentRuledOutFromItsLogits) {
   // RESUME fix b, through the engine: at T = 0.05, with the head's weights
   // scaled so each row's logits span far more than 104 T, every row's
@@ -1732,6 +1817,70 @@ TEST(UpdateEngineEval, ACtxKlTailScoresATopKIdTheStudentRuledOutFromItsLogits) {
   ASSERT_TRUE(std::isfinite(forward));
   EXPECT_TRUE(std::isfinite(tail));
   EXPECT_NEAR(tail, forward, 1e-6 * std::max(1.0f, std::fabs(forward)));
+}
+
+TEST(UpdateEngineTrain, ACtxKlPlanIsBitwiseInvariantAcrossThreadCounts) {
+  // The ctx-kl plan at SEEML_THREADS 1, 3 and the default: the same loss
+  // curve, the same persistent bytes and the same held-out score over a
+  // ragged set (the kCtxKl tail). A 257-class head over 64 rows splits the
+  // pair's rows into several chunks, so the forward's chunk partials and
+  // the backward's row fan-out are both exercised.
+  const int64_t vocab = 257, batch = 16 * kCtxSeq;
+  const uint32_t k = 3;
+  const float T = 1.5f;
+  ASSERT_GT(ParallelChunkCount(static_cast<size_t>(batch),
+                               seeml::update_rt::kernels::RowGrain(
+                                   static_cast<size_t>(vocab),
+                                   seeml::update_rt::kernels::kGrainMath)),
+            1u);
+  const SmfModel model =
+      seeml::testing::MakeTinyTokenDecoder(vocab, 8, 2, kCtxSeq, 12, 66);
+  const std::vector<uint8_t> plan = CompileCtxKl(model, batch, k, T);
+  ASSERT_FALSE(plan.empty());
+  const SoftRecords train = MakeSoftRecords(40, vocab, k, T, 67);
+  const SoftRecords held = MakeSoftRecords(5, vocab, k, T, 68);
+  struct Run {
+    std::vector<float> curve;
+    std::vector<uint8_t> persistent;
+    float held_loss = 0.0f;
+  };
+  // EXPECT_OK may return from the lambda: it fills `out` instead.
+  const auto run = [&](size_t threads, Run* out) {
+    SetParallelThreadCount(threads);
+    UpdateEngine engine;
+    ASSERT_OK(engine.LoadFromMemory(plan.data(), plan.size()));
+    auto data = train.Pick(train.All());
+    ASSERT_OK(data);
+    data->EnableShuffle(3);
+    TrainOptions options = Quiet();
+    options.record_loss_curve = true;
+    auto report = engine.Train(*data, 4, options);
+    ASSERT_OK(report);
+    out->curve = report->loss_curve;
+    out->persistent.assign(engine.arena(),
+                           engine.arena() + engine.header().persistent_size);
+    auto held_ds = held.Pick(held.All());
+    ASSERT_OK(held_ds);
+    auto loss = engine.Evaluate(*held_ds);
+    ASSERT_OK(loss);
+    out->held_loss = *loss;
+  };
+  Run one, three, wide;
+  run(1, &one);
+  run(3, &three);
+  run(0, &wide);
+  SetParallelThreadCount(0);
+  ASSERT_EQ(one.curve.size(), 4u);
+  EXPECT_TRUE(std::isfinite(one.held_loss) && one.held_loss > 0.0f);
+  for (const Run* r : {&three, &wide}) {
+    ASSERT_EQ(r->curve.size(), one.curve.size());
+    EXPECT_EQ(std::memcmp(r->curve.data(), one.curve.data(),
+                          one.curve.size() * sizeof(float)),
+              0);
+    EXPECT_TRUE(r->persistent == one.persistent);
+    EXPECT_EQ(std::bit_cast<uint32_t>(r->held_loss),
+              std::bit_cast<uint32_t>(one.held_loss));
+  }
 }
 
 /// `plan` with operand `in[slot]` of its eval program's `opcode`
