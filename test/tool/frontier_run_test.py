@@ -568,6 +568,34 @@ class SoftLabelsTest(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "other records"):
             fr.load_soft_labels(np, self.soft, self.records[:-1])
 
+    def test_a_segment_masked_package_is_refused(self):
+        # The lead's rule (round 2): --data lets --segment-mask auto mask the
+        # attention of a ctx-kl package, and this row has no mask, so a
+        # --seeml-package whose train program masks is not a twin.
+        from frontier_exec_test import assemble
+        for opcode, name in ((56, "attn.fwd.seg"),
+                             (57, "attn.fwd.tiled.seg"), (1, None)):
+            pkg = os.path.join(self.tmp, f"pkg{opcode}")
+            os.makedirs(pkg, exist_ok=True)
+            with open(os.path.join(pkg, "update_plan.seeu"), "wb") as f:
+                f.write(assemble(256, train=[
+                    (opcode, 0, (0, 64, 128, 192), (0, 0, 0))]))
+            with self.subTest(opcode=opcode):
+                if name is None:
+                    fr.refuse_segment_mask(pkg)  # an unmasked plan passes
+                    continue
+                with self.assertRaisesRegex(SystemExit,
+                                            f"{name}.*--segment-mask off"):
+                    fr.refuse_segment_mask(pkg)
+        # ... and the row runs the check before training anything.
+        with self.assertRaisesRegex(SystemExit, "--segment-mask off"), \
+                contextlib.redirect_stdout(io.StringIO()):
+            fr.main(["torch", "--model-dir", self.model, "--corpus",
+                     self.corpus, "--seq-len", str(self.S), "--steps", "1",
+                     "--compile", "0", "--soft-labels", self.soft,
+                     "--seeml-package", os.path.join(self.tmp, "pkg56"),
+                     "--report", os.path.join(self.tmp, "never.json")])
+
     def test_a_twin_run_trains_the_objective_on_seemls_batches(self):
         # The twin options and the soft labels together: SeeML's start
         # values (B = 0, so step 1's logits are the base model's), its feeder

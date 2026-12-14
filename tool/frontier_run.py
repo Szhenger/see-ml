@@ -154,6 +154,32 @@ def load_soft_labels(np, path, records):
             corpus.soft_rest, fe.bits_f32(corpus.soft_temperature_bits))
 
 
+SEGMENT_MASK_OPCODES = {56: "attn.fwd.seg", 57: "attn.fwd.tiled.seg"}
+
+
+def refuse_segment_mask(package):
+    """A --soft-labels row twins a ctx-kl package only if the package's
+    attention is this row's: unmasked. --loss ctx-kl compiles with --data,
+    and --data lets the default --segment-mask auto turn the mask on for a
+    corpus whose windows hold more than one document — then the two
+    attentions differ for a reason that is not the loss."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import frontier_exec as fe
+    path = os.path.join(package, "update_plan.seeu")
+    with open(path, "rb") as f:
+        plan = fe.Plan(f.read(), path)
+    masked = sorted({SEGMENT_MASK_OPCODES[i.opcode]
+                     for i in plan.sections["train"]
+                     if i.opcode in SEGMENT_MASK_OPCODES})
+    if masked:
+        raise SystemExit(
+            f"frontier_run: --seeml-package {package}: its train program "
+            f"masks attention at document boundaries ({', '.join(masked)}) "
+            "and this row does not; recompile it with --segment-mask off")
+
+
 def soft_bucket_kl(torch, logits, ids, probs, rest, temperature):
     """Per-row context-distillation loss [N] of logits [N, C] against a
     sparse teacher (ids [N, k], probs [N, k], rest [N]): the KL over the
@@ -749,6 +775,8 @@ def cmd_torch(args):
     # `records` is (the training records are its head, the held-out its tail).
     soft = (load_soft_labels(np, args.soft_labels, records)
             if args.soft_labels else None)
+    if soft is not None and args.seeml_package:
+        refuse_segment_mask(args.seeml_package)
     eager = model
     run_model = (torch.compile(model, mode=args.compile_mode, dynamic=False)
                  if args.compile else model)
@@ -1468,7 +1496,9 @@ def build_parser():
                         "--order seeml the first loss is SeeML's next step's, "
                         "from SeeML's own parameters")
     t.add_argument("--seeml-package", default="",
-                   help="the emitted package the checkpoint belongs to")
+                   help="the emitted package the checkpoint belongs to (or "
+                        "that a --soft-labels row twins: its plan is checked "
+                        "for a segment mask)")
     t.add_argument("--dump-adapters-at", default="",
                    help="comma-separated steps after which to write every "
                         "adapter's A and B to --dump-dir/adapters_<step>.npz")
@@ -1476,7 +1506,12 @@ def build_parser():
     t.add_argument("--soft-labels", default="", metavar="CORPUS.sds",
                    help="train the context-distillation objective (a ctx-kl "
                         "package's) against this SDS v4 corpus's teacher; its "
-                        "records must be this row's (checked by digest)")
+                        "records must be this row's (checked by digest). This "
+                        "row has no segment mask: compile the SeeML side with "
+                        "--segment-mask off (--data turns the default 'auto' "
+                        "on for a corpus whose windows hold several "
+                        "documents); a --seeml-package whose train program "
+                        "masks its attention is refused")
     t.add_argument("--eval-at", default="",
                    help="comma-separated steps to also evaluate at, in the one "
                         "run (report: val_curve); the trajectory is unchanged")
