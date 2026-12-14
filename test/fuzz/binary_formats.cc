@@ -58,6 +58,7 @@
 #include "compiler/frontend/ingressor/export_report.h"
 #include "runtime/pipeline/dataset.h"
 #include "runtime/dispatcher/update_engine.h"
+#include "source/contract/plan_contract.h"
 #include "source/contract/split.h"
 #include "source/identity/hash.h"
 #include "source/recipe/recipe.h"
@@ -109,6 +110,16 @@ void WriteBytes(const std::string& path, Bytes bytes) {
   if (!f) return;
   if (!bytes.empty()) std::fwrite(bytes.data(), 1, bytes.size(), f);
   std::fclose(f);
+}
+
+/// Stages one record of a soft-labelled corpus as a label_kind 3 plan's
+/// feeder would: its ids, then labels, ids, probs and rest in one slot of
+/// S x (8 + 8k) bytes. Bounded by the input: the file held that record.
+void ServeOneSoftRecord(Dataset& corpus) {
+  const uint64_t seq = corpus.input_dim(), k = corpus.soft_k();
+  std::vector<float> input(static_cast<size_t>(seq));
+  std::vector<uint8_t> labels(static_cast<size_t>(seq * (8 + 8 * k)));
+  corpus.FillBatch(seq, input.data(), labels.data(), labels.size());
 }
 
 /// The input's files: split at every kPartSeparator.
@@ -199,11 +210,66 @@ bool WithinWorkBounds(const Programs& p, uint64_t micro_batches,
   return SatMul(runs, bytes) <= kFuzzTouchCap;
 }
 
+/// The ctx-kl pair's class count and temperature bits (v28), read off the
+/// programs — the loader proved every pair agrees on both — or zeros for a
+/// plan without one: what a synthesized teacher block must match, since the
+/// feeder holds a corpus to the plan's temperature and bounds its ids by C.
+struct SoftTeacherWords {
+  uint64_t classes = 0;
+  uint32_t temperature_bits = 0;
+};
+SoftTeacherWords SoftTeacherOf(const Programs& p) {
+  using seeml::update::OpCode;
+  for (const auto* program : {&p.train, &p.eval, &p.merge, &p.step})
+    for (const seeml::update::UpdateInstruction& ins : *program)
+      if (ins.opcode == static_cast<uint16_t>(OpCode::kCtxKlFwd) ||
+          ins.opcode == static_cast<uint16_t>(OpCode::kCtxKlBwd))
+        return {seeml::update::LowWord(ins.out[0]),
+                seeml::update::LowWord32(ins.out[1])};
+  return {};
+}
+
+/// A label_kind 3 plan's teacher block for `positions` positions: k
+/// distinct ids 0..k-1 (below C, and below any vocabulary the token ids'
+/// zeros are), half the mass on id 0 and half in the rest bucket — or all
+/// of it on id 0 when k = C, where the rest bucket is empty and must hold
+/// exactly 0 (docs/formats.md). k from the header's slot (label_bytes = batch x
+/// (8 + 8k)), as the feeder contract reads it; none when the header names
+/// no whole k or the programs no pair.
+std::expected<seeml::update_rt::SoftLabels, std::string> SynthesizeSoftLabels(
+    const seeml::update::PlanHeader& h, const Programs& programs,
+    uint64_t positions) {
+  auto none = [] { return std::unexpected(std::string("no teacher block")); };
+  if (h.label_bytes % h.batch != 0) return none();
+  const uint64_t per_row = h.label_bytes / h.batch;
+  if (per_row < 16 || (per_row - 8) % 8 != 0) return none();
+  const uint64_t k = (per_row - 8) / 8;
+  const SoftTeacherWords words = SoftTeacherOf(programs);
+  if (words.classes == 0 || k > words.classes || k > seeml::update::kCtxKlMaxK)
+    return none();
+  const bool has_rest = k < words.classes;
+  seeml::update_rt::SoftLabels soft;
+  soft.k = static_cast<uint32_t>(k);
+  soft.temperature_bits = words.temperature_bits;
+  soft.ids.reserve(positions * k);
+  soft.probs.reserve(positions * k);
+  soft.rest.reserve(positions);
+  for (uint64_t n = 0; n < positions; ++n) {
+    for (uint64_t j = 0; j < k; ++j) {
+      soft.ids.push_back(static_cast<int32_t>(j));
+      soft.probs.push_back(j != 0 ? 0.0f : has_rest ? 0.5f : 1.0f);
+    }
+    soft.rest.push_back(has_rest ? 0.5f : 0.0f);
+  }
+  return soft;
+}
+
 /// A corpus synthesized from the header's geometry — zero features or
 /// token ids, zero labels, every id below any vocabulary, every position a
-/// target under a masked loss.
+/// target under a masked loss, and under the soft teacher block (label
+/// kind 3) a valid teacher at the plan's own temperature.
 std::expected<Dataset, std::string> SynthesizeCorpus(
-    const seeml::update::PlanHeader& h) {
+    const seeml::update::PlanHeader& h, const Programs& programs) {
   auto none = [] { return std::unexpected(std::string("no corpus")); };
   if (h.batch == 0) return none();
   if (h.input_kind == 1) {
@@ -213,8 +279,15 @@ std::expected<Dataset, std::string> SynthesizeCorpus(
     std::vector<uint8_t> mask;
     if (h.data_flags & seeml::update::kDataFlagMaskedLoss)
       mask.assign(records * h.seq_len, 1);
-    auto corpus = Dataset::FromTokens(std::move(tokens), records, h.seq_len,
-                                      std::move(mask), h.tokenizer_hash);
+    seeml::update_rt::SoftLabels soft;
+    if (h.label_kind == seeml::update::kLabelKindSoftTeacher) {
+      auto block = SynthesizeSoftLabels(h, programs, records * h.seq_len);
+      if (!block) return std::unexpected(block.error());
+      soft = std::move(*block);
+    }
+    auto corpus =
+        Dataset::FromTokens(std::move(tokens), records, h.seq_len,
+                            std::move(mask), h.tokenizer_hash, std::move(soft));
     // A plan pinned to its corpus (v22) is a second seal on the data side:
     // the synthesized corpus claims the pinned identity, so the kernels of
     // a pinned plan run too.
@@ -271,7 +344,7 @@ void ExecuteOnce(seeml::update_rt::UpdateEngine& engine, Bytes plan,
       std::unexpected(std::string("unused"));
   const bool given = corpus != nullptr;
   if (!given) {
-    synthesized = SynthesizeCorpus(h);
+    synthesized = SynthesizeCorpus(h, programs);
     if (!Seen("corpus", synthesized)) return;
     corpus = &*synthesized;
   }
@@ -645,8 +718,16 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     case seeml::fuzz::kArmSds: {
       const std::string path = TempPath("sds");
       WriteBytes(path, body);
-      if (Seen("Dataset::LoadFromFile", Dataset::LoadFromFile(path)))
+      auto corpus = Dataset::LoadFromFile(path);
+      if (Seen("Dataset::LoadFromFile", corpus)) {
         ++reach.sds_loaded;
+        // SDS v4: what the reader accepted is what the feeder trusts —
+        // one record's teacher block is staged into a label_kind 3 slot.
+        if (corpus->soft_labels()) {
+          ServeOneSoftRecord(*corpus);
+          ++reach.sds_soft_loaded;
+        }
+      }
       std::remove(path.c_str());
       break;
     }

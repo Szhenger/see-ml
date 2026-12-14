@@ -56,6 +56,7 @@ struct Reach {
   // The binary readers.
   uint64_t smf_loaded = 0;
   uint64_t sds_loaded = 0;
+  uint64_t sds_soft_loaded = 0;  // an SDS v4 corpus, its teacher block served
   // The plan arms: the loader (seal, both contracts, the validator) took
   // the plan; a plan within the harness's bounds was executed.
   uint64_t plans_accepted = 0;
