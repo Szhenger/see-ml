@@ -30,9 +30,9 @@ struct StepTimings {
 };
 
 /// Where the train program's phases begin: the forward pass ends after the
-/// LAST loss-forward instruction (kXEntPlusKL and kXEntPlusCtxKl emit two,
-/// adjacent), and the optimizer phase starts at the FIRST clip / step
-/// instruction — everything between is the backward sweep. A missing family degrades to an empty
+/// LAST loss-forward instruction (kXEntPlusKL emits two, adjacent), and the
+/// optimizer phase starts at the FIRST clip / step instruction — everything
+/// between is the backward sweep. A missing family degrades to an empty
 /// range, never a bad split.
 struct PhaseBoundaries {
   size_t bwd_begin = 0;
@@ -46,7 +46,7 @@ inline PhaseBoundaries ScanPhases(
     const auto op = static_cast<up::OpCode>(train[i].opcode);
     if (op == up::OpCode::kSoftmaxXEntFwd ||
         op == up::OpCode::kSoftmaxXEntMaskedFwd || op == up::OpCode::kMseFwd ||
-        op == up::OpCode::kKLDistillFwd || op == up::OpCode::kCtxKlFwd)
+        op == up::OpCode::kKLDistillFwd)
       p.bwd_begin = i + 1;
     if ((op == up::OpCode::kClipNorm || op == up::OpCode::kSqNormAccum ||
          op == up::OpCode::kClipGlobal || op == up::OpCode::kSgdStep ||

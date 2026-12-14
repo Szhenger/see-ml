@@ -1110,86 +1110,6 @@ TEST(PlanValidator, TheEightBitMomentStepBoundsEveryOperandFromV27) {
   bad([](I& i) { i.imm = 1; }, "imm word");
 }
 
-TEST(PlanValidator, TheCtxKlPairIsBoundedAndVersionedFromV28) {
-  // v28 (context distillation): N = 2 rows of C = 3 classes, top-k 2 — the
-  // logits or q [0, 24), the soft block [64, 112) (2 rows of 2 + 2k words),
-  // the loss or seed [128, 132), q or dlogits [192, 216). Each refusal is a
-  // mutation of the accepted instruction a hostile plan could carry.
-  const auto f32 = [](float f) { return uint64_t{std::bit_cast<uint32_t>(f)}; };
-  const float nan = std::bit_cast<float>(0x7FC00000u);
-  for (const up::OpCode op : {up::OpCode::kCtxKlFwd, up::OpCode::kCtxKlBwd}) {
-    const bool fwd = op == up::OpCode::kCtxKlFwd;
-    up::UpdateInstruction pair;
-    pair.opcode = static_cast<uint16_t>(op);
-    pair.in[0] = up::MakeArenaRef(0);
-    pair.in[1] = up::MakeArenaRef(64);
-    pair.in[2] = up::MakeArenaRef(128);
-    pair.in[3] = up::MakeArenaRef(192);
-    pair.out[0] = (uint64_t{2} << 32) | 3;
-    pair.out[1] = (f32(4.0f) << 32) | f32(2.0f);
-    pair.out[2] = 2;
-    EXPECT_OK(ValidateInstruction(pair, kArena, kRodata, up::kSeeuVersion));
-    const auto extents =
-        DescribeInstruction(pair, kArena, kRodata, up::kSeeuVersion);
-    ASSERT_OK(extents);
-    ASSERT_EQ(extents->count, 4u);
-    EXPECT_EQ(extents->ranges[1].bytes, 2u * (8 + 8 * 2));  // N (8 + 8k)
-    EXPECT_FALSE(extents->ranges[1].write);
-    EXPECT_EQ(extents->ranges[2].write, fwd);  // the loss, or the seed
-    // k may be C.
-    up::UpdateInstruction whole = pair;
-    whole.out[2] = 3;
-    whole.in[3] = up::MakeArenaRef(256);  // the block grew to 2 x 8 words
-    EXPECT_OK(ValidateInstruction(whole, kArena, kRodata, up::kSeeuVersion));
-    using I = up::UpdateInstruction;
-    const auto bad = [&](auto mutate, const char* needle,
-                         uint32_t version = up::kSeeuVersion) {
-      up::UpdateInstruction ins = pair;
-      mutate(ins);
-      const auto r = ValidateInstruction(ins, kArena, kRodata, version);
-      ASSERT_FALSE(r.has_value());
-      EXPECT_STR_CONTAINS(r.error(), needle);
-    };
-    bad([](I&) {},
-        fwd ? "context distillation opcode 59 in a pre-v28"
-            : "context distillation opcode 60 in a pre-v28",
-        up::kSeeuCtxKlVersion - 1);
-    // The top-k word: in [1, 256], at most C, the whole word.
-    for (const uint64_t k :
-         {uint64_t{0}, uint64_t{4}, uint64_t{257}, (uint64_t{1} << 32) | 2})
-      bad([&](I& i) { i.out[2] = k; }, "ctx_kl top-k");
-    // The temperature word: KlWordOk's rules under the pair's name.
-    for (const float t : {0.0f, -2.0f, nan, INFINITY, 1e-4f, 1e4f})
-      bad([&](I& i) { i.out[1] = (f32(4.0f) << 32) | f32(t); },
-          "ctx_kl temperature");
-    for (const float scale : {-1.0f, -0.0f, nan, INFINITY})
-      bad([&](I& i) { i.out[1] = (f32(scale) << 32) | f32(2.0f); },
-          "ctx_kl loss scale");
-    // No absent scale on the pair (unlike the KL pair, whose zero high
-    // word reads as 1.0): the compiler writes T^2, so a zero high word —
-    // +0.0f's bits — is a plan that never stated its scale.
-    bad([&](I& i) { i.out[1] = f32(2.0f); }, "ctx_kl carries no loss scale");
-    bad([&](I& i) { i.out[1] = (f32(0.0f) << 32) | f32(2.0f); },
-        "ctx_kl carries no loss scale");
-    // The soft block: one word past the arena, misaligned, absent; and the
-    // rows it spans follow N (6 rows reach the written q at 192).
-    bad([](I& i) { i.in[1] = up::MakeArenaRef(kArena - 44); }, "out of bounds");
-    bad([](I& i) { i.in[1] = up::MakeArenaRef(66); }, "out of bounds");
-    bad([](I& i) { i.in[1] = up::kNullRef; }, "out of bounds");
-    bad([](I& i) { i.out[0] = (uint64_t{6} << 32) | 3; }, "alias");
-    bad([](I& i) { i.out[0] = 3; }, "out of bounds");  // N = 0
-    // The written operands: in the arena, apart from everything read.
-    bad([](I& i) { i.in[3] = up::MakeRodataRef(0); }, "out of bounds");
-    bad([](I& i) { i.in[3] = up::MakeArenaRef(64); }, "alias");  // the block
-    bad([](I& i) { i.in[3] = up::MakeArenaRef(8); }, "alias");   // the logits
-    if (fwd) bad([](I& i) { i.in[2] = up::MakeRodataRef(0); }, "out of bounds");
-    // No flag and no imm word: neither is defined on the pair.
-    bad([](I& i) { i.flags = up::kFlagRelaxed; },
-        "misplaced instruction flags");
-    bad([](I& i) { i.imm = 1; }, "imm word");
-  }
-}
-
 TEST(PlanValidator, ImmediateFloatsAreFiniteAndInRange) {
   // CR1 #142: every float an instruction carries as bits is proven finite
   // and within its range before a kernel multiplies by it.
@@ -1487,8 +1407,6 @@ const std::vector<OperandRow>& OperandRows() {
                      packed = up::PackAttnGeometry(B, S, H, d),
                      rc = up::PackWords(rows, cols);
   const uint64_t base = F32(10000.0f), temp = F32(2.0f);
-  // The ctx-kl pair states its loss scale (T^2) in the high word (v28).
-  const uint64_t ctx_temp = (F32(4.0f) << 32) | temp;
   constexpr uint64_t moments = up::kMomentBlock + 1;  // two blocks
   constexpr uint64_t vocab = 5, dim = 3, tokens = 2;
   const uint16_t bias = up::MakeEpilogueFlags(true, up::EpilogueAct::kNone);
@@ -1613,16 +1531,6 @@ const std::vector<OperandRow>& OperandRows() {
       {"kl_distill_bwd",
        Shape(Op::kKLDistillBwd, rc, temp),
        {R(kIn0, nc), R(kIn1, nc), R(kIn2, 1), W(kIn3, nc)}},
-      // Context distillation (v28): the soft operand is the label slot, a
-      // row of 2 + 2k four-byte words (label, ids, probs, rest); k = 2.
-      {"ctx_kl_fwd",
-       Shape(Op::kCtxKlFwd, rc, ctx_temp, 2),
-       {R(kIn0, nc), R(kIn1, rows * up::CtxKlSoftWords(2)), W(kIn2, 1),
-        W(kIn3, nc)}},
-      {"ctx_kl_bwd",
-       Shape(Op::kCtxKlBwd, rc, ctx_temp, 2),
-       {R(kIn0, nc), R(kIn1, rows * up::CtxKlSoftWords(2)), R(kIn2, 1),
-        W(kIn3, nc)}},
       // Clips and optimizer steps: in place over [n].
       {"clip_norm",
        Imm(Shape(Op::kClipNorm, n), kIn1, F32(1.0f)),

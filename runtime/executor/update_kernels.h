@@ -315,61 +315,6 @@ void KLDistillBwd(const float* p_s, const float* p_t, const float* seed,
                   float* dlogits, size_t N, size_t C, float T,
                   float loss_scale);
 
-// Context distillation (plan v28): the teacher's sparse distribution, as
-// the label slot stages it for N rows and top-k k — labels, then the ids,
-// the probabilities and the rest mass, structure of arrays.
-struct SoftTeacher {
-  const int32_t* labels;  // [N] next-token ids (the xent's, at offset 0)
-  const int32_t* ids;     // [N, k] the teacher's top-k, distinct per row
-  const float* probs;     // [N, k] their probabilities
-  const float* rest;      // [N]    the mass off the top-k
-};
-inline SoftTeacher SoftTeacherAt(const void* slot, size_t N, size_t k) {
-  const auto* words = static_cast<const int32_t*>(slot);
-  const auto* floats = static_cast<const float*>(slot);
-  return {words, words + N, floats + N + N * k, floats + N + 2 * N * k};
-}
-// The KL over k + 1 buckets — each top-k id, and the rest R of the
-// vocabulary — between the teacher (p_j, r) and q = softmax(logits / T):
-//   loss = loss_scale * (1/N) sum_n [ sum_j p_j (log p_j - log q_j)
-//                                     + r (log r - log q_R) ]
-// with 0 log 0 = 0 (a term whose p_j or r is 0 is skipped: with r = 0 the
-// rest bucket is empty and log q_R is never formed), log q_c = z_c/T - lse
-// in f64 (lse = the row's max plus the log of RowSoftmax's f64 sum), and
-// q_R summed in f64 over the complement of the top-k, never 1 - sum q_j —
-// over the q the forward stores, the sum the backward takes too.
-// q (f32, every class) is written for the backward:
-//   dlogits = seed * loss_scale * (q - p*) / (N*T),
-//   p*_c = p_j on the top-k (c = i_j), r * q_c / q_R off it,
-// q_R recomputed in f64 from the stored q. NaN and Inf propagate; the
-// block is the feeder's to prove valid (ids < C, distinct; p, r in [0, 1]).
-void CtxKlFwd(const float* logits, const SoftTeacher& soft, float* loss,
-              float* q, size_t N, size_t C, size_t k, float T,
-              float loss_scale);
-void CtxKlBwd(const float* q, const SoftTeacher& soft, const float* seed,
-              float* dlogits, size_t N, size_t C, size_t k, float T,
-              float loss_scale);
-// One row's bracket, unscaled, exactly as the forward scores the row — log
-// q_j read off the row's logits at temperature T (the same lse, in f64),
-// q_R the f64 sum of the stored q (the forward's output) over the
-// complement — through the one row statement CtxKlFwd itself uses. So a
-// top-k id whose q_j underflowed in f32 while p_j > 0 scores its true,
-// finite loss here as in the forward, never log(0). A one-row forward's
-// loss is float(CtxKlRowLoss(...)) * loss_scale, bit for bit. The tests'
-// handle on a single row; the eval tail takes a batch's rows together
-// (CtxKlRowsLoss, below).
-double CtxKlRowLoss(const float* logits, const float* q, const int32_t* ids,
-                    const float* probs, float rest, size_t C, size_t k,
-                    float T);
-// The sum of the first `rows` rows' brackets, unscaled, reduced as the
-// forward reduces them (its chunks, in its order): thread-count invariant,
-// and for rows = N the forward's total exactly — float(sum / N) * loss_scale
-// is the loss CtxKlFwd wrote. What the eval tail calls for a batch's real
-// rows.
-double CtxKlRowsLoss(const float* logits, const float* q,
-                     const SoftTeacher& soft, size_t rows, size_t C, size_t k,
-                     float T);
-
 // --- Gradient conditioning ---------------------------------------------------
 // Per-tensor L2 norm clip in place: g *= min(1, max_norm / ||g||_2). Returns
 // false, touching nothing, when max_norm is not a finite positive float or

@@ -298,13 +298,6 @@ void Disassemble(const char* title, const UpdateInstruction* instrs,
                     HighWord(ins.out[0]), LowWord(ins.out[0]),
                     ImmBitsToF32(LowWord(ins.out[1])), KlScaleOf(ins.out[1]));
         break;
-      case OpCode::kCtxKlFwd:  // v28: in[1] is the soft teacher block
-      case OpCode::kCtxKlBwd:
-        std::printf("   n/c: %" PRIu64 " %" PRIu64 "  k %" PRIu64
-                    "  T %g  scale %g\n",
-                    HighWord(ins.out[0]), LowWord(ins.out[0]), ins.out[2],
-                    ImmBitsToF32(LowWord(ins.out[1])), KlScaleOf(ins.out[1]));
-        break;
       case OpCode::kRmsNormFwd:
         std::printf("   rows/cols: %" PRIu64 " %" PRIu64 "  eps %g\n",
                     HighWord(ins.out[0]), LowWord(ins.out[0]),
