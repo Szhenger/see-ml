@@ -36,7 +36,7 @@ namespace seeml::update_rt {
 /// teacher block (in[1], the label slot), logits = its in[0], width =
 /// classes, with its top-k, its temperature and the loss scale its out[1]
 /// word carries: a row is rescored from the logits as the forward scores
-/// it (kernels::CtxKlRowLoss).
+/// it (kernels::CtxKlRowsLoss).
 struct EvalTail {
   enum Kind { kWeighted, kXent, kMse, kXentMasked, kCtxKl } kind = kWeighted;
   uint64_t a = seeml::update::kNullRef;

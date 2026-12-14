@@ -35,8 +35,8 @@ namespace {
 // The row's max and f64 sum are returned for a loss that needs the row's
 // log-sum-exp (ctx-kl); the others ignore them. RowExpSum is the one
 // statement of both — RowSoftmax stores each exponential on the way, the
-// ctx-kl eval tail (CtxKlRowLoss) only sums them — so the tail's lse is the
-// forward's bit for bit.
+// ctx-kl eval tail (CtxKlRowsLoss) only sums them — so the tail's lse is
+// the forward's bit for bit.
 struct RowStats {
   float max;
   double sum;
@@ -100,7 +100,7 @@ struct SortedIds {
 /// One row's ctx-kl bracket, unscaled — sum_j p_j (log p_j - log q_j) +
 /// r (log r - log q_R) — with log q_j = z_j * (1/T) - lse read off the
 /// logits in f64 and q_R the f64 sum of the stored q over the complement.
-/// The one statement CtxKlFwd and the eval tail (CtxKlRowLoss) both call,
+/// The one statement CtxKlFwd and the eval tail (CtxKlRowsLoss) both call,
 /// so the two cannot drift.
 double CtxKlBracket(const float* z, const float* q, double lse, float inv_T,
                     const int32_t* ids, const float* probs, float r, size_t C,

@@ -349,13 +349,15 @@ void CtxKlFwd(const float* logits, const SoftTeacher& soft, float* loss,
 void CtxKlBwd(const float* q, const SoftTeacher& soft, const float* seed,
               float* dlogits, size_t N, size_t C, size_t k, float T,
               float loss_scale);
-// One row's bracket, unscaled, for the eval tail's real rows: exactly the
-// forward's — log q_j read off the row's logits at temperature T (the same
-// lse, in f64), q_R the f64 sum of the stored q (the forward's output) over
-// the complement — the one helper CtxKlFwd calls per row. So a top-k id
-// whose q_j underflowed in f32 while p_j > 0 scores its true, finite loss
-// here as in the forward, never log(0). A one-row forward's loss is
-// float(CtxKlRowLoss(...)) * loss_scale, bit for bit.
+// One row's bracket, unscaled, exactly as the forward scores the row — log
+// q_j read off the row's logits at temperature T (the same lse, in f64),
+// q_R the f64 sum of the stored q (the forward's output) over the
+// complement — through the one row statement CtxKlFwd itself uses. So a
+// top-k id whose q_j underflowed in f32 while p_j > 0 scores its true,
+// finite loss here as in the forward, never log(0). A one-row forward's
+// loss is float(CtxKlRowLoss(...)) * loss_scale, bit for bit. The tests'
+// handle on a single row; the eval tail takes a batch's rows together
+// (CtxKlRowsLoss, below).
 double CtxKlRowLoss(const float* logits, const float* q, const int32_t* ids,
                     const float* probs, float rest, size_t C, size_t k,
                     float T);
