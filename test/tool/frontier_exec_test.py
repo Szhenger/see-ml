@@ -1094,6 +1094,8 @@ def _write_models(out_dir):
         mask[:, -1] = 1
         em.export_token_sds(ids, os.path.join(out_dir, "decoder_masked.sds"),
                             mask=mask)
+        _soft_decoder_corpus(os.path.join(out_dir, "decoder_corpus.sds"),
+                             os.path.join(out_dir, "decoder_soft.sds"))
         # The segment mask (#191, plan v25): the decoder's geometry with a
         # head-only tokenizer section (vocabulary 40, EOS id 7) and a corpus
         # whose windows hold EOS ids, so documents start mid-window.
@@ -1125,6 +1127,29 @@ def _write_models(out_dir):
         em._demo_decoder(os.path.join(out_dir, "eps6"), vocab=40, dim=24,
                          heads=4, seq=6, blocks_n=2, samples=48, seed=1,
                          norm_eps=1e-6)
+
+
+def _soft_decoder_corpus(src, path, k=5, temperature=1.25, seed=13):
+    """Context distillation (SDS v4): a sparse teacher over the decoder
+    corpus's own records (vocabulary 40) — k distinct random ids a
+    position, Dirichlet weights over the k + 1 buckets — at T = 1.25, so a
+    wrong T, 1/T or T^2 cannot hide behind T = 1 (nor the backward's scale
+    T / N behind a power of two). Every branch of the pair's kernels is
+    staged: a position with no rest mass (the rest term skipped), a zero
+    slot (0 log 0), and a tied pair."""
+    import export_model as em
+    tokens = fx.Corpus(np, src).tokens
+    n, s = tokens.shape[0], tokens.shape[1] - 1
+    rng = np.random.default_rng(seed)
+    ids = np.argsort(rng.random((n * s, 40)), axis=1)[:, :k]
+    w = rng.dirichlet(np.ones(k + 1), n * s)
+    w[::7, k] = 0.0           # no rest mass
+    w[1::5, 2] = 0.0          # a zero slot
+    w[2::3, 1] = w[2::3, 0]   # a tied pair
+    w /= w.sum(axis=1, keepdims=True)
+    em.export_token_sds(tokens, path, soft=(
+        ids.reshape(n, s, k), w[:, :k].reshape(n, s, k),
+        w[:, k].reshape(n, s), temperature))
 
 
 # (name, model, corpus, data batch, compiler flags)
@@ -1207,6 +1232,14 @@ MATRIX = [
     ("mlp_adapter_only", "mlp.smf", "class.sds", 8, ["--adapter-only"]),
     ("dec_adapter_only_accum", "decoder.smf", "decoder_corpus.sds", 12,
      ["--adapter-only", "--grad-accum", "2", "--lora-rank", "4"]),
+    # Context distillation (plan v28): the KL against a sparse teacher
+    # (ctx_kl.fwd / .bwd), its k and T taken from the soft corpus by
+    # --data; alone, and mixed with the cross-entropy under accumulation.
+    ("dec_ctx_kl", "decoder.smf", "decoder_soft.sds", 12,
+     ["--loss", "ctx-kl", "--data", "decoder_soft.sds", "--lora-rank", "4"]),
+    ("dec_xent_ctx_kl_accum", "decoder.smf", "decoder_soft.sds", 12,
+     ["--loss", "xent+ctx-kl", "--data", "decoder_soft.sds",
+      "--distill-weight", "0.4", "--grad-accum", "2", "--lora-rank", "4"]),
 ]
 # Opcodes no seeml-update-compile invocation produces today: kNop is a
 # placeholder, kCopy a utility no pass selects, and kReduceRows the bias
@@ -1416,6 +1449,38 @@ class DifferentialSuite(unittest.TestCase):
             blamed = {re.search(r"#\d+ (\S+)", line).group(1)
                       for line in report["failures"]}
             self.assertEqual(blamed, {fx.OPCODES[opcode]})
+
+    def test_the_oracle_has_teeth_on_the_sparse_teacher(self):
+        """Context distillation (v28): the ctx-kl rows judge opcodes 59 and
+        60 themselves: a forward that drops the rest bucket's term, and a
+        backward that leaves the rest bucket's classes uncompleted (p* = 0
+        off the top-k), are each caught and blamed on their own opcode."""
+        def restless(m, x, ins, step):
+            n, c, t, scale, k = fx.ctx_kl_words(ins)
+            ids, probs, rest = fx.soft_block(m, ins.src[1], n, k)
+            loss, q, _ = fx.ctx_kl_forward(x, m.read(ins.src[0], (n, c)), ids,
+                                           probs, 0.0 * rest, t, scale)
+            m.write(ins.src[3], q)
+            m.write(ins.src[2], loss)
+
+        def uncompleted(m, x, ins, step):
+            n, c, t, scale, k = fx.ctx_kl_words(ins)
+            ids, probs, rest = fx.soft_block(m, ins.src[1], n, k)
+            m.write(ins.src[3], fx.ctx_kl_backward(
+                x, m.read(ins.src[0], (n, c)), ids, probs, 0.0 * rest, t,
+                scale, m.read(ins.src[2], (1,))))
+        for opcode, broken in ((59, restless), (60, uncompleted)):
+            original = fx.INTERPRETER[opcode]
+            fx.INTERPRETER[opcode] = broken
+            try:
+                status, report, _ = self.diff("dec_ctx_kl")
+            finally:
+                fx.INTERPRETER[opcode] = original
+            with self.subTest(opcode=opcode):
+                self.assertEqual(status, 1)
+                blamed = {re.search(r"#\d+ (\S+)", line).group(1)
+                          for line in report["failures"]}
+                self.assertEqual(blamed, {fx.OPCODES[opcode]})
 
     def test_the_oracle_has_teeth_on_an_integer_output(self):
         """A document-start table is integers: a wrong start is a
