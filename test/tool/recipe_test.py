@@ -203,8 +203,7 @@ class RecipeCliTest(unittest.TestCase):
         self.assertEqual(fields["lora_rank"],
                          {"name": "lora_rank", "flag": "--lora-rank",
                           "kind": "uint", "min": 1, "max": 4096})
-        self.assertEqual(fields["loss"]["choices"],
-                         "xent|mse|kl|xent+kl|ctx-kl|xent+ctx-kl")
+        self.assertEqual(fields["loss"]["choices"], "xent|mse|kl|xent+kl")
         self.assertEqual(fields["val_frac"]["min_open"], True)
         self.assertEqual(fields["temperature"]["max"], 1000)
         # #223: the accumulation's maximum is the load contract's bound.

@@ -165,9 +165,7 @@ std::expected<void, std::string> HoldToModel(const Dataset& ds,
     narrow(topology.vocabulary, table(topology));
     if (teacher)
       narrow(teacher->vocabulary, "the teacher's " + table(*teacher));
-    // Under ctx-kl (label kind 3) the next-token labels sit beside the
-    // teacher's ids, which index the head as the labels do.
-    if (labels.kind == 1 || labels.kind == kLabelKindSoftTeacher)
+    if (labels.kind == 1)
       narrow(labels.width,
              "the head [" + std::to_string(labels.width) + " classes]");
     if (auto ok = ds.ValidateClassLabels(bound); !ok)
@@ -223,8 +221,7 @@ CorpusShape ShapeOf(const Dataset& ds, uint64_t corpus_hash) {
   return CorpusShape{ds.input_kind(),     ds.input_dim(),
                      ds.label_kind(),     ds.label_bytes_per_sample(),
                      ds.tokenizer_hash(), ds.masked(),
-                     corpus_hash,         /*split_hash=*/0,
-                     ds.soft_k(),         ds.soft_temperature_bits()};
+                     corpus_hash,         /*split_hash=*/0};
 }
 
 }  // namespace
@@ -236,9 +233,6 @@ PlanLabels LabelsOf(LossKind loss, uint64_t width) {
       return {1, width};
     case LossKind::kMse:
       return {2, width};
-    case LossKind::kCtxKl:  // v28: the labels, then the teacher's block
-    case LossKind::kXEntPlusCtxKl:
-      return {kLabelKindSoftTeacher, width};
     case LossKind::kKLDistill:
       break;
   }

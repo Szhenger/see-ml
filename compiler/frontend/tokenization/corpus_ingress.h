@@ -43,8 +43,7 @@ struct CorpusIngress {
 /// What the plan will stage for the loss, decided by the driver's loss
 /// choice before the corpus is held to it.
 struct PlanLabels {
-  uint32_t kind = 0;   // 0 none, 1 class index (i32), 2 dense f32[width],
-                       // 3 class index + the soft teacher block (ctx-kl)
+  uint32_t kind = 0;   // 0 none, 1 class index (i32), 2 dense f32[width]
   uint64_t width = 0;  // the output width (the classes, or the dense width)
 };
 

@@ -399,33 +399,6 @@ void RegisterLossVjps(VjpTable& table) {
     ctx.Accumulate(s_logits, ds);
     return true;
   });
-
-  // (loss, q) = ctx_kl(logits, soft)  (plan v28, context distillation)
-  // dlogits = seed * loss_scale * (q - p*) / (N * T), p* the student-
-  // completed teacher — the exact derivative of the forward's loss_scale *
-  // mean bucket KL. The soft block is the corpus's: no adjoint flows into it.
-  table.emplace("sc_high.ctx_kl", [](sir::Operation* op, AdContext& ctx) {
-    sir::Value* logits = op->operand(0);
-    if (ctx.Needs(op->operand(1)))
-      return false;  // d/dsoft unsupported — refuse, don't drop
-    sir::Value* q = op->result(1);
-    sir::Value* seed = ctx.GradOf(op->result(0));
-    if (!ctx.Needs(logits)) return true;
-    sir::Operation* g = ctx.block->appendOp("sc_low.ctx_kl_grad");
-    g->setAttribute("temperature",
-                    op->getAttrAs<float>("temperature").value_or(1.0f));
-    g->setAttribute("loss_scale",
-                    op->getAttrAs<float>("loss_scale").value_or(1.0f));
-    g->setAttribute("k", op->getAttrAs<int64_t>("k").value_or(0));
-    g->addOperand(q);
-    g->addOperand(op->operand(1));
-    g->addOperand(seed);
-    sir::Value* dl = g->addResult(
-        std::string(logits->id()) + ".d" + std::to_string(ctx.fresh_counter++),
-        sir::DataType::F32, logits->shape());
-    ctx.Accumulate(logits, dl);
-    return true;
-  });
 }
 
 /// Every rule, registered family by family in the one order the table has
