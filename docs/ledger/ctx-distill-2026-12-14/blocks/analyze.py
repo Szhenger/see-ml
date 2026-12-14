@@ -4,7 +4,9 @@ sample, or when its GPU mean active state is more than 0.45 below the median of 
 runs in the block; a quad with a discarded run is dropped; the block's ratio is the median
 of the kept quads' B / A; fewer than three kept quads is "not established".
 Usage: analyze.py FILE [FILE...]   (several files are one block)"""
-import re, statistics, sys
+import re
+import statistics
+import sys
 
 RUN = re.compile(r"([AB]) ([0-9.]+) g([0-9.\-]+) l([0-9.]+)(?::(\S+))?")
 
