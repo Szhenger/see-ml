@@ -584,22 +584,6 @@ bool OpLowering::Loss() {
     ins.out[1] =
         F32BitsPair(op->getAttrAs<float>("loss_scale").value_or(1.0f),
                     op->getAttrAs<float>("temperature").value_or(1.0f));
-  } else if (m == "sc_high.ctx_kl" || m == "sc_low.ctx_kl_grad") {
-    // v28: the soft operand is the label slot (the loss's operand 1, the
-    // grad's operand 1); the words are N<<32|C, the KL temperature word,
-    // and k.
-    const bool fwd = m == "sc_high.ctx_kl";
-    const sir::Value* rows = fwd ? op->operand(0) : op->result(0);
-    Set(fwd ? OpCode::kCtxKlFwd : OpCode::kCtxKlBwd);
-    ins.in[0] = Ref(op->operand(0));  // logits / q
-    ins.in[1] = Ref(op->operand(1));  // the soft block
-    ins.in[2] = fwd ? Ref(op->result(0)) : Ref(op->operand(2));  // loss / seed
-    ins.in[3] = fwd ? Ref(op->result(1)) : Ref(op->result(0));   // q / dlogits
-    ins.out[0] = Pack32(rows->shape().dims.at(0), rows->shape().dims.at(1));
-    ins.out[1] =
-        F32BitsPair(op->getAttrAs<float>("loss_scale").value_or(1.0f),
-                    op->getAttrAs<float>("temperature").value_or(1.0f));
-    ins.out[2] = static_cast<uint64_t>(op->getAttrAs<int64_t>("k").value_or(0));
   } else {
     return false;
   }

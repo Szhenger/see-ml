@@ -164,11 +164,6 @@ struct CompileFacts {
   // persistent bytes of their codes and scales, as bound.
   uint64_t moment_steps = 0;
   uint64_t moment_bytes = 0;
-  // Context distillation (plan v28): the teacher's top-k and temperature
-  // the plan trains against, as the driver resolved them (the corpus's,
-  // or the config's without one); soft_k 0 = not a ctx-kl plan.
-  uint32_t soft_k = 0;
-  float soft_temperature = 0.0f;
   // Backend (S6 #152): the five largest values the arena holds.
   std::vector<TensorFact> largest_tensors;
 };
