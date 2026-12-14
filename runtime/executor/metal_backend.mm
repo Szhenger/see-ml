@@ -804,10 +804,10 @@ bool IsGpuOpcode(up::OpCode op) {
 
 // The ctx-kl kernels' row bound. One simdgroup takes a row, so each lane
 // sums C / 32 terms serially in f32 before the tree (the CPU sums in f64);
-// at this bound that is 8,192 terms a lane, and every vocabulary in use
-// (Qwen2.5's 151,936, Gemma's 256,000) is below it. A wider row is not a
-// shape the kernels were measured on: it runs on the CPU kernels.
-constexpr uint64_t kCtxKlGpuMaxClasses = uint64_t{1} << 18;
+// at this bound that is 16,384 terms a lane, and the widest vocabularies in
+// use (Qwen2.5's 151,936; Gemma's about 262,000) are below it. A wider row
+// is not a shape the kernels were measured on: it runs on the CPU kernels.
+constexpr uint64_t kCtxKlGpuMaxClasses = uint64_t{1} << 19;
 
 // A kernel's static limits beyond the 32-bit proof: rules of the
 // instruction's shape alone, never of the data in its operands, so a plan

@@ -2808,9 +2808,11 @@ static inline float ctx_rest_sum(device const float* q, uint cols, uint lane,
 // to scratch[row] (0 log 0 = 0: a slot with p_j <= 0 is skipped, and the
 // rest term when r <= 0; a NaN is skipped by neither). log q_j is read off
 // the logits, (x * (1/T) - m) - log(sum), as the CPU reads it, so a top-k
-// id the student has all but ruled out scores its finite loss. The pass
-// that normalizes q sums q_R from the values it stores — the bits
-// ctx_rest_sum reads back in the backward, added in the same order.
+// id the student has all but ruled out scores its finite loss. q_R is
+// read back from the q just stored, by ctx_rest_sum as in the backward
+// (the CPU's RestOf in both, likewise): summed in the normalizing pass,
+// q * inv + q_R could contract to one rounding and the two kernels' q_R
+// would differ in bits. Each lane reads back only its own writes.
 // Every thread of a group reaches the barrier: a row past N only skips
 // work.
 kernel void k_ctx_kl_fwd(KSIG, device float* scratch [[buffer(3)]],
@@ -2848,20 +2850,11 @@ kernel void k_ctx_kl_fwd(KSIG, device float* scratch [[buffer(3)]],
   }
   sum = simd_sum_tree(sum);
   const float inv = 1.0f / sum;
+  for (uint c = lane; c < cols; c += 32u) q[c] *= inv;
   // The rest bucket is skipped whole when the teacher put no mass there
   // (k = C, or a sharp teacher): q_R is then never summed or logged.
   const bool rest_term = !(rest <= 0.0f);
-  float q_rest = 0.0f;
-  uint s = 0u, next = srt[0];
-  for (uint c = lane; c < cols; c += 32u) {
-    const float qc = q[c] * inv;
-    q[c] = qc;
-    if (rest_term) {
-      while (next < c) next = srt[++s];
-      if (next != c) q_rest += qc;
-    }
-  }
-  q_rest = simd_sum_tree(q_rest);
+  const float q_rest = rest_term ? ctx_rest_sum(q, cols, lane, srt) : 0.0f;
   const float log_sum = log(sum);
   float b = 0.0f;
   for (uint j = lane; j < k; j += 32u) {

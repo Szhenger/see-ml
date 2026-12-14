@@ -1481,60 +1481,100 @@ CtxKl MakeCtxKl(uint32_t n, uint32_t c, uint32_t k, float t, uint64_t seed) {
   return f;
 }
 
-/// SPEC §1 in f64 from the logits: the mean bucket KL times T².
-double CtxKlReference(const CtxKl& f) {
-  double total = 0.0;
+/// SPEC §1 in f64 from the logits: q = softmax(z / T), the mean bucket KL
+/// times T², and the gradient seed * T² / (N T) * (q - p*).
+struct CtxKlExact {
+  double loss = 0.0;
+  std::vector<double> q, d;  // [n, c]
+};
+CtxKlExact CtxKlReference(const CtxKl& f) {
+  CtxKlExact out;
+  out.q.resize(size_t{f.n} * f.c);
+  out.d.resize(size_t{f.n} * f.c);
   const double t = f.t;
+  const double scale = static_cast<double>(f.seed) * t * t / (f.n * t);
+  double total = 0.0;
   for (uint32_t row = 0; row < f.n; ++row) {
     const float* z = f.logits.data() + size_t{row} * f.c;
+    double* q = out.q.data() + size_t{row} * f.c;
+    double* d = out.d.data() + size_t{row} * f.c;
     double m = -INFINITY, sum = 0.0;
     for (uint32_t c = 0; c < f.c; ++c) m = std::max(m, z[c] / t);
     for (uint32_t c = 0; c < f.c; ++c) sum += std::exp(z[c] / t - m);
     const double lse = m + std::log(sum);
-    double bracket = 0.0;
+    for (uint32_t c = 0; c < f.c; ++c) q[c] = std::exp(z[c] / t - lse);
+    double bracket = 0.0, q_rest = 0.0;
+    for (uint32_t c = 0; c < f.c; ++c)
+      if (!f.Member(row, c)) q_rest += q[c];
+    const double r = f.rest[row];
+    for (uint32_t c = 0; c < f.c; ++c)
+      d[c] = scale * (q[c] - (r > 0.0 ? r * q[c] / q_rest : 0.0));
     for (uint32_t j = 0; j < f.k; ++j) {
       const double p = f.probs[size_t{row} * f.k + j];
-      if (p <= 0.0) continue;
       const int32_t id = f.ids[size_t{row} * f.k + j];
-      bracket += p * (std::log(p) - (z[id] / t - lse));
+      d[id] = scale * (q[id] - p);
+      if (p > 0.0) bracket += p * (std::log(p) - (z[id] / t - lse));
     }
-    const double r = f.rest[row];
-    if (r > 0.0) {
-      double q_rest = 0.0;
-      for (uint32_t c = 0; c < f.c; ++c)
-        if (!f.Member(row, c)) q_rest += std::exp(z[c] / t - lse);
-      bracket += r * (std::log(r) - std::log(q_rest));
-    }
+    if (r > 0.0) bracket += r * (std::log(r) - std::log(q_rest));
     total += bracket;
   }
-  return total / f.n * t * t;
+  out.loss = total / f.n * t * t;
+  return out;
 }
 
-/// The worst agreement of a twin's dlogits with the CPU's, as a multiple
-/// of the bound |cpu| * 1e-4 + scale * q_c * (1 + r / q_R) * 1e-5. Off the
-/// top-k d_c = scale * q_c * (1 - r / q_R) cancels as the student's rest
-/// share nears the teacher's, and there the f32 q_R (the GPU's tree; the
-/// CPU sums in f64) bounds the agreement, not a relative error: hence the
-/// second term, priced against scale * q_c.
-double CtxKlGradExcess(const CtxKl& f, const Twin& tw) {
+/// The teacher cut from the student's own distribution (each row's top-k
+/// ids kept): p_j = q_{i_j} and r = q_R in f64, rounded to f32 — the loss
+/// is 0 but for rounding and the gradient all but vanishes, where both
+/// cancel hardest.
+CtxKl Converged(CtxKl f) {
+  const CtxKlExact exact = CtxKlReference(f);
+  for (uint32_t row = 0; row < f.n; ++row) {
+    const double* q = exact.q.data() + size_t{row} * f.c;
+    double q_rest = 0.0;
+    for (uint32_t c = 0; c < f.c; ++c)
+      if (!f.Member(row, c)) q_rest += q[c];
+    for (uint32_t j = 0; j < f.k; ++j)
+      f.probs[size_t{row} * f.k + j] =
+          static_cast<float>(q[f.ids[size_t{row} * f.k + j]]);
+    f.rest[row] = static_cast<float>(q_rest);
+  }
+  return f;
+}
+
+/// The worst agreement of a twin's dlogits with `want`, as a multiple of
+/// the bound |want| * 1e-4 + scale * q_c * (1 + r / q_R) * 1e-5 (q from
+/// `q`). Off the top-k d_c = scale * q_c * (1 - r / q_R) cancels as the
+/// student's rest share nears the teacher's, and there the f32 q_R (the
+/// GPU's tree; the CPU sums in f64) bounds the agreement, not a relative
+/// error: hence the second term, priced against scale * q_c.
+double CtxKlGradExcess(const CtxKl& f, const float* got, const double* want,
+                       const double* q_all) {
   const double scale = static_cast<double>(f.seed) * f.t * f.t / (f.n * f.t);
   double worst = 0.0;
   for (uint32_t row = 0; row < f.n; ++row) {
-    const float* q = tw.cpu.data() + f.q_at + size_t{row} * f.c;
+    const double* q = q_all + size_t{row} * f.c;
     double q_rest = 0.0;
     for (uint32_t c = 0; c < f.c; ++c)
       if (!f.Member(row, c)) q_rest += q[c];
     const double ratio = f.rest[row] > 0.0f ? f.rest[row] / q_rest : 0.0;
     for (uint32_t c = 0; c < f.c; ++c) {
-      const size_t i = f.d_at + size_t{row} * f.c + c;
-      const double err = std::fabs(static_cast<double>(tw.gpu[i]) - tw.cpu[i]);
-      const double bound = 1e-4 * std::fabs(static_cast<double>(tw.cpu[i])) +
+      const size_t i = size_t{row} * f.c + c;
+      const double err = std::fabs(static_cast<double>(got[i]) - want[i]);
+      const double bound = 1e-4 * std::fabs(want[i]) +
                            1e-5 * scale * q[c] * (1.0 + ratio) + 1e-30;
       if (!(err <= worst * bound))
         worst = std::isnan(err) ? INFINITY : err / bound;
     }
   }
   return worst;
+}
+double CtxKlGradExcessVsCpu(const CtxKl& f, const Twin& tw) {
+  const size_t nc = size_t{f.n} * f.c;
+  const std::vector<double> want(tw.cpu.begin() + f.d_at,
+                                 tw.cpu.begin() + f.d_at + nc);
+  const std::vector<double> q(tw.cpu.begin() + f.q_at,
+                              tw.cpu.begin() + f.q_at + nc);
+  return CtxKlGradExcess(f, tw.gpu.data() + f.d_at, want.data(), q.data());
 }
 
 TEST(MetalBackend, CtxKlKernelsMatchTheCpuAndTheF64ReferenceBitwiseRunToRun) {
@@ -1543,11 +1583,16 @@ TEST(MetalBackend, CtxKlKernelsMatchTheCpuAndTheF64ReferenceBitwiseRunToRun) {
   // slot's 256, and k = C (no rest bucket); temperatures either side of 1;
   // N = 11 leaves a threadgroup's last simdgroups past N (they reach the
   // barrier and do nothing), N = 300 regrows the backend's 257-float
-  // scratch mid-Execute. Every case: the loss against the CPU kernels and
-  // the f64 reference, q and dlogits against the CPU's, the GPU's arena
-  // bitwise across two runs, and the backward from the CPU's q bitwise
-  // the CPU's wherever it does not depend on q_R (rows with r = 0; the
-  // top-k entries of every row).
+  // scratch mid-Execute; each case far from convergence and at it (the
+  // teacher cut from the student, Converged). Every case: loss, q and
+  // dlogits against the CPU kernels and against the f64 reference, the
+  // GPU's arena bitwise across two runs, and the backward from the CPU's q
+  // bitwise the CPU's wherever it does not depend on q_R (rows with r = 0;
+  // the top-k entries of every row).
+  // Losses: 1e-5 relative (the cross-entropy pair's) with an absolute
+  // floor of 1e-6 T² at convergence, where the bucket KL is a sum of terms
+  // p_j (log p_j - log q_j) of f32 logarithms that cancel to ~0; q at the
+  // softmax family's 1e-4.
   struct Shape {
     uint32_t n, c, k;
   };
@@ -1558,67 +1603,82 @@ TEST(MetalBackend, CtxKlKernelsMatchTheCpuAndTheF64ReferenceBitwiseRunToRun) {
   shapes.push_back({11, 33, 33});
   shapes.push_back({11, 64, 64});
   shapes.push_back({300, 64, 8});
-  double worst_cpu = 0.0, worst_ref = 0.0, worst_q = 0.0, worst_d = 0.0;
+  double worst_loss = 0.0, worst_floor = 0.0, worst_q = 0.0, worst_d = 0.0;
   for (const Shape s : shapes)
-    for (const float t : {0.5f, 1.0f, 2.0f}) {
-      const std::string label =
-          "N=" + std::to_string(s.n) + " C=" + std::to_string(s.c) +
-          " k=" + std::to_string(s.k) + " T=" + std::to_string(t);
-      const CtxKl f = MakeCtxKl(s.n, s.c, s.k, t, uint64_t{s.c} * 31 + s.k);
-      const std::vector<float> arena = f.Arena();
-      const std::vector<UpdateInstruction> program = {f.Op(OpCode::kCtxKlFwd),
-                                                      f.Op(OpCode::kCtxKlBwd)};
-      auto twin = RunTwin(program, arena, {});
-      ASSERT_OK(twin);
-      const double gpu = twin->gpu[f.loss_at], cpu = twin->cpu[f.loss_at];
-      const double ref = CtxKlReference(f);
-      const double e_cpu = std::fabs(gpu - cpu) / (std::fabs(cpu) + 1e-6);
-      const double e_ref = std::fabs(gpu - ref) / (std::fabs(ref) + 1e-6);
-      worst_cpu = std::max(worst_cpu, e_cpu);
-      worst_ref = std::max(worst_ref, e_ref);
-      if (!(e_cpu <= 1e-5) || !(e_ref <= 1e-5) || !(gpu > 0.0))
-        ADD_FAILURE(label + ": loss metal " + std::to_string(gpu) + " cpu " +
-                    std::to_string(cpu) + " f64 " + std::to_string(ref));
-      const size_t nc = size_t{s.n} * s.c;
-      for (size_t i = 0; i < nc; ++i) {
-        const double qc = twin->cpu[f.q_at + i];
-        const double err = std::fabs(twin->gpu[f.q_at + i] - qc);
-        worst_q = std::max(worst_q, err / (qc + 1e-30));
-      }
-      // q at the softmax family's 1e-4 (the cross-entropy pair's); measured
-      // 2.8e-6 at worst on an Apple M5, the loss 1.4e-7 against both.
-      ExpectRangeClose((label + " q").c_str(), *twin, f.q_at, nc, 1e-4, 1e-12);
-      const double excess = CtxKlGradExcess(f, *twin);
-      worst_d = std::max(worst_d, excess);
-      if (!(excess <= 1.0))
-        ADD_FAILURE(label + ": dlogits " + std::to_string(excess) +
-                    "x the bound");
-      auto again = RunTwin(program, arena, {});
-      ASSERT_OK(again);
-      if (std::memcmp(again->gpu.data(), twin->gpu.data(),
-                      twin->gpu.size() * sizeof(float)) != 0)
-        ADD_FAILURE(label + ": two Metal runs differ");
-      std::vector<float> from_q(arena);
-      std::copy(twin->cpu.begin() + f.q_at, twin->cpu.begin() + f.q_at + nc,
-                from_q.begin() + f.q_at);
-      auto grad = RunTwin({program[1]}, from_q, {});
-      ASSERT_OK(grad);
-      size_t mismatched = 0;
-      for (uint32_t row = 0; row < s.n; ++row)
-        for (uint32_t c = 0; c < s.c; ++c) {
-          if (f.rest[row] > 0.0f && !f.Member(row, c)) continue;
-          const size_t i = f.d_at + size_t{row} * s.c + c;
-          mismatched += std::bit_cast<uint32_t>(grad->gpu[i]) !=
-                        std::bit_cast<uint32_t>(grad->cpu[i]);
+    for (const float t : {0.5f, 1.0f, 2.0f})
+      for (const bool converged : {false, true}) {
+        const std::string label =
+            "N=" + std::to_string(s.n) + " C=" + std::to_string(s.c) +
+            " k=" + std::to_string(s.k) + " T=" + std::to_string(t) +
+            (converged ? " converged" : "");
+        CtxKl f = MakeCtxKl(s.n, s.c, s.k, t, uint64_t{s.c} * 31 + s.k);
+        if (converged) f = Converged(f);
+        const CtxKlExact exact = CtxKlReference(f);
+        const std::vector<float> arena = f.Arena();
+        const std::vector<UpdateInstruction> program = {
+            f.Op(OpCode::kCtxKlFwd), f.Op(OpCode::kCtxKlBwd)};
+        auto twin = RunTwin(program, arena, {});
+        ASSERT_OK(twin);
+        const double gpu = twin->gpu[f.loss_at], cpu = twin->cpu[f.loss_at];
+        const double floor = 1e-6 * t * t;
+        for (const double want : {cpu, exact.loss}) {
+          const double err = std::fabs(gpu - want);
+          if (converged) {
+            worst_floor = std::max(worst_floor, err / floor);
+          } else {
+            worst_loss = std::max(worst_loss, err / std::fabs(want));
+          }
+          if (!(err <= 1e-5 * std::fabs(want) + (converged ? floor : 0.0)))
+            ADD_FAILURE(label + ": loss metal " + std::to_string(gpu) +
+                        " cpu " + std::to_string(cpu) + " f64 " +
+                        std::to_string(exact.loss));
         }
-      if (mismatched != 0)
-        ADD_FAILURE(label + ": " + std::to_string(mismatched) +
-                    " q_R-free gradient entries differ in bits");
-    }
+        if (!converged && !(gpu > 0.0)) ADD_FAILURE(label + ": loss <= 0");
+        const size_t nc = size_t{s.n} * s.c;
+        for (size_t i = 0; i < nc; ++i) {
+          const double err = std::fabs(twin->gpu[f.q_at + i] - exact.q[i]);
+          const double cpu_err =
+              std::fabs(twin->gpu[f.q_at + i] - double{twin->cpu[f.q_at + i]});
+          worst_q = std::max(worst_q, std::max(err, cpu_err) / exact.q[i]);
+          if (!(std::max(err, cpu_err) <= 1e-4 * exact.q[i] + 1e-12)) {
+            ADD_FAILURE(label + ": q[" + std::to_string(i) + "]");
+            break;
+          }
+        }
+        const double excess =
+            std::max(CtxKlGradExcessVsCpu(f, *twin),
+                     CtxKlGradExcess(f, twin->gpu.data() + f.d_at,
+                                     exact.d.data(), exact.q.data()));
+        worst_d = std::max(worst_d, excess);
+        if (!(excess <= 1.0))
+          ADD_FAILURE(label + ": dlogits " + std::to_string(excess) +
+                      "x the bound");
+        auto again = RunTwin(program, arena, {});
+        ASSERT_OK(again);
+        if (std::memcmp(again->gpu.data(), twin->gpu.data(),
+                        twin->gpu.size() * sizeof(float)) != 0)
+          ADD_FAILURE(label + ": two Metal runs differ");
+        std::vector<float> from_q(arena);
+        std::copy(twin->cpu.begin() + f.q_at, twin->cpu.begin() + f.q_at + nc,
+                  from_q.begin() + f.q_at);
+        auto grad = RunTwin({program[1]}, from_q, {});
+        ASSERT_OK(grad);
+        size_t mismatched = 0;
+        for (uint32_t row = 0; row < s.n; ++row)
+          for (uint32_t c = 0; c < s.c; ++c) {
+            if (f.rest[row] > 0.0f && !f.Member(row, c)) continue;
+            const size_t i = f.d_at + size_t{row} * s.c + c;
+            mismatched += std::bit_cast<uint32_t>(grad->gpu[i]) !=
+                          std::bit_cast<uint32_t>(grad->cpu[i]);
+          }
+        if (mismatched != 0)
+          ADD_FAILURE(label + ": " + std::to_string(mismatched) +
+                      " q_R-free gradient entries differ in bits");
+      }
   std::printf(
-      "  worst loss rel err: vs cpu %.2e, vs f64 %.2e; q rel err %.2e; "
-      "dlogits %.3f of the bound\n",
-      worst_cpu, worst_ref, worst_q, worst_d);
+      "  worst: loss %.2e relative (%.3f of the floor at convergence); q "
+      "%.2e relative; dlogits %.3f of the bound\n",
+      worst_loss, worst_floor, worst_q, worst_d);
 }
 
 TEST(MetalBackend, CtxKlPropagatesNonFiniteValuesAsTheCpuDoes) {
@@ -1685,12 +1745,12 @@ TEST(MetalBackend, CtxKlPropagatesNonFiniteValuesAsTheCpuDoes) {
 
 TEST(MetalBackend, ACtxKlRowPastTheKernelBoundRunsOnTheCpuKernels) {
   if (Skip()) return;
-  // The static rule (WithinKernelLimits): a row of more than 2^18 classes
-  // takes the CPU kernels — the shape decides, never the data. At 2^18 + 1
+  // The static rule (WithinKernelLimits): a row of more than 2^19 classes
+  // takes the CPU kernels — the shape decides, never the data. At 2^19 + 1
   // the Metal run's arena is the CPU run's bit for bit and its profile
-  // names the CPU-resident opcodes; at 2^18 the GPU kernels run, at the
+  // names the CPU-resident opcodes; at 2^19 the GPU kernels run, at the
   // family tolerance.
-  constexpr uint32_t kBound = uint32_t{1} << 18;
+  constexpr uint32_t kBound = uint32_t{1} << 19;
   for (const uint32_t c : {kBound + 1, kBound}) {
     const bool past = c > kBound;
     const CtxKl f = MakeCtxKl(1, c, 8, 1.0f, 41);
@@ -1715,7 +1775,7 @@ TEST(MetalBackend, ACtxKlRowPastTheKernelBoundRunsOnTheCpuKernels) {
     } else {
       ExpectRangeClose("bound q", *twin, f.q_at, nc, 1e-4, 1e-12);
       ExpectRangeClose("bound loss", *twin, f.loss_at, 1, 1e-5, 1e-6);
-      EXPECT_LE(CtxKlGradExcess(f, *twin), 1.0);
+      EXPECT_LE(CtxKlGradExcessVsCpu(f, *twin), 1.0);
     }
   }
   // The 32-bit proof the pair shares with every kernel: N * C indexes the
@@ -1820,7 +1880,7 @@ TEST(MetalBackend, ACtxKlPlanPastTheKernelBoundStepsWithItsCpuResidentLoss) {
   // block match the CPU's at the family table's tolerance, and the profile
   // shows the pair CPU-resident.
   if (Skip()) return;
-  constexpr int64_t kVocab = (int64_t{1} << 18) + 1;
+  constexpr int64_t kVocab = (int64_t{1} << 19) + 1;
   SmfModel m = MakeTinyTokenDecoder(kVocab, 8, 2, 4, 16, 43);
   UpdateConfig c = BaseConfig(16);
   c.loss = LossKind::kCtxKl;
