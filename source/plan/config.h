@@ -21,6 +21,12 @@ enum class LossKind : uint8_t {
   kMse = 1,          // supervised: mean squared error over dense targets
   kKLDistill = 2,    // teacher-driven: KL(teacher || student) on logits
   kXEntPlusKL = 3,   // composite: (1-w)*xent + w*kl
+  // Context distillation (plan v28): the KL to a teacher's sparse
+  // distribution the corpus carries (SDS v4: top-k ids, probabilities and
+  // the rest mass a position), computed offline with a context the student
+  // does not see (tool/distill_corpus.py).
+  kCtxKl = 4,          // KL(teacher_k+1 || student_k+1) * T^2
+  kXEntPlusCtxKl = 5,  // composite: (1-w)*xent + w*ctx_kl
 };
 
 enum class OptimizerKind : uint8_t { kSgd = 0, kAdamW = 1 };
@@ -127,8 +133,16 @@ inline uint64_t ResolvedWarmup(const OptimizerSpec& o, uint64_t default_steps) {
 struct UpdateConfig {
   int64_t batch = 32;
   LossKind loss = LossKind::kSoftmaxXEnt;
-  float distill_weight = 0.5f;  // weight on the KL term for kXEntPlusKL
-  float temperature = 2.0f;     // distillation softmax temperature
+  float distill_weight = 0.5f;  // weight on the KL term (xent+kl, xent+ctx-kl)
+  // Distillation softmax temperature. Under ctx-kl the corpus's teacher
+  // fixed it: with a corpus the driver takes the corpus's, and refuses a
+  // `temperature_given` (the recipe named one) that differs from it.
+  float temperature = 2.0f;
+  bool temperature_given = false;
+  // Context distillation (kCtxKl / kXEntPlusCtxKl): the corpus teacher's
+  // top-k per position; the driver fills it, and `temperature`, from the
+  // SDS v4 corpus (0 = no soft labels).
+  uint32_t soft_k = 0;
   LoRASpec lora;
   OptimizerSpec optimizer;
   uint64_t default_steps = 1000;

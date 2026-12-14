@@ -75,7 +75,8 @@ TEST(Recipe, EveryFieldIsHeldToItsBoundByName) {
       {"lr", "inf", "--lr (recipe field lr)"},
       {"min_lr_factor", "1.5", "must be a finite number in [0, 1]"},
       {"val_frac", "1", "must be a finite number in (0, 1)"},
-      {"loss", "hinge", "must be one of xent|mse|kl|xent+kl, got 'hinge'"},
+      {"loss", "hinge",
+       "must be one of xent|mse|kl|xent+kl|ctx-kl|xent+ctx-kl, got 'hinge'"},
       {"optimizer", "adam", "must be one of adamw|sgd"},
       {"quantize_base", "yes", "must be true or false"},
       {"grad_accum", "4294967296", "--grad-accum (recipe field grad_accum)"},
@@ -166,6 +167,77 @@ TEST(Recipe, EveryFieldIsHeldToItsBoundByName) {
   UpdateConfig near_tie;
   EXPECT_OK(Apply({{"lr", "1.0000000596046448"}}, {}, &near_tie));
   EXPECT_EQ(near_tie.optimizer.lr, std::nextafter(1.0f, 2.0f));
+}
+
+TEST(Recipe, TheLossIsOneTableBothWays) {
+  // Every spelling the field admits maps to one objective and back, and a
+  // value with no row — a text, or a LossKind outside the enum — is
+  // refused, never read as another objective (a fifth value used to fall
+  // through to xent+kl).
+  const std::string choices = recipe::FindField("loss")->choices;
+  size_t rows = 0;
+  for (const recipe::LossSpelling& l : recipe::kLossSpellings) {
+    ASSERT_TRUE(recipe::LossKindOf(l.name).has_value());
+    EXPECT_TRUE(*recipe::LossKindOf(l.name) == l.kind);
+    EXPECT_EQ(std::string(recipe::LossName(l.kind)), std::string(l.name));
+    EXPECT_STR_CONTAINS(choices, l.name);
+    ++rows;
+  }
+  EXPECT_EQ(rows, 6u);
+  EXPECT_EQ(choices, std::string("xent|mse|kl|xent+kl|ctx-kl|xent+ctx-kl"));
+  EXPECT_FALSE(recipe::LossKindOf("hinge").has_value());
+  EXPECT_FALSE(recipe::LossKindOf("").has_value());
+  EXPECT_TRUE(recipe::LossName(static_cast<LossKind>(6)) == nullptr);
+  UpdateConfig unknown;
+  unknown.loss = static_cast<LossKind>(6);
+  const auto why = recipe::ConfigViolation(unknown);
+  ASSERT_TRUE(why.has_value());
+  EXPECT_STR_CONTAINS(*why, "loss kind 6 is not a known objective");
+  for (const char* name : {"ctx-kl", "xent+ctx-kl"}) {
+    UpdateConfig c;
+    ASSERT_OK(Apply({{"loss", name}}, {.data = true}, &c));
+    EXPECT_EQ(recipe::ResolvedText(c).find(std::string("loss=") + name +
+                                           "\n") == std::string::npos,
+              false);
+  }
+}
+
+TEST(Recipe, TheContextLossesTakeTheirTeacherFromTheCorpus) {
+  // ctx-kl reads the teacher's top-k and temperature from a
+  // soft-labelled --data corpus; an in-plan --teacher is refused; a given
+  // --temperature is recorded for the driver to hold to the corpus's; the
+  // distillation weight is the composite's.
+  UpdateConfig c;
+  EXPECT_ERROR_CONTAINS(Apply({{"loss", "ctx-kl"}}, {}, &c),
+                        "--loss ctx-kl needs --data naming a soft-labelled "
+                        "corpus (SDS v4)");
+  EXPECT_ERROR_CONTAINS(
+      Apply({{"loss", "xent+ctx-kl"}}, {.teacher = true, .data = true}, &c),
+      "the context teacher is offline");
+  c = {};
+  ASSERT_OK(Apply({{"loss", "ctx-kl"}}, {.data = true}, &c));
+  EXPECT_TRUE(c.loss == LossKind::kCtxKl);
+  EXPECT_FALSE(c.temperature_given);
+  c = {};
+  ASSERT_OK(
+      Apply({{"loss", "ctx-kl"}, {"temperature", "1"}}, {.data = true}, &c));
+  EXPECT_TRUE(c.temperature_given);
+  EXPECT_EQ(c.temperature, 1.0f);
+  c = {};
+  EXPECT_ERROR_CONTAINS(Apply({{"loss", "ctx-kl"}, {"distill_weight", "0.5"}},
+                              {.data = true}, &c),
+                        "weighs the KL term of loss xent+kl (or xent+ctx-kl)");
+  c = {};
+  ASSERT_OK(Apply({{"loss", "xent+ctx-kl"}, {"distill_weight", "0.4"}},
+                  {.data = true}, &c));
+  EXPECT_TRUE(c.loss == LossKind::kXEntPlusCtxKl);
+  EXPECT_EQ(c.distill_weight, 0.4f);
+  // The in-plan losses keep their rules.
+  c = {};
+  EXPECT_FALSE(c.temperature_given);
+  ASSERT_OK(
+      Apply({{"loss", "kl"}, {"temperature", "2"}}, {.teacher = true}, &c));
+  EXPECT_FALSE(c.temperature_given);
 }
 
 TEST(Recipe, FieldsAreHeldToEachOther) {
@@ -403,11 +475,12 @@ TEST(Recipe, EachFieldMovesItsOwnLineOfTheResolvedTextAndNoOther) {
   for (size_t i = 0; i < defaults.size(); ++i)
     EXPECT_TRUE(defaults[i].starts_with(named[i] + "="));
 
-  // A distillation loss is what admits a teacher, and needs one.
+  // An in-plan distillation loss is what admits a teacher, and needs one;
+  // the context losses take theirs from the corpus.
   auto inputs_of = [](const Values& v) {
     const auto loss = v.find("loss");
-    return Inputs{.teacher = loss != v.end() && loss->second != "xent" &&
-                             loss->second != "mse",
+    return Inputs{.teacher = loss != v.end() && (loss->second == "kl" ||
+                                                 loss->second == "xent+kl"),
                   .data = true};
   };
   for (size_t i = 0; i < std::size(recipe::kFields); ++i) {

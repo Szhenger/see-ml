@@ -3,6 +3,7 @@
 #include <chrono>
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -97,6 +98,11 @@ struct Compilation {
 
   // Frontend.
   bool wants_teacher = false;
+  // Context distillation (plan v28): the teacher's top-k and temperature,
+  // the corpus's (or, compiled without one, the config's).
+  bool ctx_kl = false;
+  uint32_t soft_k = 0;
+  float soft_temperature = 0.0f;
   CompileFacts facts;
   int64_t batch = 0;
   std::optional<sema::Topology> topology;
@@ -163,6 +169,9 @@ struct Compilation {
   Status VerifyTopology();
   // --data: the corpus held to the model, and the compiled split.
   Status IngestData();
+  // Context distillation: the teacher's top-k and temperature, from the
+  // corpus, and the refusals of what cannot train on it.
+  Status DecideSoftTeacher();
   // The masked objective: asked for, or implied by the corpus.
   Status DecideMaskedLoss();
   // The attention segment mask: asked for, refused, or decided on the corpus.
@@ -214,6 +223,17 @@ struct Compilation {
 Status Compilation::ValidateConfig() {
   wants_teacher = config_.loss == LossKind::kKLDistill ||
                   config_.loss == LossKind::kXEntPlusKL;
+  ctx_kl = config_.loss == LossKind::kCtxKl ||
+           config_.loss == LossKind::kXEntPlusCtxKl;
+  // The context teacher ran offline, with the context the student does not
+  // see; its distribution is the corpus's. An in-plan teacher would read
+  // the student's own input — the distillation this loss is not.
+  if (ctx_kl && teacher)
+    return generating::Error(
+        generating::kDriver,
+        "a teacher model with --loss ctx-kl / xent+ctx-kl: the context "
+        "teacher is offline (tool/distill_corpus.py writes its distribution "
+        "into the corpus); --teacher is the in-plan teacher of kl / xent+kl");
   // Exporter verification (S4 #150): an imported checkpoint — a model from a
   // file, carrying a tokenizer section — compiles only beside the exporter's
   // verified report (ReadExportReport fills config.export_report).
@@ -259,7 +279,7 @@ Status Compilation::ValidateConfig() {
          o.min_lr_factor >= 0.0f && o.min_lr_factor <= 1.0f, true},
         {"lora.alpha", config_.lora.alpha, config_.lora.alpha > 0.0f, true},
         {"distill_weight", config_.distill_weight,
-         config_.distill_weight >= 0.0f, wants_teacher},
+         config_.distill_weight >= 0.0f, wants_teacher || ctx_kl},
         {"temperature", config_.temperature,
          config_.temperature >= kKlTemperatureMin &&
              config_.temperature <= kKlTemperatureMax,
@@ -445,6 +465,78 @@ Status Compilation::IngestData() {
   return {};
 }
 
+Status Compilation::DecideSoftTeacher() {
+  // Context distillation (docs/compiler.md): k and T are the corpus's when one
+  // is given — the teacher pass fixed them — and the config's otherwise (a
+  // compile without a corpus, as the tests make). Each value the config
+  // names beside a corpus must agree with it: nothing is silently ignored.
+  if (!ctx_kl) {
+    if (corpus && corpus->shape.soft_k != 0)
+      return generating::Error(
+          generating::kDriver,
+          "the corpus carries a teacher's soft labels (SDS v4), which only "
+          "--loss ctx-kl or xent+ctx-kl trains on; the plan would refuse its "
+          "own corpus");
+    return {};
+  }
+  if (corpus) {
+    const CorpusShape& shape = corpus->shape;
+    if (shape.masked)
+      return generating::Error(
+          generating::kDriver,
+          "--loss ctx-kl takes every position: a soft-labelled corpus "
+          "carries no loss mask (not yet)");
+    if (shape.soft_k == 0)
+      return generating::Error(
+          generating::kDriver,
+          "--loss ctx-kl needs a soft-labelled corpus (SDS v4) or a soft_k: "
+          "the corpus carries no teacher distribution (tool/distill_corpus.py "
+          "writes one)");
+    if (config_.soft_k != 0 && config_.soft_k != shape.soft_k)
+      return generating::Error(generating::kDriver,
+                               "config soft_k " +
+                                   std::to_string(config_.soft_k) +
+                                   " contradicts the corpus's top-k " +
+                                   std::to_string(shape.soft_k));
+    const float corpus_t = std::bit_cast<float>(shape.soft_temperature_bits);
+    if (config_.temperature_given && config_.temperature != corpus_t)
+      return generating::Error(
+          generating::kDriver,
+          "the corpus was distilled at temperature " +
+              std::to_string(corpus_t) + " and --temperature asks for " +
+              std::to_string(config_.temperature) +
+              ": the teacher's probabilities are the corpus's; drop "
+              "--temperature or distill the corpus again");
+    soft_k = shape.soft_k;
+    soft_temperature = corpus_t;
+  } else {
+    if (config_.soft_k == 0)
+      return generating::Error(
+          generating::kDriver,
+          "--loss ctx-kl needs a soft-labelled corpus (SDS v4) or a soft_k");
+    soft_k = config_.soft_k;
+    soft_temperature = config_.temperature;
+  }
+  if (!std::isfinite(soft_temperature) ||
+      soft_temperature < kKlTemperatureMin ||
+      soft_temperature > kKlTemperatureMax)
+    return generating::Error(
+        generating::kDriver,
+        "config temperature is not a finite value in its range (got " +
+            std::to_string(soft_temperature) + "; the range is " +
+            kKlTemperatureRangeText + ")");
+  const uint64_t classes = static_cast<uint64_t>(topology->output.dims.at(1));
+  if (soft_k > kCtxKlMaxK || soft_k > classes)
+    return generating::Error(
+        generating::kDriver,
+        "the teacher's top-k " + std::to_string(soft_k) + " is not in [1, " +
+            std::to_string(kCtxKlMaxK) + "] and at most the head's " +
+            std::to_string(classes) + " classes");
+  facts.soft_k = soft_k;  // the analysis screen's rows
+  facts.soft_temperature = soft_temperature;
+  return {};
+}
+
 Status Compilation::DecideMaskedLoss() {
   // The masked loss (S3 #149, plan v22 kDataFlagMaskedLoss): asked for, or
   // implied by a corpus that carries a mask. The cross-entropy alone has a
@@ -496,12 +588,28 @@ Status Compilation::DecideSegmentMask() {
   // hidden from its own prompt, so nothing is masked: `auto` says why and
   // compiles unmasked, `on` is refused. (A section that does not load — a
   // head-only one — names no token texts, and its EOS is the separator.)
+  // Context distillation never masks: the corpus's teacher read each window
+  // whole, behind its context (tool/distill_corpus.py), so its targets after
+  // a document boundary are conditioned on the documents before it, and a
+  // masked student would be trained on what it cannot see — an objective it
+  // cannot lower (on SmolLM-135M six times the size of the context's own
+  // effect at those positions, 2026-12-14). The student is shown what its
+  // targets were conditioned on: `auto` compiles unmasked and says why, `on`
+  // is refused.
   const tokenizer::DocumentSeparator separator =
       tokenizer::FindDocumentSeparator(source.tokenizer);
   const bool turns_in_records = separator.is_turn_end;
   segment_separator = separator.id;
   switch (config_.segment_mask) {
     case SegmentMaskKind::kOn:
+      if (ctx_kl)
+        return generating::Error(
+            generating::kDriver,
+            "--segment-mask on with a context-distillation loss: the corpus's "
+            "teacher attended across the documents of a window, and a masked "
+            "student would be trained on targets conditioned on what it "
+            "cannot see; compile with --segment-mask off (or auto, which "
+            "leaves a ctx-kl plan unmasked)");
       if (turns_in_records)
         return generating::Error(
             generating::kDriver,
@@ -535,6 +643,13 @@ Status Compilation::DecideSegmentMask() {
         segment_mask_why =
             "no window of the corpus holds more than one "
             "document";
+      } else if (ctx_kl) {
+        segment_mask_why =
+            std::to_string(corpus->facts.multi_document_windows) + " of " +
+            std::to_string(corpus->facts.records) +
+            " window(s) hold more than one document, and the corpus's "
+            "teacher attended across them: the student sees what its "
+            "targets were conditioned on";
       } else {
         segment_mask = true;
         segment_mask_why =
@@ -725,10 +840,23 @@ Status Compilation::BuildForwardGraph() {
 Status Compilation::GraftLoss() {
   // --- 2. Loss grafting. ----------------------------------------------------
 
+  // Under ctx-kl the label slot is one argument, the labels at its offset
+  // 0 and the teacher's block after them (label_kind 3): the xent reads the
+  // labels through it, the ctx-kl pair the block.
+  auto make_soft_slot = [&]() {
+    labels = block.addArgument(
+        sir::DataType::I32,
+        sir::Shape{batch * static_cast<int64_t>(CtxKlSoftWords(soft_k))});
+    label_kind = kLabelKindSoftTeacher;
+    label_bytes =
+        static_cast<uint64_t>(batch) * CtxKlSoftWords(soft_k) * sizeof(int32_t);
+  };
   auto make_xent = [&]() {
-    labels = block.addArgument(sir::DataType::I32, sir::Shape{batch});
-    label_kind = 1;
-    label_bytes = static_cast<uint64_t>(batch) * sizeof(int32_t);
+    if (!labels) {
+      labels = block.addArgument(sir::DataType::I32, sir::Shape{batch});
+      label_kind = 1;
+      label_bytes = static_cast<uint64_t>(batch) * sizeof(int32_t);
+    }
     sir::Operation* op = block.appendOp(
         masked_loss ? "sc_high.softmax_xent_masked" : "sc_high.softmax_xent");
     op->addOperand(build.output);
@@ -754,6 +882,38 @@ Status Compilation::GraftLoss() {
     op->addResult("loss.kl_pt", sir::DataType::F32, sir::Shape{batch, out_dim});
     return l;
   };
+  // Context distillation (v28): the KL to the teacher's k + 1 buckets,
+  // scaled by T^2 as the KL pair is — the soft-target term then stays
+  // commensurate with the hard-label one at any temperature.
+  auto make_ctx_kl = [&]() {
+    sir::Operation* op = block.appendOp("sc_high.ctx_kl");
+    op->setAttribute("temperature", soft_temperature);
+    op->setAttribute("loss_scale", soft_temperature * soft_temperature);
+    op->setAttribute("k", static_cast<int64_t>(soft_k));
+    op->addOperand(build.output);
+    op->addOperand(labels);
+    sir::Value* l =
+        op->addResult("loss.ctx_kl", sir::DataType::F32, sir::Shape{});
+    op->addResult("loss.ctx_kl_q", sir::DataType::F32,
+                  sir::Shape{batch, out_dim});
+    return l;
+  };
+  // The composites, one formula: (1 - w) * xent + w * kl_term.
+  auto weighted = [&](sir::Value* xent, sir::Value* kl, const char* name) {
+    sir::Operation* sx = block.appendOp("sc_high.scale");
+    sx->setAttribute("alpha", 1.0f - config_.distill_weight);
+    sx->addOperand(xent);
+    sir::Value* wx =
+        sx->addResult("loss.xent_w", sir::DataType::F32, sir::Shape{});
+    sir::Operation* sk = block.appendOp("sc_high.scale");
+    sk->setAttribute("alpha", config_.distill_weight);
+    sk->addOperand(kl);
+    sir::Value* wk = sk->addResult(name, sir::DataType::F32, sir::Shape{});
+    sir::Operation* total = block.appendOp("sc_high.add");
+    total->addOperand(wx);
+    total->addOperand(wk);
+    return total->addResult("loss.total", sir::DataType::F32, sir::Shape{});
+  };
 
   switch (config_.loss) {
     case LossKind::kSoftmaxXEnt:
@@ -776,21 +936,17 @@ Status Compilation::GraftLoss() {
       break;
     case LossKind::kXEntPlusKL: {
       sir::Value* xent = make_xent();
-      sir::Value* kl = make_kl();
-      sir::Operation* sx = block.appendOp("sc_high.scale");
-      sx->setAttribute("alpha", 1.0f - config_.distill_weight);
-      sx->addOperand(xent);
-      sir::Value* wx =
-          sx->addResult("loss.xent_w", sir::DataType::F32, sir::Shape{});
-      sir::Operation* sk = block.appendOp("sc_high.scale");
-      sk->setAttribute("alpha", config_.distill_weight);
-      sk->addOperand(kl);
-      sir::Value* wk =
-          sk->addResult("loss.kl_w", sir::DataType::F32, sir::Shape{});
-      sir::Operation* total = block.appendOp("sc_high.add");
-      total->addOperand(wx);
-      total->addOperand(wk);
-      loss = total->addResult("loss.total", sir::DataType::F32, sir::Shape{});
+      loss = weighted(xent, make_kl(), "loss.kl_w");
+      break;
+    }
+    case LossKind::kCtxKl:
+      make_soft_slot();
+      loss = make_ctx_kl();
+      break;
+    case LossKind::kXEntPlusCtxKl: {
+      make_soft_slot();
+      sir::Value* xent = make_xent();
+      loss = weighted(xent, make_ctx_kl(), "loss.ctx_kl_w");
       break;
     }
   }
@@ -1370,8 +1526,18 @@ Status Compilation::FillHeader() {
   // The oldest version whose vocabulary the plan uses, from v26 on (#192):
   // a plan without 8-bit moments is the v26 plan, byte for byte, and every
   // v26 runtime still runs it.
-  header.version =
-      moment_steps ? kSeeuInt8MomentsVersion : kSeeuPreInt8MomentsVersion;
+  // v28 (context distillation) likewise: stamped only on a plan that
+  // carries the ctx-kl pair, so every other plan keeps its v26 / v27 bytes.
+  uint64_t ctx_kl_instructions = 0;
+  for (const auto* program :
+       {&programs.train, &programs.eval, &programs.merge, &programs.step})
+    for (const UpdateInstruction& ins : *program)
+      ctx_kl_instructions +=
+          ins.opcode == static_cast<uint16_t>(OpCode::kCtxKlFwd) ||
+          ins.opcode == static_cast<uint16_t>(OpCode::kCtxKlBwd);
+  header.version = ctx_kl_instructions ? kSeeuCtxKlVersion
+                   : moment_steps      ? kSeeuInt8MomentsVersion
+                                       : kSeeuPreInt8MomentsVersion;
   header.arena_size = AlignUp(binding->arena_size);
   header.persistent_size = binding->persistent_size;
   header.input_ref = binding->refs.at(build.input);
@@ -1754,6 +1920,12 @@ std::vector<uint8_t> Compilation::BuildMetadata() {
   resolved.memory_budget_bytes = 0;
   resolved.masked_loss = masked_loss;
   resolved.eval_on_plan = shipped.empty() && !config_.adapter_only;
+  // Under ctx-kl the plan trains at the corpus's temperature and top-k,
+  // whatever the config held: the recipe says what the plan is.
+  if (ctx_kl) {
+    resolved.temperature = soft_temperature;
+    resolved.soft_k = soft_k;
+  }
   PlanMetadata meta;
   meta.recipe_hash = recipe::RecipeHash(resolved);
   const ExportReport& e = config_.export_report;
@@ -1783,27 +1955,17 @@ ResolveFn Compilation::ResolveTrain() {
 std::expected<CompiledUpdate, std::string> Compilation::Run() {
   using Stage = Status (Compilation::*)();
   constexpr Stage kStages[] = {
-      &Compilation::ValidateConfig,
-      &Compilation::Ingress,
-      &Compilation::VerifyTopology,
-      &Compilation::IngestData,
-      &Compilation::DecideMaskedLoss,
-      &Compilation::DecideSegmentMask,
-      &Compilation::RecordFrontendFacts,
-      &Compilation::ProveFootprint,
-      &Compilation::BuildForwardGraph,
-      &Compilation::GraftLoss,
-      &Compilation::StructuralPasses,
-      &Compilation::CalculusPasses,
-      &Compilation::MergeAndReview,
-      &Compilation::FusionPasses,
-      &Compilation::BindArenas,
-      &Compilation::Rematerialize,
-      &Compilation::LowerTrain,
-      &Compilation::LowerEvalAndMerge,
-      &Compilation::Assemble,
-      &Compilation::ReportDebug,
-      &Compilation::ReportSummary,
+      &Compilation::ValidateConfig,    &Compilation::Ingress,
+      &Compilation::VerifyTopology,    &Compilation::IngestData,
+      &Compilation::DecideSoftTeacher, &Compilation::DecideMaskedLoss,
+      &Compilation::DecideSegmentMask, &Compilation::RecordFrontendFacts,
+      &Compilation::ProveFootprint,    &Compilation::BuildForwardGraph,
+      &Compilation::GraftLoss,         &Compilation::StructuralPasses,
+      &Compilation::CalculusPasses,    &Compilation::MergeAndReview,
+      &Compilation::FusionPasses,      &Compilation::BindArenas,
+      &Compilation::Rematerialize,     &Compilation::LowerTrain,
+      &Compilation::LowerEvalAndMerge, &Compilation::Assemble,
+      &Compilation::ReportDebug,       &Compilation::ReportSummary,
   };
   for (const Stage stage : kStages)
     if (auto ok = (this->*stage)(); !ok) return std::unexpected(ok.error());
