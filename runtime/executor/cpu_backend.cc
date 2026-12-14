@@ -194,16 +194,18 @@ float KlLossScaleOf(uint64_t word) {
   const uint64_t hi = up::HighWord(word);
   return hi == 0 ? 1.0f : BitsToF32(hi);
 }
-// The ctx-kl words (v28): out[0] = N<<32|C, out[1] the KL temperature word
-// above, out[2] = k. The soft operand is the label slot, laid out for N
-// rows of k (kernels::SoftTeacherAt).
+// The ctx-kl words (v28): out[0] = N<<32|C, out[1] the temperature's bits
+// under the loss scale's, out[2] = k. The scale is read as written: a ctx-kl
+// word always states it (the validator refuses a zero high word here; only
+// the KL pair, older than the scale, reads one as 1.0). The soft operand is
+// the label slot, laid out for N rows of k (kernels::SoftTeacherAt).
 struct CtxKlWords {
   size_t N, C, k;
   float T, scale;
 };
 CtxKlWords CtxKlWordsOf(const up::UpdateInstruction& ins) {
   return {up::HighWord(ins.out[0]), up::LowWord(ins.out[0]), ins.out[2],
-          KlTemperatureOf(ins.out[1]), KlLossScaleOf(ins.out[1])};
+          KlTemperatureOf(ins.out[1]), BitsToF32(up::HighWord(ins.out[1]))};
 }
 
 class CpuBackend final : public ExecutorBackend {

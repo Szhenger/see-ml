@@ -2085,9 +2085,11 @@ std::expected<void, std::string> MetalBackend::EncodeLoss(
       a.cols = up::LowWord32(ins.out[0]);
       a.k = U32(ins.out[2]);
       const float T = BitsToF32(up::LowWord(ins.out[1]));
-      const uint64_t scale_bits = up::HighWord(ins.out[1]);
       a.f[0] = 1.0f / T;  // the CPU's inv_T, rounded once on the host
-      a.f[1] = scale_bits == 0 ? 1.0f : BitsToF32(scale_bits);
+      // The scale as written: a ctx-kl word always states it (the validator
+      // refuses a zero high word here; only the KL pair, older than the
+      // scale, reads one as 1.0).
+      a.f[1] = BitsToF32(up::HighWord(ins.out[1]));
       a.f[2] = T;
       if (!fwd) {
         Dispatch(kPCtxKlBwd, a, a.rows * 32u, kElementwiseGroup);

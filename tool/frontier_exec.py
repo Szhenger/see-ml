@@ -2100,10 +2100,20 @@ def _soft_dense(np, ids, probs, classes):
     return member, teacher
 
 
-def ctx_kl_forward(x, logits, ids, probs, rest, temperature, scale):
+def ctx_kl_forward(x, logits, ids, probs, rest, temperature, scale,
+                   stored_rest=False):
     """The ctx-kl forward over N rows of C logits (backend tensors); `ids`
     [N, k], `probs` [N, k] and `rest` [N] are host arrays. Returns (loss
-    [1] = scale * mean of the brackets, q [N, C], brackets [N])."""
+    [1] = scale * mean of the brackets, q [N, C], brackets [N]).
+
+    `stored_rest` is the instruction's rule for the rest mass q_R (opcode
+    59 passes it): the sum over the rest's classes of the q the instruction
+    STORES — f32 — as the kernel and the backward take it, so a rest bucket
+    that underflows whole in f32 against r > 0 is a +inf loss here as on
+    the device, though this backend's own precision could still hold it.
+    Without it q_R is summed at the backend's precision: the mathematics,
+    for the reference tests. (log q_j of a kept id is from the logits either
+    way and has no such floor.)"""
     n, c = logits.shape
     member_h, teacher_h = _soft_dense(x.np, ids, probs, c)
     member, teacher = x.host(member_h), x.host(teacher_h)
@@ -2112,7 +2122,12 @@ def ctx_kl_forward(x, logits, ids, probs, rest, temperature, scale):
     shifted = z - x.max(z, -1)
     logq = shifted - x.log(x.sum(x.exp(shifted), -1, keepdims=True))
     q = x.exp(logq)
-    q_rest = x.sum(q * (1.0 - member), -1)
+    if stored_rest:
+        stored = x.np.asarray(x.to_numpy(q), x.np.float32).astype(
+            x.np.float64)
+        q_rest = x.host((stored * (1.0 - member_h)).sum(axis=-1))
+    else:
+        q_rest = x.sum(q * (1.0 - member), -1)
     held = teacher > 0.0  # 0 log 0 = 0: a zero slot adds nothing
     top = x.sum(x.where(held, teacher * (
         x.log(x.where(held, teacher, 1.0 + 0.0 * teacher)) - logq),
@@ -2161,7 +2176,8 @@ def soft_block(m, ref, n, k):
 def _ctx_kl_fwd(m, x, ins, step):
     n, c, t, scale, k = ctx_kl_words(ins)
     loss, q, _ = ctx_kl_forward(x, m.read(ins.src[0], (n, c)),
-                                *soft_block(m, ins.src[1], n, k), t, scale)
+                                *soft_block(m, ins.src[1], n, k), t, scale,
+                                stored_rest=True)
     m.write(ins.src[3], q)
     m.write(ins.src[2], loss)
 

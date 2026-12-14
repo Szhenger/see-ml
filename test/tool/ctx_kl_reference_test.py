@@ -313,6 +313,53 @@ class CtxKlInterpreter(unittest.TestCase):
                                        grad.ravel(),
                                        atol=1e-7 * np.abs(grad).max())
 
+    def test_59_sums_the_rest_from_the_q_it_stores(self):
+        """The rest mass is the stored f32 q's — the kernels' rule, and what
+        the backward reads back. Where every rest class's q underflows in
+        f32 against a teacher that put mass there, the instruction's loss
+        is +inf, as on the device, though this float64 backend could still
+        hold the sum; the mathematics (ctx_kl_forward by itself) scores the
+        same row finite. A kept id that far down is NOT a floor: its log q
+        is read off the logits."""
+        from frontier_exec_test import assemble
+        n, c, k, t = 1, 6, 2, 1.0
+        ids, rest = np.array([[0, 1]]), np.array([0.1], "<f4")
+        probs = np.array([[0.45, 0.45]], "<f4")
+        nc, word = n << 32 | c, fx.f32_bits(t * t) << 32 | fx.f32_bits(t)
+        q, loss = 4 * n * c, 8 * n * c
+        soft = loss + 4
+        block = np.concatenate([
+            np.zeros(n, "<i4").view("<f4"), ids.astype("<i4").view("<f4")
+            .ravel(), probs.ravel(), rest])
+        plan = fx.Plan(assemble(soft + block.nbytes, train=[
+            (59, 0, (0, soft, loss, q), (nc, word, k))]))
+
+        def instruction(z):
+            with np.errstate(divide="ignore", invalid="ignore"):
+                out = self.run_plan(plan, {0: z.astype("<f4").tobytes(),
+                                           soft: block.tobytes()},
+                                    fx.NumpyBackend("float64"))
+            return out[loss // 4], out[q // 4:q // 4 + c]
+        # Rest classes 110 nats down: e^-110 is below f32's least subnormal.
+        far = np.array([[0.0, 0.0, -110.0, -110.0, -110.0, -110.0]])
+        got, stored_q = instruction(far)
+        self.assertEqual(got, math.inf)
+        self.assertEqual(list(stored_q[2:]), [0.0] * 4)
+        exact = float(fx.ctx_kl_forward(fx.NumpyBackend("float64"), far, ids,
+                                        probs, rest, t, t * t)[0][0])
+        self.assertTrue(math.isfinite(exact))
+        self.assertAlmostEqual(
+            exact, 2 * 0.45 * (math.log(0.45) - math.log(0.5)) +
+            float(rest[0]) * (math.log(float(rest[0])) -
+                              (math.log(4.0) - 110.0 - math.log(2.0))),
+            delta=1e-6)
+        # The same distance on a KEPT id is finite through the instruction.
+        kept_far = np.array([[0.0, -110.0, 0.0, 0.0, 0.0, 0.0]])
+        got, stored_q = instruction(kept_far)
+        self.assertEqual(stored_q[1], 0.0)
+        self.assertTrue(math.isfinite(got))
+        self.assertGreater(got, 0.45 * 110.0)
+
     def test_k_equal_c_through_the_interpreter_is_15_and_16(self):
         from frontier_exec_test import assemble
         rng = np.random.default_rng(47)

@@ -251,6 +251,8 @@
       {"key": "attention", "kind": "text", "unit": "", "verbose": false, "volatile": false, "optional": false},
       {"key": "segment_mask", "kind": "text", "unit": "", "verbose": false, "volatile": false, "optional": true},
       {"key": "moments", "kind": "text", "unit": "", "verbose": false, "volatile": false, "optional": true},
+      {"key": "soft_k", "kind": "count", "unit": "", "verbose": false, "volatile": false, "optional": true},
+      {"key": "soft_temperature", "kind": "real", "unit": "", "verbose": false, "volatile": false, "optional": true},
       {"key": "rematerialization", "kind": "text", "unit": "", "verbose": false, "volatile": false, "optional": false},
       {"key": "narrow_weights", "kind": "text", "unit": "", "verbose": false, "volatile": false, "optional": false},
       {"key": "adjoint_ops", "kind": "count", "unit": "ops", "verbose": false, "volatile": false, "optional": false},
