@@ -588,12 +588,28 @@ Status Compilation::DecideSegmentMask() {
   // hidden from its own prompt, so nothing is masked: `auto` says why and
   // compiles unmasked, `on` is refused. (A section that does not load — a
   // head-only one — names no token texts, and its EOS is the separator.)
+  // Context distillation never masks: the corpus's teacher read each window
+  // whole, behind its context (tool/distill_corpus.py), so its targets after
+  // a document boundary are conditioned on the documents before it, and a
+  // masked student would be trained on what it cannot see — an objective it
+  // cannot lower (on SmolLM-135M six times the size of the context's own
+  // effect at those positions, 2026-12-14). The student is shown what its
+  // targets were conditioned on: `auto` compiles unmasked and says why, `on`
+  // is refused.
   const tokenizer::DocumentSeparator separator =
       tokenizer::FindDocumentSeparator(source.tokenizer);
   const bool turns_in_records = separator.is_turn_end;
   segment_separator = separator.id;
   switch (config_.segment_mask) {
     case SegmentMaskKind::kOn:
+      if (ctx_kl)
+        return generating::Error(
+            generating::kDriver,
+            "--segment-mask on with a context-distillation loss: the corpus's "
+            "teacher attended across the documents of a window, and a masked "
+            "student would be trained on targets conditioned on what it "
+            "cannot see; compile with --segment-mask off (or auto, which "
+            "leaves a ctx-kl plan unmasked)");
       if (turns_in_records)
         return generating::Error(
             generating::kDriver,
@@ -627,6 +643,13 @@ Status Compilation::DecideSegmentMask() {
         segment_mask_why =
             "no window of the corpus holds more than one "
             "document";
+      } else if (ctx_kl) {
+        segment_mask_why =
+            std::to_string(corpus->facts.multi_document_windows) + " of " +
+            std::to_string(corpus->facts.records) +
+            " window(s) hold more than one document, and the corpus's "
+            "teacher attended across them: the student sees what its "
+            "targets were conditioned on";
       } else {
         segment_mask = true;
         segment_mask_why =
@@ -1897,9 +1920,12 @@ std::vector<uint8_t> Compilation::BuildMetadata() {
   resolved.memory_budget_bytes = 0;
   resolved.masked_loss = masked_loss;
   resolved.eval_on_plan = shipped.empty() && !config_.adapter_only;
-  // Under ctx-kl the plan trains at the corpus's temperature, whatever the
-  // config held: the recipe says what the plan is.
-  if (ctx_kl) resolved.temperature = soft_temperature;
+  // Under ctx-kl the plan trains at the corpus's temperature and top-k,
+  // whatever the config held: the recipe says what the plan is.
+  if (ctx_kl) {
+    resolved.temperature = soft_temperature;
+    resolved.soft_k = soft_k;
+  }
   PlanMetadata meta;
   meta.recipe_hash = recipe::RecipeHash(resolved);
   const ExportReport& e = config_.export_report;

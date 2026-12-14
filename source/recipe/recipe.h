@@ -709,6 +709,14 @@ inline std::string ResolvedText(const UpdateConfig& c) {
       text += name;
       text += "=no\n";
     }
+  // The teacher's top-k under a context-distillation loss (v28) is the
+  // corpus's, not a flag's, but it sizes the label slot and rides in every
+  // ctx-kl instruction: two k are two plans, and so two recipes. A line
+  // under those losses alone, so every other plan's text — and hash — is
+  // what it was.
+  if ((c.loss == LossKind::kCtxKl || c.loss == LossKind::kXEntPlusCtxKl) &&
+      c.soft_k != 0)
+    text += "soft_k=" + std::to_string(c.soft_k) + "\n";
   return text;
 }
 

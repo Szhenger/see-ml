@@ -3020,6 +3020,20 @@ TEST(UpdateCompiler, CtxKlTakesItsTeacherFromASoftLabelledCorpus) {
                 .Compile(model));
   ASSERT_OK(UpdateCompiler(config(LossKind::kSoftmaxXEnt, corpora.masked))
                 .Compile(model));
+  // The recipe says what the plan is: two corpora that differ in the
+  // teacher's top-k alone decide two plans — and two recipe hashes — under
+  // one config that names no k.
+  seeml::testing::ScopedTempDir other;
+  const CtxKlCorpora narrow = WriteCtxKlCorpora(other, vocab, seq, 6, k - 1, T);
+  ASSERT_FALSE(narrow.soft.empty());
+  ASSERT_OK_AND_ASSIGN(
+      CompiledUpdate k3,
+      UpdateCompiler(config(LossKind::kCtxKl, corpora.soft)).Compile(model));
+  ASSERT_OK_AND_ASSIGN(
+      CompiledUpdate k2,
+      UpdateCompiler(config(LossKind::kCtxKl, narrow.soft)).Compile(model));
+  EXPECT_EQ(HeaderOf(k2).label_bytes, uint64_t{batch} * (8 + 8 * (k - 1)));
+  EXPECT_NE(k3.recipe_hash, k2.recipe_hash);
 }
 
 TEST(UpdateCompiler, CtxKlStatesItsTeacherOnTheAnalysisScreen) {
@@ -3098,9 +3112,102 @@ TEST(UpdateCompiler, CtxKlFeedsTheResolvedRecipeTheTemperatureItTrainsAt) {
   ASSERT_OK_AND_ASSIGN(CompiledUpdate hot, compile(3, 1.0f));
   ASSERT_OK_AND_ASSIGN(CompiledUpdate wide, compile(5, 2.0f));
   EXPECT_TRUE(a.plan == b.plan);
+  EXPECT_EQ(a.recipe_hash, b.recipe_hash);
   EXPECT_NE(a.recipe_hash, hot.recipe_hash);
   EXPECT_FALSE(a.plan == wide.plan);
+  EXPECT_NE(a.recipe_hash, wide.recipe_hash);  // two k, two recipes
   EXPECT_EQ(HeaderOf(wide).label_bytes, 8u * (8 + 8 * 5));
+}
+
+TEST(UpdateCompiler, ContextDistillationIsNeverSegmentMasked) {
+  // A soft corpus's teacher read each window whole, so its targets after a
+  // document boundary are conditioned on the documents before it; a masked
+  // student would be trained on what it cannot see. Over a corpus whose
+  // windows hold two documents — the corpus the cross-entropy compile
+  // masks — `auto` compiles the ctx-kl plan unmasked and says why, `on` is
+  // refused, and `off` compiles as it always did.
+  const int64_t seq = 8, vocab = 16;
+  const int32_t eos = 5;
+  const uint32_t k = 3;
+  SmfModel model =
+      seeml::testing::MakeTinyTokenDecoder(vocab, 8, 2, seq, 16, 41);
+  std::vector<uint8_t> head;
+  for (uint32_t x :
+       {0x4B544D53u, 1u, 1u, 1u, 0u, 16u, 0u, 0u, static_cast<uint32_t>(eos),
+        0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0u})
+    for (int i = 0; i < 4; ++i) head.push_back((x >> (8 * i)) & 0xFF);
+  model.tokenizer = head;
+  seeml::testing::ScopedTempDir dir;
+  // Six records of S + 1 ids, an EOS mid-window in record 2; written plain
+  // and with a teacher.
+  std::vector<int32_t> ids(6 * (seq + 1), 1);
+  ids[2 * (seq + 1) + 3] = eos;
+  const seeml::testing::SoftTeacherBlock block =
+      seeml::testing::MakeSoftTeacher(6 * static_cast<uint64_t>(seq),
+                                      static_cast<uint64_t>(vocab), k, 61);
+  auto plain = seeml::update_rt::Dataset::FromTokens(ids, 6, seq, {},
+                                                     model.TokenizerHash());
+  auto soft = seeml::update_rt::Dataset::FromTokens(
+      ids, 6, seq, {}, model.TokenizerHash(),
+      seeml::update_rt::SoftLabels{k, std::bit_cast<uint32_t>(1.0f), block.ids,
+                                   block.probs, block.rest});
+  ASSERT_TRUE(plain.has_value() && soft.has_value());
+  ASSERT_TRUE(plain->SaveToFile(dir.File("plain.sds")));
+  ASSERT_TRUE(soft->SaveToFile(dir.File("soft.sds")));
+  auto masked_ops = [](const CompiledUpdate& c) {
+    size_t n = 0;
+    for (const auto& program : {TrainProgramOf(c), EvalProgramOf(c)})
+      n += CountOpcode(program, OpCode::kAttnFwdSeg) +
+           CountOpcode(program, OpCode::kAttnFwdTiledSeg) +
+           CountOpcode(program, OpCode::kSegmentStarts);
+    return n;
+  };
+  auto row = [](const CompiledUpdate& c) { return c.screens.analysis.Json(0); };
+
+  // The control: the same records under the cross-entropy are masked.
+  UpdateConfig xent = BaseConfig(16);
+  xent.data_path = dir.File("plain.sds");
+  ASSERT_OK_AND_ASSIGN(CompiledUpdate control,
+                       UpdateCompiler(xent).Compile(model));
+  EXPECT_TRUE(masked_ops(control) > 0);
+  EXPECT_STR_CONTAINS(row(control),
+                      "1 of 6 window(s) hold more than one document");
+
+  for (const LossKind loss : {LossKind::kCtxKl, LossKind::kXEntPlusCtxKl}) {
+    UpdateConfig cfg = BaseConfig(16);
+    cfg.loss = loss;
+    cfg.data_path = dir.File("soft.sds");
+    EXPECT_TRUE(cfg.segment_mask == SegmentMaskKind::kAuto);
+    ASSERT_OK_AND_ASSIGN(CompiledUpdate automatic,
+                         UpdateCompiler(cfg).Compile(model));
+    EXPECT_EQ(masked_ops(automatic), 0u);
+    EXPECT_TRUE(CountOpcode(TrainProgramOf(automatic), OpCode::kAttnFwd) > 0);
+    EXPECT_STR_CONTAINS(row(automatic),
+                        "1 of 6 window(s) hold more than one document, and "
+                        "the corpus's teacher attended across them");
+    // `on` is refused by name, for both attention families.
+    for (const AttentionKind family :
+         {AttentionKind::kCached, AttentionKind::kTiled}) {
+      UpdateConfig on = cfg;
+      on.segment_mask = SegmentMaskKind::kOn;
+      on.attention = family;
+      EXPECT_ERROR_CONTAINS(
+          UpdateCompiler(on).Compile(model),
+          "--segment-mask on with a context-distillation loss");
+    }
+    // `off` is the plan `auto` chose, byte for byte but the recipe's own
+    // record of the request.
+    UpdateConfig off = cfg;
+    off.segment_mask = SegmentMaskKind::kOff;
+    ASSERT_OK_AND_ASSIGN(CompiledUpdate forced_off,
+                         UpdateCompiler(off).Compile(model));
+    EXPECT_EQ(masked_ops(forced_off), 0u);
+    const auto a = TrainProgramOf(automatic), b = TrainProgramOf(forced_off);
+    ASSERT_EQ(a.size(), b.size());
+    EXPECT_EQ(
+        std::memcmp(a.data(), b.data(), a.size() * sizeof(UpdateInstruction)),
+        0);
+  }
 }
 
 }  // namespace
