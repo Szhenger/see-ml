@@ -126,6 +126,59 @@ def records_digest(records):
     return hashlib.sha256(records.astype("<i4").tobytes()).hexdigest()[:16]
 
 
+# --- Context distillation: the sparse teacher's objective ---------------------
+
+def load_soft_labels(np, path, records):
+    """(ids int64 [n, S, k], probs [n, S, k], rest [n, S], T) of an SDS v4
+    corpus — tool/distill_corpus.py's teacher, read and validated by the
+    oracle's reader — for a row whose records are `records`: the corpus's
+    token ids must be those records (by digest), so the teacher's position
+    s is the row's position s. T is the corpus's f32 temperature."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import frontier_exec as fe
+    try:
+        corpus = fe.Corpus(np, path)
+    except fe.PlanError as e:
+        raise SystemExit(f"frontier_run: --soft-labels: {e}")
+    if not corpus.soft_k:
+        raise SystemExit(f"frontier_run: --soft-labels {path}: the corpus "
+                         "carries no teacher (not an SDS v4 soft corpus)")
+    if sds_records_digest(path) != records_digest(records):
+        raise SystemExit(f"frontier_run: --soft-labels {path}: the corpus "
+                         "holds other records than this row's (digest "
+                         f"{sds_records_digest(path)}, the row's "
+                         f"{records_digest(records)})")
+    return (corpus.soft_ids.astype(np.int64), corpus.soft_probs,
+            corpus.soft_rest, fe.bits_f32(corpus.soft_temperature_bits))
+
+
+def soft_bucket_kl(torch, logits, ids, probs, rest, temperature):
+    """Per-row context-distillation loss [N] of logits [N, C] against a
+    sparse teacher (ids [N, k], probs [N, k], rest [N]): the KL over the
+    k + 1 buckets times T^2 (out/ctx/SPEC.md §1, the compiled plan's
+    ctx-kl),
+
+        T^2 [ sum_j p_j (log p_j - log q_j) + r (log r - log q_R) ],
+
+    q = softmax(z / T), q_R the student's mass off the kept ids, taken in
+    the log domain as the logsumexp of the logits with the k ids masked
+    out, minus the row's (never 1 - sum q_j). 0 log 0 = 0 for a zero slot,
+    and a row with r = 0 has no rest term: its value is selected away, and
+    at k = C, where the masked logsumexp is over no class at all, the NaN
+    its backward makes falls on scattered entries only, which pass no
+    gradient to the logits. The mean over rows is the plan's loss."""
+    z = logits / temperature
+    lse = torch.logsumexp(z, -1)
+    top = (torch.xlogy(probs, probs) -
+           probs * (z.gather(-1, ids) - lse.unsqueeze(-1))).sum(-1)
+    log_q_rest = torch.logsumexp(z.scatter(-1, ids, -math.inf), -1) - lse
+    tail = torch.where(rest > 0, torch.xlogy(rest, rest) - rest * log_q_rest,
+                       torch.zeros_like(rest))
+    return temperature * temperature * (top + tail)
+
+
 def expand_kv_heads(model):
     """Grouped-query attention -> full multi-head, in place: each key/value
     head's rows are repeated once per query head it serves, as
@@ -692,6 +745,10 @@ def cmd_torch(args):
     load_s = time.perf_counter() - t0
     records = load_records(args.model_dir, args.corpus, args.seq_len)
     train_rec, val_rec = split_tail(records, args.val_frac)
+    # --soft-labels: the sparse teacher of the same records, indexed as
+    # `records` is (the training records are its head, the held-out its tail).
+    soft = (load_soft_labels(np, args.soft_labels, records)
+            if args.soft_labels else None)
     eager = model
     run_model = (torch.compile(model, mode=args.compile_mode, dynamic=False)
                  if args.compile else model)
@@ -700,22 +757,41 @@ def cmd_torch(args):
         if args.device == "mps":
             torch.mps.synchronize()
 
+    def soft_loss(flat, rows):
+        """Per-row bucket KL of `flat` [B * S, C] against records `rows`."""
+        ids, probs, rest, t = soft
+        k = ids.shape[-1]
+
+        def tensor(a, dtype=loss_dtype):
+            return torch.from_numpy(a[rows].reshape(-1, *a.shape[2:])).to(
+                args.device, dtype)
+        return soft_bucket_kl(torch, flat, tensor(ids, torch.int64).reshape(
+            -1, k), tensor(probs), tensor(rest), t)
+
     @torch.no_grad()
     def evaluate():
+        """(loss, accuracy, cross-entropy) over the held-out records: the
+        loss is the training objective — the bucket KL under --soft-labels,
+        as a ctx-kl package's eval program scores it."""
         eager.eval()
-        loss = correct = tot = 0
+        loss = xent = correct = tot = 0
         for i in range(0, len(val_rec), args.batch):
             rec = torch.from_numpy(val_rec[i:i + args.batch]).to(args.device)
             x, y = rec[:, :-1], rec[:, 1:]
             logits = eager(input_ids=x, use_cache=False).logits.to(loss_dtype)
-            loss += F.cross_entropy(logits.reshape(-1, logits.shape[-1]),
-                                    y.reshape(-1), reduction="sum").item()
+            flat = logits.reshape(-1, logits.shape[-1])
+            xent += F.cross_entropy(flat, y.reshape(-1),
+                                    reduction="sum").item()
+            if soft is not None:
+                at = len(train_rec) + i
+                loss += soft_loss(flat, slice(at, at + len(rec))).sum().item()
             correct += (logits.argmax(-1) == y).sum().item()
             tot += y.numel()
         eager.train()
-        return loss / tot, correct / tot
+        return (loss if soft is not None else xent) / tot, correct / tot, \
+            xent / tot
 
-    nan = (float("nan"), float("nan"))
+    nan = (float("nan"),) * 3
     val0 = nan if args.skip_eval else evaluate()
     eval_at = parse_eval_at(args.eval_at, args.steps)
     val_curve = {}
@@ -755,8 +831,9 @@ def cmd_torch(args):
         sync()
         t0 = time.perf_counter()
         logits = run_model(input_ids=x, use_cache=False).logits
-        loss = F.cross_entropy(logits.reshape(-1, logits.shape[-1]).to(loss_dtype),
-                               y.reshape(-1))
+        flat = logits.reshape(-1, logits.shape[-1]).to(loss_dtype)
+        loss = (F.cross_entropy(flat, y.reshape(-1)) if soft is None
+                else soft_loss(flat, ids).mean())  # a training index is a record's
         sync()
         t1 = time.perf_counter()
         loss.backward()
@@ -799,8 +876,13 @@ def cmd_torch(args):
                     lora_init=args.lora_init, start_step=start_step,
                     seeml_checkpoint=args.seeml_checkpoint or None,
                     expand_kv_heads=bool(args.expand_kv_heads),
-                    kv_projections_expanded=expanded),
+                    kv_projections_expanded=expanded,
+                    objective="xent" if soft is None else "ctx-kl",
+                    soft_labels=args.soft_labels or None,
+                    soft_k=None if soft is None else int(soft[0].shape[-1]),
+                    soft_temperature=None if soft is None else soft[3]),
         val_curve=val_curve,
+        val_xent=[val0[2], val1[2]],
         adapters=adapters, adapter_params=sum(q.numel() for q in params),
         load_s=load_s, warmup_steps=w, warmup_s=sum(wall[:w]), first_step_s=wall[0],
         step_ms=step_s * 1000, step_ms_min=min(wall[w:]) * 1000,
@@ -1391,6 +1473,10 @@ def build_parser():
                    help="comma-separated steps after which to write every "
                         "adapter's A and B to --dump-dir/adapters_<step>.npz")
     t.add_argument("--dump-dir", default="")
+    t.add_argument("--soft-labels", default="", metavar="CORPUS.sds",
+                   help="train the context-distillation objective (a ctx-kl "
+                        "package's) against this SDS v4 corpus's teacher; its "
+                        "records must be this row's (checked by digest)")
     t.add_argument("--eval-at", default="",
                    help="comma-separated steps to also evaluate at, in the one "
                         "run (report: val_curve); the trajectory is unchanged")
