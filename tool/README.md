@@ -17,21 +17,18 @@ and its binary for an interpreter reference and fails on one.
 ```
 tool/
   export_model.py          PyTorch / Hugging Face model + data -> SMF / SDS
-  distill_corpus.py        the context-distillation teacher pass -> SDS v4
   seeml_update_compile.cc  the compiler CLI -> a .seeu plan, a package
   seeml_tokenize.cc        the core's tokenizer as a command
   pack_update.py           the package assembler -> .incbin-embedded plan
   seeml_seeu_dump.cc       the plan disassembler (--instrs, --json)
   seeml_abi.cc             the ABI manifest -> tool/seeml/abi.json
   seeml/                   the shared package: formats.py, abi.json,
-                           tokenizer_section.py, content_hash.py, energy.py,
-                           gpu_state.py, plan_cost.py
+                           tokenizer_section.py, content_hash.py, energy.py
   seeml_bench.cc           the benchmark harness -> one JSON per run
   bench_compare.py         the nightly Tier A regression gate
   autotune.py              the offline tuner -> a kernel-policy table
   frontier_exec.py         runs a .seeu on NumPy / PyTorch / MLX
   seeml_plan_probe.cc      its C++ oracle half (every write traced)
-  plan_cost.py             a plan's cost without a clock; the cost ledger
   probe_trace.h            the probe's trace format
   frontier_run.py          torch.compile and MLX-LM beside SeeML
   certify_numerics.py      the certifier -> numerics_certificate.json
@@ -117,46 +114,6 @@ opcode and GEMM shape) — a floor, since it dispatches op by op. `run`
 trains with the feeder's split and shuffle. It needs NumPy; `torch`,
 `torch-mps`, `mlx` and `mlx-tf32` report unavailable, not failed, where
 absent.
-
-**`plan_cost.py`** states what a compiled plan costs, as a function of
-the plan alone. `seeml-plan-probe --cost` reads one program's validated
-instructions and prints its instruction count, its GEMM and attention
-FLOPs, and its operand traffic — the bytes every instruction reads and
-writes, from the extents the validator proved — per opcode; nothing is
-staged, bound or run, so the number is the same on every run, thread
-count, power state and host. `show PLAN` prints the four programs;
-`compare A B` prints the totals and rows on which two plans differ and
-exits 1 when they do. Run it before timing one plan against another: a
-ratio between two plans means what their cost difference says, and the
-clock cannot tell a slower kernel from thirty instructions one plan has
-and the other lacks. `ledger` compiles ten fixture plans (one decoder,
-the compile paths that change what a step costs) and holds their cost
-to `test/tool/plan_cost_ledger.json`: a compiler change that adds an
-instruction, a FLOP or a byte of traffic fails
-`test/tool/plan_cost_test.py` with the numbers that moved, and a change
-meant to move them commits `ledger --update`'s diff. FLOPs bound the
-GEMM-bound part of a step and traffic the bandwidth-bound part; neither
-is a time, and what they cannot see — which side of a GPU backend an
-instruction runs on — the backend counts: `seeml-plan-probe --time`
-prints `cpu_resident` and `cpu_drains`, the instructions a Metal range
-ran on the CPU and the waits for the GPU they forced.
-
-**`distill_corpus.py`** is context distillation's teacher pass
-([docs/compiler.md](../docs/compiler.md)): a Hugging Face causal model
-reads `[context ; record]` for every record of a corpus and its
-next-token distribution at each position — at `--temperature`, in
-float64 — is cut to the `--k` most probable tokens and the rest mass,
-and written as an SDS v4 corpus for `--loss ctx-kl`. `--distill-weight W`
-stores the mixed target `W·teacher + (1 − W)·onehot(next token)` instead
-(at temperature 1), so the composite objective costs one loss pair a step,
-not two. The context is the
-same for every record, so its keys and values are computed once and
-each batch starts from a copy of that cache; a sample of records also
-runs uncached, and the largest logit difference is reported and held to
-`--cache-tolerance` (a NaN on either path is a refusal, not a zero).
-`<out>.distill.json` records the provenance: the hashes of the
-teacher's files and of the context, k, T, the device, the records'
-digest and the library versions. Tier 2.
 
 **`frontier_run.py`** is the frontier harness: `torch.compile` (eager or
 compiled, CPU or MPS, f32 or bf16) and MLX-LM LoRA (bf16 or true f32) on the

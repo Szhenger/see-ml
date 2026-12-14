@@ -24,11 +24,9 @@ SMF     v7       v1-v7   tool/export_model.py: the lowest version that carries
                          the model (3, 4, 5, 6, or 7 with a tokenizer);
                          SaveSmf (compiler/frontend/egressor/model_writer.cc):
                          6, or 7 with a tokenizer
-SDS     v4       v1-v4   token corpus 2, feature corpus 1; either is 3 when
-                         it names a tokenizer, a token corpus also when masked;
-                         a token corpus is 4 when it carries a sparse teacher
-SEEU    v28      v4-v28  the compiler: 26; 27 when the plan carries opcode 58;
-                         28 when it carries the ctx-kl pair (59, 60)
+SDS     v3       v1-v3   token corpus 2, feature corpus 1; either is 3 when
+                         it names a tokenizer, a token corpus also when masked
+SEEU    v27      v4-v27  the compiler: 26, or 27 when the plan carries opcode 58
 SEKP    v6       v6      6
 ```
 
@@ -120,12 +118,12 @@ special[num_special]: u32 id              split before the pattern, longest matc
 
 The fixed head, through `chat_template_len`, is 52 bytes. The core implements one family — byte-level BPE with the GPT-2 pattern, optionally after the Digits splitter, special tokens first — and both planes refuse every other construct by name: the exporter writes no normalizer, explicit `Split` pattern, byte fallback, unknown token or non-BPE model, and the reader takes no kind, pre-tokenizer or flag it does not run. The encoder is proven against the reference tokenizer at export (`tool/export_model.py --tokenizer-parity`, over `test/fixtures/tokenizer/adversarial.txt`, through `seeml-tokenize`), and the vocabulary must be the embedding table's rows and the head's width.
 
-## SDS — SeeML Dataset (`.sds`, v4)
+## SDS — SeeML Dataset (`.sds`, v3)
 
 The corpus container — deliberately the simplest format in the family, because a dataset is just samples:
 
 ```
-u32 magic "SDS1"; u32 version (1, 2, 3 or 4)
+u32 magic "SDS1"; u32 version (1, 2 or 3)
 u64 num_samples; u64 input_dim
 u32 label_kind      0 none | 1 class index (i32) | 2 dense (f32[label_dim])
 u32 input_kind      (v2) 0 = f32 feature rows | 1 = i32 token records
@@ -133,12 +131,7 @@ u32 input_kind      (v2) 0 = f32 feature rows | 1 = i32 token records
 u64 label_dim
 u64 tokenizer_hash  (v3) the SMF tokenizer section the ids came from; 0 = none
 u32 flags           (v3) bit 0 = token records carry a loss mask
-                    (v4) bit 1 = token records carry a sparse teacher
 u32 reserved; u64 reserved   (v3) must be 0
-                    (v4) the u32 is soft_k, the teacher's top-k (1..256);
-                    the u64's low half the f32 bits of the temperature the
-                    teacher's probabilities were taken at (in [1e-3, 1e3]),
-                    its high half 0
 records[num_samples]:
   input_kind 0: f32 input[input_dim], then the label
   input_kind 1: i32 tokens[input_dim + 1] and NO stored label — one
@@ -148,31 +141,18 @@ records[num_samples]:
                 under the mask flag, then u8 mask[S] padded to 4 bytes:
                 1 where the next token is a loss target, 0 where the
                 feeder stages the label -1 the masked loss ignores
-                (every record keeps at least one target);
-                under the sparse-teacher flag (v4), then per record
-                i32 ids[S·k], f32 probs[S·k], f32 rest[S]: for each of the
-                S positions the teacher's k most probable next tokens, their
-                probabilities, and the mass it left on every other token
+                (every record keeps at least one target)
 ```
 
-A 40-byte header (64 from v3), then fixed-size records — so sample k lives at a *computable* offset, no index needed. `label_kind` covers the three training modes: a class index for cross-entropy, a dense vector for regression with MSE, none for distillation, where the teacher provides the target. Token corpora shuffle, split and replay whole records, so no sequence is ever cut or mixed. v2 gives v1's padding word meaning as `input_kind`; v3 adds the 24-byte tail; v4 gives the tail's two reserved words meaning and is written only for a corpus that carries a sparse teacher, so every earlier corpus keeps its bytes.
-
-**The sparse teacher (v4)** is what context distillation trains against ([compiler.md](compiler.md)): a teacher model read each record *behind a context the student will not see* and left, per position, a distribution over the next token. A dense one is a float per vocabulary entry per position — 49,152 for SmolLM, 200 KB a position — so the corpus keeps the `k` largest probabilities, their ids, and one number for everything else: `rest = 1 − Σ probs`, computed as a sum over the dropped entries, never as that difference. A position costs `8k + 4` bytes (260 at k = 32), and the objective built on it is a lower bound of the dense one that is tight where the teacher is confident. A position's `k` entries are in canonical order — probability descending, ties by ascending id — so two writers of the same teacher produce the same bytes. `tool/distill_corpus.py` writes it ([usage.md](usage.md)). Beyond the rules below, a v4 corpus is refused when:
-
-- `soft_k` is outside [1, 256] or exceeds the model's vocabulary; the temperature is not a finite value in [1e-3, 1e3]; the flag is missing (v4 exists for the teacher alone) or a loss mask rides beside it (not yet);
-- a position's ids repeat or fall outside the vocabulary; a probability or a rest mass is outside [0, 1] or not finite; or `Σ probs + rest` is further from 1 than `(k + 2)·2⁻²²` — the rounding of `k + 1` floats, not a tolerance for a teacher that does not sum to one;
-- `k` equals the vocabulary and a rest mass is not exactly zero (no entry is left for it to sit on);
-- the plan it is fed to does not carry the ctx-kl objective, or was compiled for another `k` or temperature: the staged block has one layout and the plan's kernels read exactly that one.
-
-For every version, refused:
+A 40-byte header (64 from v3), then fixed-size records — so sample k lives at a *computable* offset, no index needed. `label_kind` covers the three training modes: a class index for cross-entropy, a dense vector for regression with MSE, none for distillation, where the teacher provides the target. Token corpora shuffle, split and replay whole records, so no sequence is ever cut or mixed. v2 gives v1's padding word meaning as `input_kind`; v3 adds the 24-byte tail. Refused:
 
 - a file the records do not fill exactly — appended bytes or a short file are refused, not read around;
 - a negative token id, an unknown flag bit, a mask without token records, a nonzero reserved word;
 - under a plan bound to a tokenizer (v22), a corpus naming another section, whose ids would mean other strings (one naming none is taken on its geometry).
 
-## SEEU — Update Plan (`.seeu`, v28)
+## SEEU — Update Plan (`.seeu`, v27)
 
-The star of the show: the fully compiled update. One file holds four instruction streams — **train**, **eval** (forward and loss, for the validation gate), **merge**, and under gradient accumulation **step** (the optimizer alone; train then computes gradients only) — with the frozen weights (*rodata*), the initial image of the arena's persistent segment, and the emit table. A `PlanHeader` at offset 0 addresses every section, each 64-byte aligned; the definition is `source/plan/schema.h` (currently v28).
+The star of the show: the fully compiled update. One file holds four instruction streams — **train**, **eval** (forward and loss, for the validation gate), **merge**, and under gradient accumulation **step** (the optimizer alone; train then computes gradients only) — with the frozen weights (*rodata*), the initial image of the arena's persistent segment, and the emit table. A `PlanHeader` at offset 0 addresses every section, each 64-byte aligned; the definition is `source/plan/schema.h` (currently v27).
 
 ### The header
 
@@ -181,13 +161,12 @@ The star of the show: the fully compiled update. One file holds four instruction
 ```
 off  type   field                       meaning
   0  u32    magic                       "SEEU" (0x55454553)
-  4  u32    version                     4..28
+  4  u32    version                     4..27
   8  u64    arena_size                  the one device allocation, bytes
  16  u64    persistent_size             its checkpointed prefix (adapters, moments)
  24  u64×2  input_ref, input_floats     the input slot; batch × width floats
  40  u64×2  label_ref, label_bytes      the label slot; bytes per batch
- 56  u32    label_kind                  0 none, 1 class indices (i32), 2 dense f32,
-                                        3 sparse teacher (v28): the soft block
+ 56  u32    label_kind                  0 none, 1 class indices (i32), 2 dense f32
  60  u32    optimizer_kind              0 SGD, 1 AdamW (any other word refused)
  64  u64    loss_ref                    the scalar loss slot
  72  u64×2  train_instr_offset, _count
@@ -243,7 +222,7 @@ Every instruction is exactly 64 bytes — one cache line:
 u16 opcode | u16 flags | u32 imm | u64 in[4] | u64 out[3]
 ```
 
-`in[]` holds tensor refs, `out[]` dimensions (a GEMM's M, N, K) and further refs. `seeml-seeu-dump --instrs` prints a plan's streams with the 61 opcodes' names ([usage.md](usage.md)):
+`in[]` holds tensor refs, `out[]` dimensions (a GEMM's M, N, K) and further refs. `seeml-seeu-dump --instrs` prints a plan's streams with the 59 opcodes' names ([usage.md](usage.md)):
 
 ```
  0 nop                      1 gemm.nn                  2 gemm.nt
@@ -265,8 +244,7 @@ u16 opcode | u16 flags | u32 imm | u64 in[4] | u64 out[3]
 48 attn.dq.tiled           49 attn.dk.tiled           50 attn.dv.tiled
 51 softmax_xent_masked.fwd 52 softmax_xent_masked.bwd 53 sqnorm.accum
 54 clip.global             55 segment.starts          56 attn.fwd.seg
-57 attn.fwd.tiled.seg      58 adamw8.step             59 ctx_kl.fwd
-60 ctx_kl.bwd
+57 attn.fwd.tiled.seg      58 adamw8.step
 ```
 
 `source/plan/instruction.h` lists each opcode's operands. The encodings a decoder cannot guess:
@@ -279,7 +257,6 @@ u16 opcode | u16 flags | u32 imm | u64 in[4] | u64 out[3]
 - **The segment mask** (`--segment-mask`) keeps a position from attending across the documents of a packed window. `kSegmentStarts` (55) reads i32 tokens (`in[0]`) and writes an i32 start per position (`in[1]`): one past the last occurrence before it of the separator id in `out[1]`, else 0; `out[0]` = `B<<32|S`. `kAttnFwdSeg` (56) is `kAttnFwd` with the geometry packed into `out[1]` and the starts in `out[2]`; keys before a row's start enter the probability cache as exact zeros, so the cached backward needs nothing more. `kAttnFwdTiledSeg` (57) is the tiled forward in that layout, leaving each row's start in its stats row. A starts operand must be a `kSegmentStarts` result of the same program, unwritten since.
 - **The global clip** (`--clip-mode global`). `kSqNormAccum` (53) adds the squared norm of `in[0]` into a one-float slot (`in[1]`); `kClipGlobal` (54) scales `in[0]` by `min(1, max/√acc)`, threshold in `in[2]`. Every accumulation precedes the first scaling, so every gradient sees one factor, and the slot is zeroed after the steps. A non-finite norm refuses the step.
 - **`kAdamW8Step`** (58): p, g (f32), the m codes (int8) and v codes (uint8) in `in[0..3]`, each `[count]`; `out[0]` count, `out[1]` the fused clip, `out[2]` the scales.
-- **Context distillation** (`--loss ctx-kl`, v28). `kCtxKlFwd` (59) takes the logits `[N, C]`, the **soft block**, the loss slot and a probability buffer `[N, C]` in `in[0..3]`; `kCtxKlBwd` (60) takes those probabilities, the soft block, the seed and the logit gradient. Both carry `out[0]` = `N<<32|C`, `out[1]` = the loss scale's f32 bits (high half) over the temperature's (low half), and `out[2]` = k. Unlike the dense KL's word, the scale is always written out: a zero, non-finite or non-positive high half is refused, as is a temperature outside [1e-3, 1e3] or a k outside [1, min(256, C)]. The soft block is the plan's label slot under `label_kind` 3 — a structure of arrays over the batch's N rows, `i32 labels[N] | i32 ids[N·k] | f32 probs[N·k] | f32 rest[N]`, `label_bytes = N·(8 + 8k)` — which only the feeder writes (an instruction that names it as an output is refused, like every staged slot), from a corpus it has already held to the rules above; the kernels index logits by those ids without a second check.
 
 The `flags` word (v5) is zero on every opcode not listed, and an unknown bit is refused:
 
@@ -389,9 +366,6 @@ v25  55-56, the attention segment mask
 v26  57; the stats row's fourth float becomes the row's start
      (kAttnFwdTiled writes 0, so unmasked plans keep their bits)
 v27  58 and the quantized ledger line; a plan without 58 is still v26
-v28  59-60, the context-distillation KL against a sparse teacher, and
-     label_kind 3, the soft block they read; a plan without them is still
-     v26 or v27
 ```
 
 ## Checkpoint (`SEKP`, v6)

@@ -94,29 +94,6 @@ What no single model can answer, `sema::VerifyCrossInputs` checks once both are 
 
 **Distillation** trains the student to imitate a *teacher* model's output probabilities instead of (or alongside) hard labels. Why is that better than the label? The label says "cat." The teacher says "cat 0.90, dog 0.09, car 0.0001" — it also says a cat looks far more like a dog than a car. That weighting of the wrong answers is the teacher's "dark knowledge," and dividing both models' logits by a temperature `T > 1` softens the distributions to expose more of it. The teacher's graph is built by the same `BuildForward` with every value id prefixed `t::`, sharing the student's input; the prefix is how LoRA, autodiff and quantization recognize it and leave it alone.
 
-**Context distillation** (`--loss ctx-kl`) is distillation with one twist: the teacher is *the same model*, reading each record behind a **context** — a system prompt, a manual, a set of facts — that the student never sees. Train the student to answer as the teacher does, and the context's effect moves out of the prompt and into the adapter: the model behaves as if it had read the context, with none of it in the window. Here the teacher cannot ride in the plan. Its input is not the student's (the context stands in front of every record), and running it on the device would cost the long forward the method exists to remove. So the teacher runs **offline, once**, on the build host (`tool/distill_corpus.py`), and what it said is stored in the corpus beside the tokens.
-
-What it said, exactly, is a probability for every vocabulary entry at every position — far too much to store. The corpus keeps each position's `k` most probable next tokens `i₁..i_k` with their probabilities `p₁..p_k`, and one number for all the rest, `r = 1 − Σ pⱼ` (SDS v4, [formats.md](formats.md)). The objective is the KL divergence between the two distributions *as seen through those k + 1 buckets*. With the student's `q = softmax(z/T)` and its own mass on the rest bucket, `q_R = Σ_{c ∉ top-k} q_c`:
-
-```
-L = T² · mean over positions of  [ Σⱼ pⱼ·(log pⱼ − log q_{iⱼ})  +  r·(log r − log q_R) ]
-```
-
-Three facts make this the right thing to minimize. It is a true divergence — non-negative, zero exactly when the student puts `pⱼ` on each kept token and `r` on the rest. It never exceeds the dense KL it stands in for (merging outcomes can only lose information), and the gap is `r` times the divergence *inside* the rest bucket — small precisely where the teacher is confident. And at `k = C`, `r = 0` it *is* the dense KL. The student is not told how to spread the rest mass among the tokens the teacher did not name; it is told how much to put there in total.
-
-The gradient has the shape every softmax loss has, prediction minus target:
-
-```
-dL/dz_c = (T/N) · (q_c − p*_c)      p*_c = pⱼ           for c = iⱼ, a kept token
-                                    p*_c = r·q_c / q_R   otherwise
-```
-
-On a kept token the target is the teacher's probability. On the rest, the target is the student's *own* distribution, rescaled so the bucket holds `r`: within the bucket the student is pushed nowhere, only the bucket's total is corrected. The targets sum to one, so the gradient sums to zero along each row, as a softmax gradient must. `--loss xent+ctx-kl` mixes this with the next-token cross-entropy, `(1 − w)·xent + w·L` (`--distill-weight`).
-
-The compiler takes `k` and `T` from the corpus `--data` names (they decide the staged block's layout, so the plan and the corpus cannot disagree) and refuses what could not train: a `--teacher` (the teacher already ran), a contradicting `--temperature`, a corpus that carries a loss mask or no teacher. The label slot becomes the **soft block** (`label_kind` 3), sized for a batch; the plan is v28.
-
-Two numerical decisions are part of the contract ([runtime.md](runtime.md) has the kernels). `q_R` is a *sum over the complement*, never `1 − Σ q_{iⱼ}`: when the student agrees with a confident teacher the top-k holds nearly all the mass, and the subtraction would leave rounding noise where the rest mass should be — in a term that is then divided by. And `log q_{iⱼ}` is taken from the logits (`z/T − logsumexp`), not from the stored probability, so a kept token the student has all but ruled out (`q` underflowed to zero in f32) still scores its true, finite, large loss and pulls back. Only a rest bucket that underflows *entirely* against a teacher that put mass there has no finite score: the loss is `+∞`, which the gate refuses — never a silent `0/0` in the gradient. How far that is depends on the temperature. An f32 probability underflows about 104 below the row's maximum in `z/T`, so the bucket is lost when every token outside the top-k sits more than `104·T` logits below the best one: out of reach at `T = 1`, where language-model logits span tens, and an ordinary confident position at `T ≤ 0.2`. The format accepts temperatures down to 10⁻³ because the dense KL does; for this loss, distill at `T ≥ 1`.
-
 ### The data path: the corpus is an input too
 
 The frontend's second input ([`frontend/tokenization/`](../compiler/frontend/tokenization/README.md)) is the training data. A v7 model carries its **tokenizer section** — byte-level BPE with the GPT-2 split pattern ([formats.md](formats.md)) — so with `--data` the compiler runs the pipeline itself: raw text (`.txt`, one document; `.jsonl`, one `{"text": ...}` per line) is sanitized, deduplicated, encoded, joined by the document separator (the EOS, or `<|endoftext|>` when the EOS is the ChatML turn end `<|im_end|>`) and cut into `S + 1` windows (never padded: every position is a loss target), then written beside the plan as canonical SDS. A pre-tokenized `.sds` is held to the model instead: its tokenizer identity, its record width, and every id below the narrowest embedding table the plan gathers from (the student's or, under distillation, the teacher's) and below the head's width when the labels are next tokens — the bound the device will enforce, held here so no corpus is pinned that every run would refuse. Either way the plan is **pinned** to the corpus by `ContentHash64` (`corpus_hash`, `kDataFlagCorpusPinned`, plan v22) and the device refuses any other file: the records the accountant counted are the records that train.
@@ -185,7 +162,6 @@ Some vocabulary for the loss rows. **Logits** are a classifier's raw scores; **s
 | `loss = xent(logits, y)` | `dlogits = seed·(softmax(logits) − onehot(y))/N` | `sc_low.softmax_xent_grad` |
 | `loss = mse(p, t)` | `dp = seed·2(p − t)/count` | `sc_low.mse_grad` |
 | `loss = T²·KL(teacher ∥ student)` | `dlogits = seed·T·(p_s − p_t)/N` | `sc_low.kl_grad` |
-| `loss = T²·KL_{k+1 buckets}(teacher ∥ student)` | `dlogits = seed·T·(q − p*)/N` (above) | `sc_low.ctx_kl_grad` |
 
 Two remarks. The softmax-cross-entropy gradient `probs − onehot` is one of the loveliest results in the field — the messy derivative of a log of a softmax collapses into a subtraction — and it's why the forward keeps its probabilities. And the matmul rules explain the runtime's GEMM variants: training needs `NT` (`dC @ Wᵀ`) and `TN` (`Xᵀ @ dC`) as first-class citizens, not just `NN`. (The `T²` keeps the soft-target gradient commensurate with a hard-label term at any temperature.)
 
