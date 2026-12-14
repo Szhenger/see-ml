@@ -181,10 +181,13 @@ class ExecutorBackend {
   /// depend on (a drain: the command buffer committed and waited for in the
   /// middle of a range). Both are decided by the plan's instructions and
   /// the bound device, never by timing, so a program that drains twice
-  /// drains twice on every execution: the part of a GPU step's cost that
-  /// FLOPs and operand traffic cannot see, counted instead of clocked
-  /// (docs/benchmarks.md, "Cost before clock"). 0 on the CPU backend, which
-  /// defers nothing.
+  /// drains twice on every execution after its first: the part of a GPU
+  /// step's cost that FLOPs and operand traffic cannot see, counted instead
+  /// of clocked (docs/benchmarks.md, "Cost before clock"). (The first
+  /// execution can read one lower: a kernel's scratch buffer that grows on
+  /// first use flushes once, uncounted, and a later instruction then finds
+  /// nothing pending. Count after a warm-up, as seeml-plan-probe does.) 0
+  /// on the CPU backend, which defers nothing.
   virtual uint64_t cpu_resident_executions() const { return 0; }
   virtual uint64_t cpu_resident_drains() const { return 0; }
 };
