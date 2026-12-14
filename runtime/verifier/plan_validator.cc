@@ -192,9 +192,13 @@ struct InstructionProof {
   // "absent" (scale 1.0) and any written scale must be a finite positive
   // float — Execute() multiplies by it blindly, and a zero or NaN scale
   // would train on nothing, silently.
-  // The ctx-kl pair (v28) carries the same word in out[1], under its name.
+  // The ctx-kl pair (v28) carries the same word in out[1], under its name,
+  // and with no "absent": the compiler always writes T^2, so a v28 pair
+  // states its scale (`scale_required`) and a zero high word is refused,
+  // not read as 1.0 — the convenience stays the pre-v28 KL family's.
   [[nodiscard]] std::expected<void, std::string> KlWordOk(
-      uint64_t word, const char* family = "kl_distill") const {
+      uint64_t word, const char* family = "kl_distill",
+      bool scale_required = false) const {
     const float t = std::bit_cast<float>(static_cast<uint32_t>(word));
     if (!std::isfinite(t) || t < up::kKlTemperatureMin ||
         t > up::kKlTemperatureMax)
@@ -209,7 +213,13 @@ struct InstructionProof {
             std::to_string(up::kSeeuKlScaleVersion) + " plan");
       return {};
     }
-    if (hi == 0) return {};
+    if (hi == 0) {
+      if (!scale_required) return {};
+      return diag::validating::Error(
+          std::string(family) +
+          " carries no loss scale: the high word must state it (opcode " +
+          std::to_string(ins.opcode) + ")");
+    }
     const float scale = std::bit_cast<float>(static_cast<uint32_t>(hi));
     if (!std::isfinite(scale) || scale <= 0.0f)
       return diag::validating::Error(std::string(family) +
@@ -667,7 +677,8 @@ std::expected<void, std::string> InstructionProof::Loss() {
       uint64_t soft = 0;
       if (!MulOk(up::HighWord(d0), up::LowWord(d0), &nc)) return Fail();
       if (auto r = CtxKlTopKOk(d2, up::LowWord(d0)); !r) return r;
-      if (auto r = KlWordOk(d1, "ctx_kl"); !r) return r;
+      if (auto r = KlWordOk(d1, "ctx_kl", /*scale_required=*/true); !r)
+        return r;
       if (!MulOk(up::HighWord(d0), up::CtxKlSoftWords(d2), &soft))
         return Fail();
       if (!RefOk(ins.in[0], nc, false) ||

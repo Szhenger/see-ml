@@ -177,7 +177,9 @@ void ScanEvalTail(const std::vector<up::UpdateInstruction>& eval,
       // so the forward is the program's last instruction — nothing after
       // it can have reused q's range. The soft block is the label slot,
       // which no program writes (the executor contract).
-      const uint64_t scale_bits = up::HighWord(ins.out[1]);
+      // The scale is the word's high half as written: the validator
+      // refuses a v28 pair that leaves it zero, so nothing here reads an
+      // absent scale as 1.0.
       eval_tail = EvalTail{};
       if (last)
         eval_tail = {EvalTail::kCtxKl,
@@ -186,9 +188,7 @@ void ScanEvalTail(const std::vector<up::UpdateInstruction>& eval,
                      up::LowWord(ins.out[0]),
                      up::kNullRef,
                      ins.out[2],
-                     scale_bits == 0 ? 1.0f
-                                     : std::bit_cast<float>(
-                                           static_cast<uint32_t>(scale_bits))};
+                     std::bit_cast<float>(up::HighWord32(ins.out[1]))};
     }
   }
   // The engine reads a tail's operands itself, after the program, where
