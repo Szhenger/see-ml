@@ -205,6 +205,12 @@ const std::vector<SeedCase>& SeedCases() {
        kArmPlan,
        PlanRun({kEvaluated}),
        {OpCode::kSegmentStarts, OpCode::kAttnFwdTiledSeg}},
+      // v28: the ctx-kl pair, its teacher block synthesized at the plan's
+      // own k and temperature (label_kind 3).
+      {"plan-dec-ctxkl",
+       kArmPlan,
+       PlanRun({kEvaluated}),
+       {OpCode::kCtxKlFwd, OpCode::kCtxKlBwd}},
       {"plan-dec-clip-global-accum",
        kArmPlan,
        PlanRun({kEvaluated}),

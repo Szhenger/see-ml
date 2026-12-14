@@ -1136,13 +1136,11 @@ TEST(PlanValidator, TheCtxKlPairIsBoundedAndVersionedFromV28) {
     EXPECT_EQ(extents->ranges[1].bytes, 2u * (8 + 8 * 2));  // N (8 + 8k)
     EXPECT_FALSE(extents->ranges[1].write);
     EXPECT_EQ(extents->ranges[2].write, fwd);  // the loss, or the seed
-    // The absent scale is 1.0, as on the KL pair; k may be C.
-    up::UpdateInstruction plain = pair;
-    plain.out[1] = f32(2.0f);
-    EXPECT_OK(ValidateInstruction(plain, kArena, kRodata, up::kSeeuVersion));
-    plain.out[2] = 3;
-    plain.in[3] = up::MakeArenaRef(256);  // the block grew to 2 x 8 words
-    EXPECT_OK(ValidateInstruction(plain, kArena, kRodata, up::kSeeuVersion));
+    // k may be C.
+    up::UpdateInstruction whole = pair;
+    whole.out[2] = 3;
+    whole.in[3] = up::MakeArenaRef(256);  // the block grew to 2 x 8 words
+    EXPECT_OK(ValidateInstruction(whole, kArena, kRodata, up::kSeeuVersion));
     using I = up::UpdateInstruction;
     const auto bad = [&](auto mutate, const char* needle,
                          uint32_t version = up::kSeeuVersion) {
@@ -1167,6 +1165,12 @@ TEST(PlanValidator, TheCtxKlPairIsBoundedAndVersionedFromV28) {
     for (const float scale : {-1.0f, -0.0f, nan, INFINITY})
       bad([&](I& i) { i.out[1] = (f32(scale) << 32) | f32(2.0f); },
           "ctx_kl loss scale");
+    // No absent scale on the pair (unlike the KL pair, whose zero high
+    // word reads as 1.0): the compiler writes T^2, so a zero high word —
+    // +0.0f's bits — is a plan that never stated its scale.
+    bad([&](I& i) { i.out[1] = f32(2.0f); }, "ctx_kl carries no loss scale");
+    bad([&](I& i) { i.out[1] = (f32(0.0f) << 32) | f32(2.0f); },
+        "ctx_kl carries no loss scale");
     // The soft block: one word past the arena, misaligned, absent; and the
     // rows it spans follow N (6 rows reach the written q at 192).
     bad([](I& i) { i.in[1] = up::MakeArenaRef(kArena - 44); }, "out of bounds");
@@ -1483,6 +1487,8 @@ const std::vector<OperandRow>& OperandRows() {
                      packed = up::PackAttnGeometry(B, S, H, d),
                      rc = up::PackWords(rows, cols);
   const uint64_t base = F32(10000.0f), temp = F32(2.0f);
+  // The ctx-kl pair states its loss scale (T^2) in the high word (v28).
+  const uint64_t ctx_temp = (F32(4.0f) << 32) | temp;
   constexpr uint64_t moments = up::kMomentBlock + 1;  // two blocks
   constexpr uint64_t vocab = 5, dim = 3, tokens = 2;
   const uint16_t bias = up::MakeEpilogueFlags(true, up::EpilogueAct::kNone);
@@ -1610,11 +1616,11 @@ const std::vector<OperandRow>& OperandRows() {
       // Context distillation (v28): the soft operand is the label slot, a
       // row of 2 + 2k four-byte words (label, ids, probs, rest); k = 2.
       {"ctx_kl_fwd",
-       Shape(Op::kCtxKlFwd, rc, temp, 2),
+       Shape(Op::kCtxKlFwd, rc, ctx_temp, 2),
        {R(kIn0, nc), R(kIn1, rows * up::CtxKlSoftWords(2)), W(kIn2, 1),
         W(kIn3, nc)}},
       {"ctx_kl_bwd",
-       Shape(Op::kCtxKlBwd, rc, temp, 2),
+       Shape(Op::kCtxKlBwd, rc, ctx_temp, 2),
        {R(kIn0, nc), R(kIn1, rows * up::CtxKlSoftWords(2)), R(kIn2, 1),
         W(kIn3, nc)}},
       // Clips and optimizer steps: in place over [n].

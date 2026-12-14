@@ -278,10 +278,8 @@ def token_sds(records, mask=False):
     return out
 
 
-# SDS v4 (context distillation, source/language/dataset_format.h): stated
-# here until tool/seeml/formats.py carries the version and the flag.
-SDS_VERSION_SOFT = 4
-SDS_FLAG_SOFT_LABELS = 1 << 1
+# SDS v4 (context distillation, source/language/dataset_format.h): the
+# version and the flag are tool/seeml/formats.py's.
 SOFT_K = 3
 SOFT_TEMPERATURE = 2.0
 # A teacher position's top-k probabilities and rest mass: dyadic, so each
@@ -301,10 +299,10 @@ def soft_sds(records):
     ascending id) and position-major, as dataset_format.h lays them out."""
     rng = Lcg(10)
     t_bits = struct.unpack("<I", struct.pack("<f", SOFT_TEMPERATURE))[0]
-    out = formats.SDS_HEADER.pack(formats.SDS_MAGIC, SDS_VERSION_SOFT,
+    out = formats.SDS_HEADER.pack(formats.SDS_MAGIC, formats.SDS_VERSION,
                                   len(records), SEQ, 1, 1, 0)
-    out += formats.SDS_HEADER_V3_TAIL.pack(0, SDS_FLAG_SOFT_LABELS, SOFT_K,
-                                           t_bits)
+    out += formats.SDS_HEADER_V3_TAIL.pack(0, formats.SDS_FLAG_SOFT_LABELS,
+                                           SOFT_K, t_bits)
     for ids in records:
         teacher, probs, rest = [], [], []
         for _ in range(SEQ):
@@ -391,6 +389,10 @@ PLANS = [
     ("plan-dec-clip-global-accum", "dec", None, 2 * SEQ,
      DEC + ["--clip-mode", "global", "--clip-norm", "0.05", "--grad-accum",
             "2"]),
+    # Context distillation (plan v28): the ctx-kl pair over the soft
+    # teacher block (label_kind 3), k and T from the soft corpus.
+    ("plan-dec-ctxkl", "dec", "soft.sds", 2 * SEQ,
+     DEC + ["--loss", "ctx-kl", "--attention", "cached"]),
 ]
 
 

@@ -532,6 +532,8 @@ Status Compilation::DecideSoftTeacher() {
         "the teacher's top-k " + std::to_string(soft_k) + " is not in [1, " +
             std::to_string(kCtxKlMaxK) + "] and at most the head's " +
             std::to_string(classes) + " classes");
+  facts.soft_k = soft_k;  // the analysis screen's rows
+  facts.soft_temperature = soft_temperature;
   return {};
 }
 

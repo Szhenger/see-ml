@@ -349,11 +349,16 @@ void CtxKlFwd(const float* logits, const SoftTeacher& soft, float* loss,
 void CtxKlBwd(const float* q, const SoftTeacher& soft, const float* seed,
               float* dlogits, size_t N, size_t C, size_t k, float T,
               float loss_scale);
-// One row's bracket from the stored q alone — log q_j = log(q_j), q_R the
-// f64 sum of q over the complement — for the eval tail's real rows (the
-// forward's bracket within f32 rounding of q); unscaled.
-double CtxKlRowFromQ(const float* q, const int32_t* ids, const float* probs,
-                     float rest, size_t C, size_t k);
+// One row's bracket, unscaled, for the eval tail's real rows: exactly the
+// forward's — log q_j read off the row's logits at temperature T (the same
+// lse, in f64), q_R the f64 sum of the stored q (the forward's output) over
+// the complement — the one helper CtxKlFwd calls per row. So a top-k id
+// whose q_j underflowed in f32 while p_j > 0 scores its true, finite loss
+// here as in the forward, never log(0). A one-row forward's loss is
+// float(CtxKlRowLoss(...)) * loss_scale, bit for bit.
+double CtxKlRowLoss(const float* logits, const float* q, const int32_t* ids,
+                    const float* probs, float rest, size_t C, size_t k,
+                    float T);
 
 // --- Gradient conditioning ---------------------------------------------------
 // Per-tensor L2 norm clip in place: g *= min(1, max_norm / ||g||_2). Returns

@@ -1085,18 +1085,22 @@ double UpdateEngine::RealRowLoss(uint64_t real, const uint8_t* label_slot,
       return sum / static_cast<double>(w);
     }
     case EvalTail::kCtxKl: {
-      // v28: each real row's bracket from the q the forward wrote and the
-      // soft teacher block in the label slot (kernels::CtxKlRowFromQ: log q
-      // of the stored q, q_R summed in f64 over the complement), times the
-      // loss scale, as the forward multiplies its mean.
+      // v28: each real row's bracket exactly as the forward scored it
+      // (kernels::CtxKlRowLoss, the forward's own row helper): log q_j off
+      // the row's logits in f64, q_R the f64 sum of the stored q over the
+      // complement — so a top-k q_j that underflowed in f32 keeps its
+      // finite loss — times the plan's f32 scale word, as the forward
+      // multiplies its mean.
+      const float* logits = ReadPtr(eval_tail_.logits);
       const float* q = ReadPtr(eval_tail_.a);
       const uint64_t C = eval_tail_.width, k = eval_tail_.soft_k;
       const kernels::SoftTeacher soft =
           kernels::SoftTeacherAt(label_slot, header_.batch, k);
       double sum = 0.0;
       for (uint64_t r = 0; r < real; ++r)
-        sum += kernels::CtxKlRowFromQ(q + r * C, soft.ids + r * k,
-                                      soft.probs + r * k, soft.rest[r], C, k);
+        sum += kernels::CtxKlRowLoss(
+            logits + r * C, q + r * C, soft.ids + r * k, soft.probs + r * k,
+            soft.rest[r], C, k, eval_tail_.temperature);
       return sum * static_cast<double>(eval_tail_.loss_scale);
     }
     case EvalTail::kWeighted:
