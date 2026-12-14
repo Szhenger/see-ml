@@ -1,0 +1,7 @@
+quad 1 | A 223.24 g7.08 l1.1:Terminal | B 239.61 g6.90 l98.2:XprotectService | B 239.97 g6.98 l1.3:Terminal | A 222.62 g7.14 l1.1:NotificationCenter
+quad 2 | A 232.69 g6.67 l28.7:launchd | B 256.04 g6.06 l107.1:com.apple.WebKit.WebContent | B 255.45 g6.08 l59.6:com.apple.WebKit.WebContent | A 227.81 g6.70 l4.7:Terminal
+quad 3 | A 228.98 g6.64 l9.8:com.apple.WebKit.WebContent | B 245.06 g6.63 l8.6:WindowServer | B 250.03 g6.51 l22.1:WindowServer | A 228.62 g6.68 l15.3:WindowServer
+quad 4 | A 226.52 g6.89 l13.1:spotlightknowledged.updater | B 248.71 g6.49 l29.1:WindowServer | B 243.53 g6.66 l20.9:WindowServer | A 229.02 g6.59 l11.9:WindowServer
+quad 1 | A 219.43 g7.39 l6.8:Terminal | B 234.41 g7.24 l4.7:Terminal | B 238.88 g6.98 l12.0:WindowServer | A 222.56 g7.13 l3.7:duetexpertd
+quad 2 | A 225.64 g7.05 l8.5:corespotlightd | B 237.68 g7.07 l6.5:Terminal | B 238.03 g7.08 l6.7:Terminal | A 222.36 g7.25 l6.4:Terminal
+quad 3 | A 222.84 g7.13 l7.1:Terminal | B 241.61 g6.68 l8.0:Terminal | B 239.93 g6.87 l6.4:coreaudiod | A 224.04 g7.07 l6.8:Terminal

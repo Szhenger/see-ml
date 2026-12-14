@@ -80,6 +80,27 @@ These rules are normative. A number taken any other way is not a benchmark.
   update is a reported number: every package's `--report` carries a
   `lifecycle` object (load and validate, dataset, training, the seconds
   inside every evaluation, merge, commit, the whole wall).
+- **Cost before clock.** Before two plans are timed against each other,
+  `tool/plan_cost.py compare A B` must show that they differ in the rows
+  under test and nowhere else. A plan's cost — its instruction count, its
+  GEMM and attention FLOPs, the bytes its operands read and write, from
+  `seeml-plan-probe --cost` — is a function of the plan alone, the same on
+  every run, thread count, power state and host; a clock is none of those.
+  The rule was paid for (2026-12-14): the first timing of the
+  context-distillation loss against the cross-entropy read 1.070, and the
+  cost showed the two plans also differed in thirty attention instructions
+  — `--data`, which one compile needed and the other did not have, had
+  turned the segment mask on. And the compiler's own performance is held
+  that way: `test/tool/plan_cost_ledger.json` pins the cost of ten
+  fixture plans, and a change that moves one fails
+  `test/tool/plan_cost_test.py` with the numbers, or commits
+  `plan_cost.py ledger --update`'s diff to be reviewed as a number. What
+  the cost cannot see — which instructions a GPU backend runs on the CPU,
+  and how often they make it wait — the backend counts
+  (`ExecutorBackend::cpu_resident_executions` / `cpu_resident_drains`,
+  printed by `seeml-plan-probe --time`), also without a clock: the
+  cross-entropy and context-distillation plans count (0, 0) an execution on
+  Metal, a plan whose loss stays on the CPU (2, 2).
 - **The ledger beside the document.** A run writes to an `out/` directory,
   which git ignores and which lives on one machine, so the summaries a
   dated result is read from — the harness JSON, the compile reports, the
@@ -404,6 +425,91 @@ for SmolLM-135M a PyTorch twin run matches SeeML's per-step training loss
 within 2.5e-5 over 300 steps (Qwen was not measured; the relaxed rows use
 other arithmetic). Qwen's relaxed plans hold no certificate on that
 corpus either: they were not certified in that run.
+
+## Context distillation, measured (2026-12-14)
+
+- **Conditions:** the same Apple M5, **on battery, Low Power Mode on**, and
+  in interactive use; SmolLM-135M only, one LoRA step, rank 8, 4 × 128
+  tokens over 49,152 classes; the runner's step clock. The protocol was
+  written before the first timing and amended three times, each before the
+  runs it governs (`docs/ledger/ctx-distill-2026-12-14/protocol.md`).
+- **Corpus and teacher:** the 2026-12-10 corpus's 1,062 records; the
+  teacher is SmolLM-135M reading each record behind the first 6,000
+  characters of `SPECIFICATION.md` (1,896 tokens), k = 32, T = 1. It left a
+  mean rest mass of 0.27.
+- **What a cell is:** step time ÷ step time, ABBA quads. A run is discarded
+  when a foreign process is above 50 % CPU or the GPU's mean active state
+  is 0.45 below its arm's median; a quad with a discarded run is dropped;
+  the cell is the median of the kept quads, with their range. Fewer than
+  three kept quads is *not established*. `blocks/analyze.py` applies the
+  rules; nothing was reduced by hand.
+- **Cost before clock:** every pair was first compared by
+  `tool/plan_cost.py` (`cost/`): the ctx-kl and cross-entropy plans are the
+  same 2,799 instructions, 310.9 G GEMM FLOPs and 9.9 GB of traffic a step,
+  the ctx-kl plan reading 266,240 bytes more — the teacher block.
+
+| step time, B ÷ A | Metal | CPU |
+|---|---|---|
+| this branch's runtime ÷ main's, one cross-entropy plan | 1.0006 (4 quads, 0.996–1.002) | 0.999 (4 quads, 0.924–1.028) |
+| ctx-kl ÷ cross-entropy, the loss on the CPU sub-backend | 1.074 (4 quads, 1.062–1.082) | — |
+| ctx-kl ÷ cross-entropy, the loss on the GPU | 1.009 (3 quads) and 1.012 (4 quads, 1.004–1.023) | 0.999 (4 quads, 0.980–1.006) |
+| xent+ctx-kl ÷ cross-entropy | 1.047, *not established* (2 quads) | 1.014 (3 quads) |
+| cross-entropy with the segment mask ÷ without | 1.001, *not established* (1 quad) | — |
+
+**What the numbers mean.** The objective costs a step nothing the plan can
+show — the same instructions, FLOPs and traffic — so what it cost on Metal
+was where its loss ran: on the CPU sub-backend the pair made the GPU wait
+twice a step (`cpu_resident`, `cpu_drains` = 2, 2 an execution; the forward
+for the logits, the backward for the seed), 7.4 % of the step. With its own
+kernels it counts (0, 0), as the cross-entropy does, and the step is within
+about 1 % of it; a serialized profile at the peak clock puts the remaining
+difference at two extra reads of the probabilities (5.8 against 4.7 ms
+forward, 3.0 against 1.6 ms backward). The mixed objective runs both loss
+pairs and adds their gradients: +7 instructions and +0.7 GB of traffic, and
+the 4.7 % its two clean quads read. `distill_corpus.py --distill-weight`
+stores the mix in the corpus instead, and the step is then the ctx-kl step.
+Nothing on the existing path moved: the branch's runtime and main's, on one
+plan, differ by less than the run-to-run spread and commit the same bits.
+
+**Beside PyTorch** (one round of eight runs, MPS, compiled, f32, the same
+records; `blocks/Q3_metal.txt`): SeeML's step is 1.21× faster on the
+cross-entropy (222.9 against 270.4 ms; 1.197 on 2026-12-10) and 1.34× on
+the sparse objective (226.6 against 303.3 ms). PyTorch pays 12 % for the
+objective, written as two log-sum-exps and a scatter; SeeML 1.7 %. One
+round is an indication, not an interval, and the CPU round was not run.
+
+**The same arithmetic** (`twin/`). A PyTorch twin — the same adapter draw,
+record order and teacher — and SeeML's Metal run agree on the training loss
+within 5.2e-5 relative over all 120 steps, with no separation, and on the
+held-out loss to 6e-7 before training and 4e-7 after (0.44537941 against
+0.44537966; 0.16838062 against 0.16838024). The protocol's first-step line,
+1e-5 relative, was **missed** at 1.22e-5 (3.8e-6 absolute on a loss of
+0.31): the line was written against a loss a tenth the size of the
+cross-entropy's, and is reported as written.
+
+**Does it distill?** (`e2e/`; 120 steps, one adapter draw, the same
+records; 106 held-out records, each student scored on both objectives.)
+
+| student | divergence from the teacher-with-context | next-token loss, no context |
+|---|---|---|
+| the base model | 0.445 | 4.669 |
+| trained on ctx-kl | 0.168 | 4.537 |
+| trained on the cross-entropy | 0.400 | 4.216 |
+
+The cross-entropy student learns the corpus — its own loss falls furthest —
+and moves a tenth of the way toward the teacher; the ctx-kl student moves
+62 % of the way. They are different objectives, and the held-out records
+say so. (The teacher's own next-token loss on these 106 records was not
+measured; on a 96-record sample it was 4.569 against the base's 4.680.)
+
+**The teacher pass** (`teacher/`): 286 s for the 1,062 records before its
+post-processing was vectorized, 80 s after, on the same device and batch;
+the two corpora are the same bytes.
+
+**Owed.** The same table on AC power with Low Power Mode off; three clean
+quads for the two cells marked *not established*; Qwen2.5-0.5B, whose
+vocabulary is three times wider; a CPU round beside PyTorch; and more than
+one round on Metal.
 
 ## History
 

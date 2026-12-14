@@ -1,0 +1,10 @@
+train:
+  bytes_read         6862842116 -> 6863108356 (+266240)
+  ctx_kl.bwd         absent -> 1 x, 100798468 B read, 100663296 B written
+  ctx_kl.fwd         absent -> 1 x, 100798464 B read, 100663300 B written
+  softmax_xent.bwd   1 x, 100665348 B read, 100663296 B written -> absent
+  softmax_xent.fwd   1 x, 100665344 B read, 100663300 B written -> absent
+eval:
+  bytes_read         2578287872 -> 2578420992 (+133120)
+  ctx_kl.fwd         absent -> 1 x, 100798464 B read, 100663300 B written
+  softmax_xent.fwd   1 x, 100665344 B read, 100663300 B written -> absent
