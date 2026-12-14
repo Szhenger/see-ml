@@ -173,10 +173,10 @@ void ScanEvalTail(const std::vector<up::UpdateInstruction>& eval,
                    ins.out[0] / header.batch, up::kNullRef};
     } else if (op == up::OpCode::kCtxKlFwd && ins.in[2] == header.loss_ref &&
                up::HighWord(ins.out[0]) == header.batch) {
-      // v28: the row's bracket is read back from the q this forward wrote,
-      // so the forward is the program's last instruction — nothing after
-      // it can have reused q's range. The soft block is the label slot,
-      // which no program writes (the executor contract).
+      // v28: a row is rescored from the logits this forward read and the q
+      // it wrote, so the forward is the program's last instruction —
+      // nothing after it can have reused either range. The soft block is
+      // the label slot, which no program writes (the executor contract).
       // The scale is the word's high half as written: the validator
       // refuses a v28 pair that leaves it zero, so nothing here reads an
       // absent scale as 1.0.
@@ -186,9 +186,10 @@ void ScanEvalTail(const std::vector<up::UpdateInstruction>& eval,
                      ins.in[3],
                      ins.in[1],
                      up::LowWord(ins.out[0]),
-                     up::kNullRef,
+                     ins.in[0],
                      ins.out[2],
-                     std::bit_cast<float>(up::HighWord32(ins.out[1]))};
+                     std::bit_cast<float>(up::HighWord32(ins.out[1])),
+                     std::bit_cast<float>(up::LowWord32(ins.out[1]))};
     }
   }
   // The engine reads a tail's operands itself, after the program, where

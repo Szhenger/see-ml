@@ -1589,6 +1589,151 @@ TEST(UpdateEngineEval, ARealRowBelowTheProbabilityFloorKeepsItsOwnLoss) {
   }
 }
 
+// --- Context distillation (plan v28): a soft corpus through the engine -------
+
+constexpr int64_t kCtxSeq = 4;
+
+/// Token records of kCtxSeq + 1 ids below `vocab` and, per position, a
+/// teacher's top-k, probabilities and rest mass (MakeSoftTeacher's) at
+/// temperature `T`: the raw arrays an SDS v4 corpus holds, so any selection
+/// of records — repeats included — is a Dataset of its own.
+struct SoftRecords {
+  int64_t vocab = 0;
+  uint32_t k = 0;
+  float T = 0.0f;
+  std::vector<int32_t> tokens;  // records x (kCtxSeq + 1)
+  std::vector<int32_t> ids;     // records x kCtxSeq x k
+  std::vector<float> probs;     // records x kCtxSeq x k
+  std::vector<float> rest;      // records x kCtxSeq
+  std::expected<Dataset, std::string> Pick(
+      const std::vector<uint64_t>& which) const {
+    const size_t row = kCtxSeq + 1, pos = kCtxSeq;
+    std::vector<int32_t> t;
+    seeml::update_rt::SoftLabels soft;
+    soft.k = k;
+    soft.temperature_bits = std::bit_cast<uint32_t>(T);
+    for (const uint64_t r : which) {
+      t.insert(t.end(), tokens.begin() + r * row,
+               tokens.begin() + (r + 1) * row);
+      soft.ids.insert(soft.ids.end(), ids.begin() + r * pos * k,
+                      ids.begin() + (r + 1) * pos * k);
+      soft.probs.insert(soft.probs.end(), probs.begin() + r * pos * k,
+                        probs.begin() + (r + 1) * pos * k);
+      soft.rest.insert(soft.rest.end(), rest.begin() + r * pos,
+                       rest.begin() + (r + 1) * pos);
+    }
+    return Dataset::FromTokens(std::move(t), which.size(), kCtxSeq, {}, 0,
+                               std::move(soft));
+  }
+  std::vector<uint64_t> All() const {
+    std::vector<uint64_t> all(tokens.size() / (kCtxSeq + 1));
+    for (uint64_t i = 0; i < all.size(); ++i) all[i] = i;
+    return all;
+  }
+};
+SoftRecords MakeSoftRecords(uint64_t records, int64_t vocab, uint32_t k,
+                            float T, uint64_t seed) {
+  SoftRecords s{vocab, k, T, {}, {}, {}, {}};
+  std::mt19937_64 rng(seed);
+  s.tokens.resize(records * (kCtxSeq + 1));
+  for (int32_t& t : s.tokens)
+    t = static_cast<int32_t>(rng() % static_cast<uint64_t>(vocab));
+  const seeml::testing::SoftTeacherBlock b = seeml::testing::MakeSoftTeacher(
+      records * kCtxSeq, static_cast<uint64_t>(vocab), k, seed + 1);
+  s.ids = b.ids;
+  s.probs = b.probs;
+  s.rest = b.rest;
+  return s;
+}
+
+std::vector<uint8_t> CompileCtxKl(const SmfModel& model, int64_t batch,
+                                  uint32_t k, float T) {
+  UpdateConfig c = BaseConfig(batch);
+  c.loss = LossKind::kCtxKl;
+  c.soft_k = k;  // SPEC A1: the compile seam, no corpus
+  c.temperature = T;
+  auto compiled = UpdateCompiler(c).Compile(model);
+  return compiled ? compiled->plan : std::vector<uint8_t>{};
+}
+
+/// The eval program's ctx-kl forward, read off the plan: its in[0] is the
+/// logits the engine's arena holds after an evaluation, its in[3] the q.
+UpdateInstruction EvalCtxKlForward(const std::vector<uint8_t>& plan) {
+  const PlanHeader h = HeaderOf(plan);
+  for (uint64_t i = 0; i < h.eval_instr_count; ++i) {
+    UpdateInstruction ins;
+    std::memcpy(&ins, plan.data() + h.eval_instr_offset + i * sizeof(ins),
+                sizeof(ins));
+    if (ins.opcode == static_cast<uint16_t>(OpCode::kCtxKlFwd)) return ins;
+  }
+  return {};
+}
+
+TEST(UpdateEngineEval, ACtxKlTailScoresATopKIdTheStudentRuledOutFromItsLogits) {
+  // RESUME fix b, through the engine: at T = 0.05, with the head's weights
+  // scaled so each row's logits span far more than 104 T, every row's
+  // teacher puts mass on the two classes the student ranks lowest — whose
+  // f32 q is exactly 0 — and the rest on the others, the argmax among
+  // them (q_R is about 1). One record alone (the final batch wraps: the
+  // tail) must score what its copies score as a whole batch (the forward)
+  // — finite; a tail reading log of the stored q scored +inf.
+  const int64_t vocab = 13, batch = 2 * kCtxSeq;
+  const uint32_t k = 2;
+  const float T = 0.05f;
+  SmfModel model =
+      seeml::testing::MakeTinyTokenDecoder(vocab, 8, 2, kCtxSeq, 12, 64);
+  for (seeml::update::SmfTensor& t : model.tensors)
+    if (t.name == "wh") {
+      std::vector<float> w(t.data.size() / sizeof(float));
+      std::memcpy(w.data(), t.data.data(), t.data.size());
+      for (float& v : w) v *= 8.0f;
+      std::memcpy(t.data.data(), w.data(), t.data.size());
+    }
+  const std::vector<uint8_t> plan = CompileCtxKl(model, batch, k, T);
+  ASSERT_FALSE(plan.empty());
+  UpdateEngine engine;
+  ASSERT_OK(engine.LoadFromMemory(plan.data(), plan.size()));
+  SoftRecords one = MakeSoftRecords(1, vocab, k, T, 65);
+  // The probe: the logits do not depend on the teacher.
+  ASSERT_OK_AND_ASSIGN(Dataset probe, one.Pick({0, 0}));
+  ASSERT_OK(engine.Evaluate(probe));
+  const UpdateInstruction fwd = EvalCtxKlForward(plan);
+  ASSERT_EQ(fwd.opcode, static_cast<uint16_t>(OpCode::kCtxKlFwd));
+  const size_t C = static_cast<size_t>(vocab);
+  {
+    const auto* logits =
+        reinterpret_cast<const float*>(engine.arena() + RefOffset(fwd.in[0]));
+    for (int64_t s = 0; s < kCtxSeq; ++s) {
+      std::vector<int32_t> order(C);
+      for (size_t c = 0; c < C; ++c) order[c] = static_cast<int32_t>(c);
+      const float* z = logits + s * C;
+      std::sort(order.begin(), order.end(),
+                [&](int32_t a, int32_t b) { return z[a] < z[b]; });
+      // Equal probabilities: canonical order is ascending id.
+      const int32_t lo = std::min(order[0], order[1]);
+      const int32_t hi = std::max(order[0], order[1]);
+      one.ids[s * k] = lo;
+      one.ids[s * k + 1] = hi;
+      one.probs[s * k] = 0.25f;
+      one.probs[s * k + 1] = 0.25f;
+      one.rest[s] = 0.5f;
+    }
+  }
+  ASSERT_OK_AND_ASSIGN(Dataset copies, one.Pick({0, 0}));
+  ASSERT_OK_AND_ASSIGN(float forward, engine.Evaluate(copies));
+  ASSERT_OK_AND_ASSIGN(Dataset alone, one.Pick({0}));
+  ASSERT_OK_AND_ASSIGN(float tail, engine.Evaluate(alone));
+  // The regime: every real row's top-k q underflowed to 0 in f32.
+  const auto* q =
+      reinterpret_cast<const float*>(engine.arena() + RefOffset(fwd.in[3]));
+  for (int64_t s = 0; s < kCtxSeq; ++s)
+    for (uint32_t j = 0; j < k; ++j)
+      ASSERT_EQ(q[s * C + static_cast<size_t>(one.ids[s * k + j])], 0.0f);
+  ASSERT_TRUE(std::isfinite(forward));
+  EXPECT_TRUE(std::isfinite(tail));
+  EXPECT_NEAR(tail, forward, 1e-6 * std::max(1.0f, std::fabs(forward)));
+}
+
 /// `plan` with operand `in[slot]` of its eval program's `opcode`
 /// instruction re-pointed at `ref`, bound to a source model of hash
 /// `source_hash`, and resealed: the loader's own rules decide it.

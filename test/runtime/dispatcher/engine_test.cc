@@ -1262,6 +1262,17 @@ TEST(CoverageTable, ACtxKlPlanLoadsWithItsSoftBoundsAndEvalTail) {
   EXPECT_EQ(d.eval_tail.width, uint64_t{kTokVocab});
   EXPECT_EQ(d.eval_tail.soft_k, kSoftK);
   EXPECT_EQ(d.eval_tail.loss_scale, kSoftT * kSoftT);
+  // A ragged batch's rows are rescored from the logits at the forward's
+  // temperature (RESUME fix b): the tail names the forward's in[0] and T.
+  {
+    OpenPlan open(plan);
+    const size_t at = FindOp(open, 2, up::OpCode::kCtxKlFwd);
+    ASSERT_TRUE(at != SIZE_MAX);
+    const up::UpdateInstruction fwd = InstructionAt(open, 2, at);
+    EXPECT_EQ(d.eval_tail.logits, fwd.in[0]);
+    EXPECT_EQ(d.eval_tail.a, fwd.in[3]);
+  }
+  EXPECT_EQ(d.eval_tail.temperature, kSoftT);
   EXPECT_EQ(d.num_classes, 0u);  // no softmax: the soft ids are bounded alone
   const std::vector<uint8_t> composite =
       CtxKlPlan(up::LossKind::kXEntPlusCtxKl);

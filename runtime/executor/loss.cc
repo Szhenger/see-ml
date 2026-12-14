@@ -33,22 +33,35 @@ namespace {
 // correctly rounded sum (short rows, as in attention-sized fixtures) every
 // bit is what it was.
 // The row's max and f64 sum are returned for a loss that needs the row's
-// log-sum-exp (ctx-kl); the others ignore them.
+// log-sum-exp (ctx-kl); the others ignore them. RowExpSum is the one
+// statement of both — RowSoftmax stores each exponential on the way, the
+// ctx-kl eval tail (CtxKlRowLoss) only sums them — so the tail's lse is the
+// forward's bit for bit.
 struct RowStats {
   float max;
   double sum;
 };
-RowStats RowSoftmax(const float* logits, float* probs, size_t C, float inv_T) {
+template <bool kStore>
+RowStats RowExpSum(const float* logits, float* probs, size_t C, float inv_T) {
   float max_v = logits[0] * inv_T;
   for (size_t c = 1; c < C; ++c) max_v = std::fmax(max_v, logits[c] * inv_T);
   double sum = 0.0;
   for (size_t c = 0; c < C; ++c) {
-    probs[c] = std::exp(logits[c] * inv_T - max_v);
-    sum += static_cast<double>(probs[c]);
+    const float e = std::exp(logits[c] * inv_T - max_v);
+    if constexpr (kStore) probs[c] = e;
+    sum += static_cast<double>(e);
   }
-  const float inv_sum = 1.0f / static_cast<float>(sum);
-  for (size_t c = 0; c < C; ++c) probs[c] *= inv_sum;
   return {max_v, sum};
+}
+RowStats RowSoftmax(const float* logits, float* probs, size_t C, float inv_T) {
+  const RowStats row = RowExpSum<true>(logits, probs, C, inv_T);
+  const float inv_sum = 1.0f / static_cast<float>(row.sum);
+  for (size_t c = 0; c < C; ++c) probs[c] *= inv_sum;
+  return row;
+}
+/// The row's log-sum-exp in f64: its max plus the log of its f64 sum.
+double LseOf(const RowStats& row) {
+  return static_cast<double>(row.max) + std::log(row.sum);
 }
 
 // The top-k ids of a row, sorted, so the rest bucket R — every class not
@@ -83,6 +96,33 @@ struct SortedIds {
     return q_rest;
   }
 };
+
+/// One row's ctx-kl bracket, unscaled — sum_j p_j (log p_j - log q_j) +
+/// r (log r - log q_R) — with log q_j = z_j * (1/T) - lse read off the
+/// logits in f64 and q_R the f64 sum of the stored q over the complement.
+/// The one statement CtxKlFwd and the eval tail (CtxKlRowLoss) both call,
+/// so the two cannot drift.
+double CtxKlBracket(const float* z, const float* q, double lse, float inv_T,
+                    const int32_t* ids, const float* probs, float r, size_t C,
+                    size_t k) {
+  double bracket = 0.0;
+  for (size_t j = 0; j < k; ++j) {
+    const float p = probs[j];
+    if (p <= 0.0f) continue;  // 0 log 0 = 0; a NaN is not skipped
+    const double log_q =
+        static_cast<double>(z[static_cast<size_t>(ids[j])] * inv_T) - lse;
+    bracket +=
+        static_cast<double>(p) * (std::log(static_cast<double>(p)) - log_q);
+  }
+  // The rest bucket: skipped whole when the teacher put no mass there
+  // (k = C, or a sharp teacher) — q_R is then never summed or logged.
+  if (!(r <= 0.0f)) {
+    const double q_rest = SortedIds(ids, k).RestOf(q, C);
+    bracket += static_cast<double>(r) *
+               (std::log(static_cast<double>(r)) - std::log(q_rest));
+  }
+  return bracket;
+}
 
 }  // namespace
 
@@ -269,27 +309,8 @@ void CtxKlFwd(const float* logits, const SoftTeacher& soft, float* loss,
     for (size_t n = r0; n < r1; ++n) {
       const float* z = logits + n * C;
       const RowStats row = RowSoftmax(z, q + n * C, C, inv_T);
-      const double lse = static_cast<double>(row.max) + std::log(row.sum);
-      const int32_t* ids = soft.ids + n * k;
-      const float* probs = soft.probs + n * k;
-      double bracket = 0.0;
-      for (size_t j = 0; j < k; ++j) {
-        const float p = probs[j];
-        if (p <= 0.0f) continue;  // 0 log 0 = 0; a NaN is not skipped
-        const double log_q =
-            static_cast<double>(z[static_cast<size_t>(ids[j])] * inv_T) - lse;
-        bracket +=
-            static_cast<double>(p) * (std::log(static_cast<double>(p)) - log_q);
-      }
-      // The rest bucket: skipped whole when the teacher put no mass there
-      // (k = C, or a sharp teacher) — q_R is then never summed or logged.
-      const float r = soft.rest[n];
-      if (!(r <= 0.0f)) {
-        const double q_rest = SortedIds(ids, k).RestOf(q + n * C, C);
-        bracket += static_cast<double>(r) *
-                   (std::log(static_cast<double>(r)) - std::log(q_rest));
-      }
-      total += bracket;
+      total += CtxKlBracket(z, q + n * C, LseOf(row), inv_T, soft.ids + n * k,
+                            soft.probs + n * k, soft.rest[n], C, k);
     }
     partials[chunk] = total;
   });
@@ -339,22 +360,14 @@ void CtxKlBwd(const float* q, const SoftTeacher& soft, const float* seed,
   });
 }
 
-double CtxKlRowFromQ(const float* q, const int32_t* ids, const float* probs,
-                     float rest, size_t C, size_t k) {
-  double bracket = 0.0;
-  for (size_t j = 0; j < k; ++j) {
-    const float p = probs[j];
-    if (p <= 0.0f) continue;
-    const double qj = static_cast<double>(q[static_cast<size_t>(ids[j])]);
-    bracket += static_cast<double>(p) *
-               (std::log(static_cast<double>(p)) - std::log(qj));
-  }
-  if (!(rest <= 0.0f)) {
-    const double q_rest = SortedIds(ids, k).RestOf(q, C);
-    bracket += static_cast<double>(rest) *
-               (std::log(static_cast<double>(rest)) - std::log(q_rest));
-  }
-  return bracket;
+double CtxKlRowLoss(const float* logits, const float* q, const int32_t* ids,
+                    const float* probs, float rest, size_t C, size_t k,
+                    float T) {
+  // The forward's own steps for one row: the same 1/T, RowSoftmax's max and
+  // f64 sum (without storing q again), the same bracket.
+  const float inv_T = 1.0f / T;
+  const RowStats row = RowExpSum<false>(logits, nullptr, C, inv_T);
+  return CtxKlBracket(logits, q, LseOf(row), inv_T, ids, probs, rest, C, k);
 }
 
 }  // namespace seeml::update_rt::kernels
