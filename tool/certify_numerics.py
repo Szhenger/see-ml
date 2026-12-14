@@ -249,6 +249,12 @@ SITES = {
     # The masked tiled forward (v26, #191 step 2) is its own site: a
     # certificate that priced the unmasked forward does not cover it.
     57: "attn.fwd.tiled.seg",
+    # The context-distillation pair (v28). The forward reduces each row's
+    # softmax denominator, its rest mass and the batch's brackets in
+    # float64; and the backward, unlike the other loss backwards, does not
+    # only scale: it sums each row's rest mass q_R again, in float64, to
+    # complete the teacher over the rest's classes (loss.cc, RestOf).
+    59: "ctx_kl.fwd", 60: "ctx_kl.bwd",
 }
 # The optimizer steps reduce only when they carry a fused clip (plan v12,
 # threshold bits in out[1]): then the gradient norm is theirs. The 8-bit

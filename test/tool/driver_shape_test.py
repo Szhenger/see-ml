@@ -32,6 +32,11 @@ _NOT_A_FUNCTION = re.compile(
     r"|(?:^|[=,(])$")
 
 
+# A raw string literal's opening: R"delim( with a delimiter of at most 16
+# characters, none of them a parenthesis, a backslash or a space.
+_RAW_STRING = re.compile(r'R"([^()\\\s]{0,16})\(')
+
+
 def _blank(src):
     """`src` with comments and the insides of string / char literals
     replaced by spaces, newlines kept, so braces in them do not count."""
@@ -47,9 +52,14 @@ def _blank(src):
             j = n if j < 0 else j + 2
             out.append(re.sub(r"[^\n]", " ", src[i:j]))
             i = j
-        elif src.startswith('R"(', i):
-            j = src.find(')"', i)
-            j = n if j < 0 else j + 2
+        elif _RAW_STRING.match(src, i):
+            # R"delim( ... )delim": nothing inside is a comment, a quote or
+            # a brace (the Metal kernel source is one such literal, and a
+            # '"' in one of its comments ended the "string" early when only
+            # the undelimited R"( form was known here).
+            close = ")" + _RAW_STRING.match(src, i).group(1) + '"'
+            j = src.find(close, i)
+            j = n if j < 0 else j + len(close)
             out.append(re.sub(r"[^\n]", " ", src[i:j]))
             i = j
         elif src[i] == "#" and not src[src.rfind("\n", 0, i) + 1:i].strip():
@@ -115,6 +125,21 @@ class DriverShapeTest(unittest.TestCase):
         self.assertEqual([r[2].split("(")[0] for r in rows], ["int g", "int f"])
         self.assertEqual(rows[0][0], 208)  # int g's head through its '}'
         self.assertEqual(rows[1][0], 3)
+
+    def test_a_raw_string_is_one_literal_whatever_it_holds(self):
+        """A delimited raw string — quotes, comment markers and braces
+        inside it — is blanked whole, so the functions after it are found
+        where they are."""
+        text = ('const char k[] = R"msl(\n'
+                '// "is it one of the row\'s ids?" } {\n'
+                'kernel void f() { }\n'
+                ')msl";\n'
+                'int g() {\n  return 1;\n}\n')
+        self.assertEqual([(n, first) for n, first, _ in function_lengths(text)],
+                         [(3, 5)])
+        plain = 'const char k[] = R"(\n" } {\n)";\nint g() {\n  return 1;\n}\n'
+        self.assertEqual([(n, first) for n, first, _ in function_lengths(plain)],
+                         [(3, 4)])
 
     def test_a_directive_before_the_first_brace_is_not_a_function_head(self):
         body = "\n".join(f"  x += {i};" for i in range(10))
