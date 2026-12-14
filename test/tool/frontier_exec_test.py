@@ -329,6 +329,41 @@ class ReaderTest(unittest.TestCase):
                 **staged))
         fx.Plan(assemble(256, train=[ok], programs={"eval": [ok]}, **staged))
 
+    def test_the_staged_slots_are_apart(self):
+        """The input, label and loss slots are pairwise disjoint (review
+        2026-12-14): each is trusted for what the feeder proved about the
+        values it stages there, and the feeder writes the inputs, then the
+        labels — so an input slot laid over a soft teacher block would hold
+        probability bits where the embedding gather reads token ids. In
+        bounds one by one was not enough."""
+        def plan(**fields):
+            base = dict(input_ref=0, input_floats=4, label_kind=1,
+                        label_ref=16, label_bytes=16, loss_ref=32)
+            base.update(fields)
+            return fx.Plan(assemble(64, **base))
+        plan()  # [0, 16) | [16, 32) | [32, 36): apart
+        for fields, says in (
+                (dict(input_ref=8), "input and label slots overlap"),
+                (dict(input_ref=28), "input and label slots overlap"),
+                (dict(label_ref=12), "input and label slots overlap"),
+                (dict(input_ref=16), "input and label slots overlap"),
+                (dict(loss_ref=12), "input and loss slots overlap"),
+                (dict(loss_ref=0), "input and loss slots overlap"),
+                (dict(loss_ref=16), "label and loss slots overlap"),
+                (dict(loss_ref=28), "label and loss slots overlap")):
+            with self.subTest(**fields), \
+                    self.assertRaisesRegex(fx.PlanError, says):
+                plan(**fields)
+        # A plan that stages no labels has no label slot to keep apart, and
+        # slots that only touch are apart.
+        plan(label_kind=0, label_ref=0, label_bytes=16)
+        plan(input_ref=0, label_ref=16, loss_ref=36)
+        # The soft teacher block: an input slot over its probabilities.
+        with self.assertRaisesRegex(fx.PlanError,
+                                    "input and label slots overlap"):
+            plan(label_kind=fx.LABEL_KIND_SOFT_TEACHER, label_ref=16,
+                 label_bytes=24, input_ref=28, input_floats=1, loss_ref=44)
+
     def test_refuses_the_immediates_the_device_refuses(self):
         """CR1 #142's validator and load-contract rules, held by the reader
         too: a plan the device refuses neither trains nor diffs here."""

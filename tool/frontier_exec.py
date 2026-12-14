@@ -257,6 +257,24 @@ def header_violation(h, plan_size):
         return "plan label slot out of bounds"
     if not slot_ok(h.loss_ref, 4):
         return "plan loss slot out of bounds"
+    # ... and apart (review 2026-12-14). Each staged slot is trusted for
+    # what the feeder proved about the values it stages there — token ids
+    # below the embedding table, class labels below the softmax, teacher
+    # ids below the ctx-kl classes — and the feeder writes the inputs, then
+    # the labels. Slots that overlap hold one's bytes where an instruction
+    # reads the other's: with the label slot a soft teacher block (v28),
+    # probability bits where the embedding gather reads token ids, or
+    # token ids where the ctx-kl pair reads teacher ids — an index no rule
+    # bounds. The loss slot inside a staged slot would be the feeder's to
+    # overwrite.
+    slots = (("input", h.input_ref, 4 * h.input_floats),
+             ("label", h.label_ref, h.label_bytes if h.label_kind != 0 else 0),
+             ("loss", h.loss_ref, 4))
+    for i, (a, a_ref, a_bytes) in enumerate(slots):
+        for b, b_ref, b_bytes in slots[i + 1:]:
+            if (a_bytes and b_bytes and a_ref < b_ref + b_bytes and
+                    b_ref < a_ref + a_bytes):
+                return f"plan {a} and {b} slots overlap"
     # The data contract (v22, kSeeuDataContractVersion): zero below it;
     # no unknown flag; a split carries a finite fraction in (0, 1) and only
     # a split carries split fields; a pinned corpus names its hash.

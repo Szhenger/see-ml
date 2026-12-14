@@ -476,9 +476,12 @@ class CtxKlInterpreter(unittest.TestCase):
                     out[d // 4:d // 4 + span], exact[d // 4:d // 4 + span],
                     atol=1e-5 * np.abs(exact[d // 4:d // 4 + span]).max())
 
-    def test_the_certifier_measures_59_as_a_site(self):
+    def test_the_certifier_measures_the_pair_as_sites(self):
         # The relaxed arm dispatches a site on its DryMemory: 59 reads the
-        # block through it and is measured under its own name.
+        # block through it and is measured under its own name. So is 60 —
+        # unlike the other loss backwards it does not only scale: it sums
+        # each row's rest mass again in float64 (loss.cc, RestOf), which is
+        # the table's rule for a site.
         import certify_numerics as cn
         rng = np.random.default_rng(59)
         plan, values, _, _ = self.plan_and_block(2, rng)
@@ -486,9 +489,11 @@ class CtxKlInterpreter(unittest.TestCase):
         for off, raw in values.items():
             ex.mem.stage(off, raw)
         ex.execute("train")
-        self.assertEqual(ex.sites["ctx_kl.fwd"]["instances"], 1)
-        self.assertLess(ex.sites["ctx_kl.fwd"]["observed_rel"], 1e-5)
-        self.assertNotIn("ctx_kl.bwd", ex.sites)
+        for site in ("ctx_kl.fwd", "ctx_kl.bwd"):
+            self.assertEqual(ex.sites[site]["instances"], 1)
+            self.assertLess(ex.sites[site]["observed_rel"], 1e-5)
+        self.assertIn(60, cn.SITES)
+        self.assertNotIn(60, cn.NOT_SITES)
 
 
 if __name__ == "__main__":
