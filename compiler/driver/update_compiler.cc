@@ -170,7 +170,7 @@ struct Compilation {
   // --data: the corpus held to the model, and the compiled split.
   Status IngestData();
   // Context distillation: the teacher's top-k and temperature, from the
-  // corpus (SPEC A1), and the refusals of what cannot train on it.
+  // corpus, and the refusals of what cannot train on it.
   Status DecideSoftTeacher();
   // The masked objective: asked for, or implied by the corpus.
   Status DecideMaskedLoss();
@@ -466,7 +466,7 @@ Status Compilation::IngestData() {
 }
 
 Status Compilation::DecideSoftTeacher() {
-  // Context distillation (SPEC §4, A1): k and T are the corpus's when one
+  // Context distillation (docs/compiler.md): k and T are the corpus's when one
   // is given — the teacher pass fixed them — and the config's otherwise (a
   // compile without a corpus, as the tests make). Each value the config
   // names beside a corpus must agree with it: nothing is silently ignored.

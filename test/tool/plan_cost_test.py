@@ -361,7 +361,7 @@ class ProbeCostTest(Fixtures):
     def test_the_loss_rows_read_and_write_their_operands(self):
         """The unit of the traffic, by hand, on the rows this suite's
         relations turn on. N rows of C classes; the hard labels are N ids;
-        the soft block is N·(8 + 8k) bytes (SPEC §3.2)."""
+        the soft block is N·(8 + 8k) bytes (docs/formats.md)."""
         n = tool.BATCH
         c = tool.DECODER["vocab"]
         logits, loss, seed = 4 * n * c, 4, 4

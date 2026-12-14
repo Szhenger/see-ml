@@ -576,7 +576,8 @@ CtxKlCase MakeCtxKlCase(uint64_t N, uint64_t C, uint64_t k, uint64_t seed,
   return c;
 }
 
-// SPEC §1 in f64, from the scaled logits the kernel defines (z * (1/T),
+// The objective (docs/compiler.md, "Context distillation") in f64, from
+// the scaled logits the kernel defines (z * (1/T),
 // rounded to f32 as RowSoftmax rounds them): the mean bracket times the
 // scale, and the gradient seed * scale * (q - p*) / (N*T).
 struct CtxKlReference {
@@ -629,7 +630,7 @@ CtxKlReference ReferenceCtxKl(const CtxKlCase& c, float T, float scale,
 
 TEST(CtxKl, MatchesAnF64ReferenceAcrossShapesAndTemperatures) {
   // Random (N, C, k, T), a generic spread and a flat teacher (rest-heavy
-  // rows), k = 1 through k = C: the f32 kernels against SPEC §1 in f64,
+  // rows), k = 1 through k = C: the f32 kernels against the objective in f64,
   // within the f32 rounding of the probabilities and the logits.
   struct Shape {
     size_t N, C, k;
@@ -662,7 +663,7 @@ TEST(CtxKl, MatchesAnF64ReferenceAcrossShapesAndTemperatures) {
 }
 
 TEST(CtxKl, WithKEqualToCAndNoRestItIsTheDenseKlPair) {
-  // SPEC §1: with k = C the rest bucket is empty (r = 0) and the bucket KL
+  // With k = C the rest bucket is empty (r = 0) and the bucket KL
   // is the dense KL of opcodes 15/16. q is RowSoftmax's, so it is
   // KLDistillFwd's p_s bit for bit, and so is the backward; the loss reads
   // log q off the logits rather than the rounded p_s, so it agrees within
@@ -756,7 +757,7 @@ TEST(CtxKl, EachRowsGradientSumsToZero) {
 }
 
 TEST(CtxKl, TheBucketKlIsNonNegativeBoundedByTheDenseKlAndZeroAtAMatch) {
-  // SPEC §1's properties: L >= 0; L <= T^2 KL(P || Q) for the dense teacher
+  // The objective's properties: L >= 0; L <= T^2 KL(P || Q) for the dense teacher
   // P the block was cut from (chain rule), with equality when r = 0; L = 0
   // (and the gradient 0) when the student's buckets are the teacher's.
   const size_t N = 4, C = 12, K = 4;
@@ -834,7 +835,7 @@ TEST(CtxKl, TheEvalTailsRowsAreTheForwards) {
 }
 
 TEST(CtxKl, ATopKIdTheStudentRuledOutKeepsItsFiniteLossInTheTail) {
-  // RESUME fix b: at T = 0.05 a peaked row's top-k id sits 200 below the
+  // At T = 0.05 a peaked row's top-k id sits 200 below the
   // max in z / T, so its f32 q is exactly 0 while the teacher gives it
   // p = 1/4. The forward reads log q_j off the logits — a finite loss —
   // and so must the eval tail: a rescore from log(q_j) of the stored q
@@ -871,7 +872,7 @@ TEST(CtxKl, ATopKIdTheStudentRuledOutKeepsItsFiniteLossInTheTail) {
 }
 
 TEST(CtxKl, ARowWithNoRestMassNeverFormsQR) {
-  // SPEC A3: r = 0 skips the rest term whole. A row whose teacher holds all
+  // r = 0 skips the rest term whole. A row whose teacher holds all
   // its mass in the top-k, while the student's rest has underflowed to 0,
   // stays finite — log q_R and r * q_c / q_R (0 / 0) are never formed.
   const size_t N = 2, C = 6, K = 2;
@@ -891,7 +892,7 @@ TEST(CtxKl, ARowWithNoRestMassNeverFormsQR) {
 }
 
 TEST(CtxKl, NonFiniteValuesPropagate) {
-  // No clamping (SPEC §1): a NaN logit is a NaN loss and gradient, and a
+  // No clamping: a NaN logit is a NaN loss and gradient, and a
   // row whose rest bucket underflows in the student while the teacher put
   // mass there is an infinite loss — the gate's to refuse.
   const size_t N = 2, C = 5, K = 2;

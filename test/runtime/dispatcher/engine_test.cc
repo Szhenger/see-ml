@@ -421,7 +421,7 @@ std::expected<Dataset, std::string> SoftFeederCorpus(uint32_t k,
 }
 
 TEST(EngineContract, FeederContractHoldsTheSoftLabelsToThePlan) {
-  // The value half of the soft rules (SPEC §3.5, A2, A3): the temperature
+  // The value half of the soft rules (docs/formats.md): the temperature
   // the plan trains at, every teacher id below the ctx-kl loss's class
   // count C and below the vocabulary — an id EQUAL to C refused — and,
   // when the teacher kept every class (k == C), no rest mass.
@@ -1248,7 +1248,7 @@ std::string LoadError(OpenPlan& open) {
 TEST(CoverageTable, ACtxKlPlanLoadsWithItsSoftBoundsAndEvalTail) {
   // The compiled pair loads; the loader recovers the class count that bounds
   // the soft ids and the temperature the corpus must have been distilled at
-  // (SPEC A2), and names the eval program's lone ctx-kl its tail (§3.6). A
+  // and names the eval program's lone ctx-kl its tail (docs/runtime.md). A
   // composite stays weighted, as xent + kl is.
   const std::vector<uint8_t> plan = CtxKlPlan();
   ASSERT_FALSE(plan.empty());
@@ -1263,7 +1263,7 @@ TEST(CoverageTable, ACtxKlPlanLoadsWithItsSoftBoundsAndEvalTail) {
   EXPECT_EQ(d.eval_tail.soft_k, kSoftK);
   EXPECT_EQ(d.eval_tail.loss_scale, kSoftT * kSoftT);
   // A ragged batch's rows are rescored from the logits at the forward's
-  // temperature (RESUME fix b): the tail names the forward's in[0] and T.
+  // temperature: the tail names the forward's in[0] and T.
   {
     OpenPlan open(plan);
     const size_t at = FindOp(open, 2, up::OpCode::kCtxKlFwd);
@@ -1291,7 +1291,7 @@ TEST(CoverageTable, ACtxKlPlanLoadsWithItsSoftBoundsAndEvalTail) {
 }
 
 TEST(CoverageTable, TheSoftTeacherBlockIsTheStagedLabelSlot) {
-  // SoftTeacherBlockIsStaged (§3.5): a ctx-kl reads the soft ids as raw
+  // SoftTeacherBlockIsStaged: a ctx-kl reads the soft ids as raw
   // indices, so — in every program — its soft operand is the label slot,
   // the plan declares label_kind 3, its rows are the batch, and the slot
   // holds the block of exactly its k.
@@ -1372,7 +1372,7 @@ TEST(CoverageTable, TheSoftTeacherBlockIsTheStagedLabelSlot) {
 }
 
 TEST(CoverageTable, EveryCtxKlInstructionAgreesOnItsClassesAndTemperature) {
-  // SPEC A2: one class count bounds the soft ids and one temperature binds
+  // One class count bounds the soft ids and one temperature binds
   // the corpus, so the loader refuses a plan whose ctx-kl instructions name
   // two of either.
   const std::vector<uint8_t> ctx = CtxKlPlan();

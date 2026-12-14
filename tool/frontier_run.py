@@ -183,8 +183,8 @@ def refuse_segment_mask(package):
 def soft_bucket_kl(torch, logits, ids, probs, rest, temperature):
     """Per-row context-distillation loss [N] of logits [N, C] against a
     sparse teacher (ids [N, k], probs [N, k], rest [N]): the KL over the
-    k + 1 buckets times T^2 (out/ctx/SPEC.md §1, the compiled plan's
-    ctx-kl),
+    k + 1 buckets times T^2 (docs/compiler.md, "Context distillation": the
+    compiled plan's ctx-kl),
 
         T^2 [ sum_j p_j (log p_j - log q_j) + r (log r - log q_R) ],
 

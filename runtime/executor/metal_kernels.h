@@ -2742,7 +2742,8 @@ kernel void k_xent_masked_bwd(KSIG, device float* scratch [[buffer(3)]],
 }
 
 // --- Context distillation (opcodes 59 / 60, plan v28) -----------------------
-// The KL over k + 1 buckets against a teacher's stored top-k (SPEC §1): one
+// The KL over k + 1 buckets against a teacher's stored top-k
+// (docs/compiler.md, "Context distillation"): one
 // simdgroup per row as k_xent_fwd, the max and the sums by the fixed
 // shuffle trees. "Is class c one of the row's k ids?" is answered exactly
 // for any ids: the lanes sort a copy of the ids into threadgroup memory by

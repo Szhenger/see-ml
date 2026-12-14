@@ -1485,7 +1485,8 @@ CtxKl MakeCtxKl(uint32_t n, uint32_t c, uint32_t k, float t, uint64_t seed) {
   return f;
 }
 
-/// SPEC §1 in f64 from the logits: q = softmax(z / T), the mean bucket KL
+/// The objective (docs/compiler.md) in f64 from the logits: q = softmax(z /
+/// T), the mean bucket KL
 /// times T², and the gradient seed * T² / (N T) * (q - p*).
 struct CtxKlExact {
   double loss = 0.0;

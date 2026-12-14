@@ -2755,7 +2755,7 @@ TEST(UpdateCompiler, ConfigFloatsAreFiniteAndInRange) {
 UpdateConfig CtxKlConfig(int64_t batch, LossKind loss, uint32_t k, float T) {
   UpdateConfig c = BaseConfig(batch);
   c.loss = loss;
-  c.soft_k = k;  // SPEC A1: no corpus, the compile seam set directly
+  c.soft_k = k;  // no corpus: the compile seam set directly
   c.temperature = T;
   c.distill_weight = 0.25f;
   return c;
@@ -2853,7 +2853,7 @@ TEST(UpdateCompiler, CtxKlCompositeIsTheXentPlusKlFormula) {
 }
 
 TEST(UpdateCompiler, CtxKlRefusesWhatCannotTrainOnASoftCorpus) {
-  // SPEC §4 / A1: no top-k (no corpus and no soft_k), a teacher model, a
+  // What cannot train: no top-k (no corpus and no soft_k), a teacher model, a
   // feature model, a top-k past the head or the bound, a temperature out of
   // range, a loss mask — each refused by name. (The corpus refusals — a
   // masked or plain corpus, a contradicting --temperature — read SDS v4.)
@@ -3037,7 +3037,7 @@ TEST(UpdateCompiler, CtxKlTakesItsTeacherFromASoftLabelledCorpus) {
 }
 
 TEST(UpdateCompiler, CtxKlStatesItsTeacherOnTheAnalysisScreen) {
-  // SPEC §4: the report's analysis screen carries the plan's soft_k and
+  // The report's analysis screen carries the plan's soft_k and
   // soft_temperature — the values the plan trains against, the corpus's
   // when it took one (k = 3 at T = 1.5 over a config left at 2.0) and the
   // config's without — and no plan of any other loss gains a row, so every

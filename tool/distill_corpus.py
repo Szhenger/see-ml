@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The context-distillation teacher pass: an SDS v4 corpus of what a model
-predicts WITH a context, for a student trained WITHOUT it (out/ctx/SPEC.md
-§5; the loss is --loss ctx-kl, plan v28).
+predicts WITH a context, for a student trained WITHOUT it (docs/usage.md,
+"Context distillation"; the loss is --loss ctx-kl, plan v28).
 
 The teacher reads [context ; record] and is asked, at each of the record's
 S positions, for its next-token distribution. Run once, offline, on the

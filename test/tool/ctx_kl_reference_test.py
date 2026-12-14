@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """The context-distillation loss of tool/frontier_exec.py, held to its own
-mathematics (out/ctx/SPEC.md §1) before anything is checked against it.
+mathematics (docs/compiler.md, "Context distillation") before anything is
+checked against it.
 
 The bucket KL compares the student's q = softmax(z / T) with a teacher
 stored sparsely — top-k ids, their probabilities, the rest mass — on k + 1

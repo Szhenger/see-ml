@@ -205,7 +205,7 @@ void ScanEvalTail(const std::vector<up::UpdateInstruction>& eval,
   out.eval_tail = eval_tail;
 }
 
-/// Context distillation (v28, SPEC A2): the feeder bounds every staged soft
+/// Context distillation (v28): the feeder bounds every staged soft
 /// id by the class count the ctx-kl pair indexes with them, and holds the
 /// corpus's teacher to the temperature the pair trains at — so every ctx-kl
 /// instruction of every program must agree on both, or no one bound and no

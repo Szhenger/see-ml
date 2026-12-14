@@ -1375,7 +1375,7 @@ def export_sds(inputs, labels, path: str, label_kind: int = 1):
 
 
 def _soft_record_bytes(tokens, ids, probs, rest):
-    """SDS v4 records (§2.2) as one byte view: per record its i32
+    """SDS v4 records (docs/formats.md) as one byte view: per record its i32
     tokens[S + 1], then the checked teacher block from _soft_records — i32
     ids[S * k], f32 probs[S * k], f32 rest[S]."""
     import numpy as np

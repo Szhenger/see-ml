@@ -959,7 +959,7 @@ TEST(UpdateSystem, TokenDecoderGradientsMatchFiniteDifferences) {
 TEST(UpdateSystem, ContextDistillationGradientsMatchFiniteDifferences) {
   // Plan v28: the ctx-kl pair and the composite (1 - w) xent + w ctx-kl,
   // each through the compiled backward against the compiled forward, the
-  // soft teacher block staged straight into the label slot (SPEC A1: k and
+  // soft teacher block staged straight into the label slot (k and
   // T set on the config, no corpus). One row's teacher puts no mass off its
   // top-k (r = 0), and one top-k slot holds probability 0.
   const int64_t vocab = 11, dim = 8, heads = 2, seq = 4, ffn = 10;

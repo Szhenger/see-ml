@@ -1651,7 +1651,7 @@ std::vector<uint8_t> CompileCtxKl(const SmfModel& model, int64_t batch,
                                   uint32_t k, float T) {
   UpdateConfig c = BaseConfig(batch);
   c.loss = LossKind::kCtxKl;
-  c.soft_k = k;  // SPEC A1: the compile seam, no corpus
+  c.soft_k = k;  // the compile seam: no corpus
   c.temperature = T;
   auto compiled = UpdateCompiler(c).Compile(model);
   return compiled ? compiled->plan : std::vector<uint8_t>{};
@@ -1670,7 +1670,8 @@ UpdateInstruction EvalCtxKlForward(const std::vector<uint8_t>& plan) {
   return {};
 }
 
-/// SPEC §1's bracket for one row, in f64 from the f32 logits — written
+/// The objective's bracket for one row (docs/compiler.md), in f64 from the
+/// f32 logits — written
 /// here, apart from the kernels: x = z / T, the log-sum-exp, log q_j =
 /// x_j - lse and q_R summed over the complement.
 double ReferenceBracket(const float* z, size_t C, const int32_t* ids,
@@ -1700,7 +1701,7 @@ double ReferenceBracket(const float* z, size_t C, const int32_t* ids,
 }
 
 TEST(UpdateEngineEval, ACtxKlPlanTrainsThenScoresARaggedHeldOutSetExactly) {
-  // RESUME fix f: the kCtxKl tail had never run. A ctx-kl plan trains on
+  // The kCtxKl tail, end to end. A ctx-kl plan trains on
   // an SDS v4 corpus, then scores a held-out set of three records at two
   // records a batch — the final batch wraps — and the reported loss is the
   // mean over the REAL rows alone. The oracle is written here: each
@@ -1755,7 +1756,8 @@ TEST(UpdateEngineEval, ACtxKlPlanTrainsThenScoresARaggedHeldOutSetExactly) {
 }
 
 TEST(UpdateEngineEval, ACtxKlTailScoresATopKIdTheStudentRuledOutFromItsLogits) {
-  // RESUME fix b, through the engine: at T = 0.05, with the head's weights
+  // The tail scores from the logits, through the engine: at T = 0.05, with
+  // the head's weights
   // scaled so each row's logits span far more than 104 T, every row's
   // teacher puts mass on the two classes the student ranks lowest — whose
   // f32 q is exactly 0 — and the rest on the others, the argmax among

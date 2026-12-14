@@ -213,7 +213,8 @@ std::expected<void, std::string> Dataset::CheckSoftBlock() const {
 std::expected<void, std::string> Dataset::ReadSoftRecords(
     std::istream& f, uint64_t record_bytes) {
   // Deinterleaved into the dataset's stores — ids, teacher ids, teacher
-  // probabilities, rest — one record at a time, then held to §2.3.
+  // probabilities, rest — one record at a time, then held to the v4 rules
+  // (docs/formats.md).
   const uint64_t seq = input_dim_, sk = seq * soft_k_;
   const uint64_t record_ids = (seq + 1) * sizeof(int32_t);
   soft_ids_.resize(num_samples_ * sk);

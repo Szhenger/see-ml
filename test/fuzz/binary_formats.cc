@@ -233,7 +233,7 @@ SoftTeacherWords SoftTeacherOf(const Programs& p) {
 /// distinct ids 0..k-1 (below C, and below any vocabulary the token ids'
 /// zeros are), half the mass on id 0 and half in the rest bucket — or all
 /// of it on id 0 when k = C, where the rest bucket is empty and must hold
-/// exactly 0 (SPEC A3). k from the header's slot (label_bytes = batch x
+/// exactly 0 (docs/formats.md). k from the header's slot (label_bytes = batch x
 /// (8 + 8k)), as the feeder contract reads it; none when the header names
 /// no whole k or the programs no pair.
 std::expected<seeml::update_rt::SoftLabels, std::string> SynthesizeSoftLabels(

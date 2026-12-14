@@ -203,7 +203,7 @@ TEST(Recipe, TheLossIsOneTableBothWays) {
 }
 
 TEST(Recipe, TheContextLossesTakeTheirTeacherFromTheCorpus) {
-  // SPEC §4: ctx-kl reads the teacher's top-k and temperature from a
+  // ctx-kl reads the teacher's top-k and temperature from a
   // soft-labelled --data corpus; an in-plan --teacher is refused; a given
   // --temperature is recorded for the driver to hold to the corpus's; the
   // distillation weight is the composite's.

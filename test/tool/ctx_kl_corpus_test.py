@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """SDS v4 — the soft-labelled token corpus of context distillation — on the
-Python plane (out/ctx/SPEC.md §2, §3.2, §3.5, §3.6):
+Python plane (docs/formats.md, "The sparse teacher (v4)"; the staged block
+and the eval tail, docs/formats.md and docs/runtime.md):
 
   * export_model.export_token_sds(..., soft=) writes it, canonically, and
     refuses what the readers refuse; the oracle's Corpus reads it back;
