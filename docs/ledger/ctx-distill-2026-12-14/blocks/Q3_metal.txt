@@ -1,1 +1,0 @@
-round 1 | Sx 220.88 l5.3:Terminal | Tx 269.39 l6.0:Terminal | Tc 302.64 l5.8:WindowServer | Sc 225.65 l8.6:claude | Sc 227.54 l50.4:launchd | Tc 304.02 l5.1:WindowServer | Tx 271.49 l5.4:coreaudiod | Sx 224.93 l5.4:WindowServer

@@ -1,4 +1,0 @@
-quad 1 | A 230.24 g6.65 l26.0:WindowServer | B 223.74 g6.72 l97.5:XprotectService | B 223.97 g6.96 l6.6:coreaudiod | A 224.98 g6.93 l5.5:com.apple.WebKit.GPU
-quad 2 | A 238.79 g6.38 l71.3:MenuBarAgent | B 224.22 g6.91 l8.1:WindowServer | B 229.80 g6.69 l22.5:WindowServer | A 224.58 g6.99 l27.2:WindowServer
-quad 3 | A 239.77 g6.28 l39.4:MenuBarAgent | B 223.58 g6.89 l2.9:Terminal | B 224.40 g7.02 l7.1:Terminal | A 223.69 g7.15 l7.6:Terminal
-quad 4 | A 223.72 g7.16 l8.5:Terminal | B 223.59 g7.15 l5.3:Terminal | B 223.49 g7.19 l4.9:Terminal | A 222.83 g7.20 l6.3:Terminal

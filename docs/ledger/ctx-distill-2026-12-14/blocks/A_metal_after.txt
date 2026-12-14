@@ -1,6 +1,0 @@
-quad 1 | A 219.83 g6.43 l98.0 | B 221.64 g6.73 l97.4 | B 222.31 g7.27 l4.1 | A 221.07 g7.19 l3.1
-quad 2 | A 245.92 g6.45 l70.0 | B 225.52 g7.28 l29.7 | B 223.54 g7.40 l6.9 | A 222.75 g7.08 l7.5
-quad 3 | A 225.45 g6.94 l6.9 | B 225.52 g7.40 l7.9 | B 226.50 g7.39 l7.5 | A 224.70 g7.05 l8.3
-quad 4 | A 224.95 g7.07 l7.2 | B 226.23 g7.35 l6.7 | B 226.86 g7.37 l5.4 | A 224.21 g7.07 l5.7
-quad 1 | A 223.90 g7.15 l6.0:WindowServer | B 226.12 g7.38 l6.0:WindowServer | B 226.26 g7.40 l8.0:Terminal | A 224.60 g7.05 l6.6:coreaudiod
-quad 2 | A 225.04 g7.07 l8.3:Terminal | B 233.09 g6.67 l42.9:WindowServer | B 236.08 g6.80 l2.2:launchd | A 223.67 g7.04 l2.8:spotlightknowledged.updater

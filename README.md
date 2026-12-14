@@ -90,10 +90,7 @@ What SeeML can train today, stated up front:
   carry a convolution.
 - **Training method.** LoRA adapters on frozen `MatMul` weights only; SGD
   or AdamW, one parameter group; cross-entropy, MSE, KL distillation from a
-  teacher, or cross-entropy + KL; and context distillation (`--loss
-  ctx-kl`): a KL against what the same model predicts behind a context the
-  student never sees, the teacher run once on the build host and stored
-  with the corpus as each position's top-k probabilities and rest mass.
+  teacher, or cross-entropy + KL.
 - **Numerics.** Exact f32 by default. `--quantize-base` (int8) and
   `--bf16-base` narrow the stored frozen weights, never the committed model:
   the commit patches the pristine f32 file. `--precision certified-bf16`

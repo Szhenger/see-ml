@@ -1,7 +1,0 @@
-quad 1 | A 224.20 g6.96 l8.4:spotlightknowledged.updater | B 224.02 g6.99 l32.8:launchd | B 223.95 g7.00 l3.2:Terminal | A 245.91 g5.97 l17.5:WindowServer
-quad 2 | A 224.60 g6.96 l9.7:WindowServer | B 223.61 g7.07 l5.2:WindowServer | B 223.89 g7.03 l3.6:WindowServer | A 224.59 g6.82 l13.4:WindowServer
-quad 3 | A 223.13 g7.07 l7.1:Terminal | B 239.80 g6.14 l9.3:WindowServer | B 244.27 g5.80 l30.8:com.apple.WebKit.WebContent | A 222.54 g7.02 l2.9:Terminal
-quad 4 | A 222.10 g7.11 l8.5:cfprefsd | B 222.01 g7.22 l6.8:Terminal | B 222.78 g7.22 l4.8:Terminal | A 222.19 g7.23 l8.5:Terminal
-quad 1 | A 222.37 g7.21 l7.2:Terminal | B 222.90 g7.19 l8.9:Terminal | B 222.41 g7.25 l7.5:Terminal | A 222.16 g7.26 l6.2:Terminal
-quad 2 | A 222.76 g7.25 l6.3:Terminal | B 222.30 g7.24 l3.7:Terminal | B 222.44 g7.22 l7.5:Terminal | A 221.96 g7.25 l5.0:Terminal
-quad 3 | A 222.41 g7.25 l7.3:Terminal | B 226.16 g6.97 l11.8:WindowServer | B 222.44 g7.20 l99.7:duetexpertd | A 220.84 g7.28 l3.8:Terminal

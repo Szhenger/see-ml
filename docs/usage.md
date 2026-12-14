@@ -104,30 +104,12 @@ With a tokenizer section in the model, `--data` hands the compiler the **trainin
 
 **The segment mask.** A packed window can hold several documents; with the mask, no position attends to another document, in training and evaluation, on both backends and attention families. `auto` masks when some window of the `--data` corpus holds a separator before its last input position, and otherwise compiles the unmasked plan, saying why; with no `--data` it never masks. The decision is the compile's alone: the corpus the device later feeds cannot change it, and a `.sds` packed elsewhere with the turn end as joiner holds no separator, so it is never split falsely. A model whose EOS is `<|im_end|>` with no `<|endoftext|>` in its vocabulary is never masked — a turn end and a document end are one id there, and masking would hide each response from its prompt — so `on` is refused. The analysis screen's `segment mask` row gives the decision; [benchmarks.md](benchmarks.md) the measurement behind the default.
 
-**Context distillation.** `ctx-kl` trains the model to answer *without* a context as it answers *with* it — a system prompt, a manual, a page of facts — so that what the context did moves into the adapter and the window is free again ([compiler.md](compiler.md) has the objective). The teacher is the same model reading each record behind the context, and it runs once, on the build host, before the compile:
-
-```bash
-python3 tool/distill_corpus.py --teacher MODEL_DIR --context context.txt \
-    --text corpus.txt --seq-len 128 --out soft.sds --k 32 --device mps
-seeml-update-compile --source model.smf --out pkg/ \
-    --loss ctx-kl --data soft.sds --val-frac 0.1 --data-batch 512 --build
-pkg/model_update --model model.smf --data soft.sds --out tuned.smf
-```
-
-The first command writes `soft.sds`, an SDS v4 corpus: the records, and for every position the teacher's `k` most probable next tokens, their probabilities and the mass it left on all the others ([formats.md](formats.md)). `--text` cuts the file into the records `export_model.py --text-corpus` would write; `--sds` takes a token corpus that already exists, so the student can train on exactly the records of an earlier run. `soft.sds.distill.json` beside it says what made the corpus — the teacher's files and the context by hash, k, the temperature, the device — and what the teacher left out: the mean, least and greatest rest mass. A mean rest mass of 0.27 at k = 32 (SmolLM-135M on technical prose) means a quarter of the teacher's probability is known to the student only as a total; a larger `--k` names more of it, at 8 bytes a position per token. Size the corpus to the machine that will read it: the teacher pass writes as it goes, but the compiler and the runner each hold a corpus in memory — `8k + 4` bytes a position beside the tokens, 33.8 kB a record at 128 positions and k = 32, so 34 GB for a million records.
-
-The compile takes `k` and the temperature from the corpus, so there is nothing to keep in step by hand, and pins the plan to it: the device refuses any other corpus. `--teacher` is refused (the teacher already ran), and so is a corpus with a loss mask or without a teacher. The loss the runner prints and the gate weighs is the divergence itself, in nats per position: 0 means the student, without the context, puts the teacher's probability on each of the teacher's k tokens and the teacher's total on the rest. `xent+ctx-kl` adds the next-token cross-entropy on the same records, `(1 − w)·xent + w·ctx-kl`.
-
-**The mixed objective, without its cost.** `xent+ctx-kl` runs both loss pairs and adds their gradients: 4.7 % on SmolLM-135M's Metal step (2026-12-14), where `ctx-kl` alone is within 1.3 % of the cross-entropy step. At temperature 1 the same training signal can be stored instead of computed: `distill_corpus.py --distill-weight W` mixes each position's next token into the teacher before the top-k cut — the stored target is `W·teacher + (1 − W)·onehot(next token)` — and plain `--loss ctx-kl` on that corpus descends the gradient of `(1 − W)·xent + W·ctx-kl` at the `ctx-kl` step's cost. Two things differ, neither in the gradient's form: the loss printed is the divergence from the mixed target (the composite's value less a constant of the corpus), and where the next token was not among the teacher's k it takes the k-th place.
-
-**The teacher saw the whole window, so the student does.** A corpus's teacher attended across the documents of a packed window; a student compiled with the segment mask could not see what its targets were conditioned on. Under `ctx-kl` and `xent+ctx-kl`, `--segment-mask auto` therefore compiles the unmasked plan and says why, and `on` is refused.
-
 | Flag | Default | Meaning |
 |---|---|---|
 | `--data-batch N` | 32 | rows per compiled batch (tokens, for a token model) |
-| `--loss xent\|mse\|kl\|xent+kl\|ctx-kl\|xent+ctx-kl` | `xent` | the objective |
-| `--distill-weight W` | 0.5 | the KL term's weight in [0, 1]; `xent+kl` and `xent+ctx-kl` only |
-| `--temperature T` | 2.0 | in [1e-3, 1e3]; `kl` or `xent+kl`. Under `ctx-kl` the corpus names it, and the flag may only repeat it |
+| `--loss xent\|mse\|kl\|xent+kl` | `xent` | the objective |
+| `--distill-weight W` | 0.5 | the KL term's weight in [0, 1]; `xent+kl` only |
+| `--temperature T` | 2.0 | in [1e-3, 1e3]; `kl` or `xent+kl` only |
 | `--data corpus.txt\|.jsonl\|.sds` | any corpus of the plan's geometry | the training data, pinned (plan v22) |
 | `--val-frac F` | none | the compiled held-out fraction in (0, 1); needs `--data` |
 | `--split-seed S` | 0 | the split's seed; needs `--val-frac` |
