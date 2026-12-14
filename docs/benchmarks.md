@@ -80,6 +80,27 @@ These rules are normative. A number taken any other way is not a benchmark.
   update is a reported number: every package's `--report` carries a
   `lifecycle` object (load and validate, dataset, training, the seconds
   inside every evaluation, merge, commit, the whole wall).
+- **Cost before clock.** Before two plans are timed against each other,
+  `tool/plan_cost.py compare A B` must show that they differ in the rows
+  under test and nowhere else. A plan's cost — its instruction count, its
+  GEMM and attention FLOPs, the bytes its operands read and write, from
+  `seeml-plan-probe --cost` — is a function of the plan alone, the same on
+  every run, thread count, power state and host; a clock is none of those.
+  The rule was paid for (2026-12-14): the first timing of the
+  context-distillation loss against the cross-entropy read 1.070, and the
+  cost showed the two plans also differed in thirty attention instructions
+  — `--data`, which one compile needed and the other did not have, had
+  turned the segment mask on. And the compiler's own performance is held
+  that way: `test/tool/plan_cost_ledger.json` pins the cost of ten
+  fixture plans, and a change that moves one fails
+  `test/tool/plan_cost_test.py` with the numbers, or commits
+  `plan_cost.py ledger --update`'s diff to be reviewed as a number. What
+  the cost cannot see — which instructions a GPU backend runs on the CPU,
+  and how often they make it wait — the backend counts
+  (`ExecutorBackend::cpu_resident_executions` / `cpu_resident_drains`,
+  printed by `seeml-plan-probe --time`), also without a clock: the
+  cross-entropy and context-distillation plans count (0, 0) an execution on
+  Metal, a plan whose loss stays on the CPU (2, 2).
 - **The ledger beside the document.** A run writes to an `out/` directory,
   which git ignores and which lives on one machine, so the summaries a
   dated result is read from — the harness JSON, the compile reports, the
