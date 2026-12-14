@@ -174,22 +174,6 @@ class ExecutorBackend {
   /// F7 #138 step 4: instruction pairs this backend ran as one dispatch
   /// (the Metal backend's low-rank epilogue fold); 0 elsewhere.
   virtual uint64_t fused_dispatches() const { return 0; }
-  /// Instructions a deferring backend ran on its CPU sub-backend since it
-  /// was built — on Metal the MSE and KL losses, a shape past a kernel's
-  /// limits, a reader of a source model the GPU does not hold — and, of
-  /// those, the ones that first had to wait for pending GPU work they
-  /// depend on (a drain: the command buffer committed and waited for in the
-  /// middle of a range). Both are decided by the plan's instructions and
-  /// the bound device, never by timing, so a program that drains twice
-  /// drains twice on every execution after its first: the part of a GPU
-  /// step's cost that FLOPs and operand traffic cannot see, counted instead
-  /// of clocked (docs/benchmarks.md, "Cost before clock"). (The first
-  /// execution can read one lower: a kernel's scratch buffer that grows on
-  /// first use flushes once, uncounted, and a later instruction then finds
-  /// nothing pending. Count after a warm-up, as seeml-plan-probe does.) 0
-  /// on the CPU backend, which defers nothing.
-  virtual uint64_t cpu_resident_executions() const { return 0; }
-  virtual uint64_t cpu_resident_drains() const { return 0; }
 };
 
 /// The reference backend: the portable kernel library, thread-count
