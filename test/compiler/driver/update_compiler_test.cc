@@ -2893,6 +2893,134 @@ TEST(UpdateCompiler, CtxKlRefusesWhatCannotTrainOnASoftCorpus) {
                         "loss kind 9 is not a known objective");
 }
 
+// The SDS v4 corpora the driver's ctx-kl decisions read: `records` token
+// records of seq + 1 ids below `vocab`, written as a soft-labelled corpus
+// (top-k k at temperature T, MakeSoftTeacher's block), the same records with
+// no teacher, and with a loss mask and no teacher.
+struct CtxKlCorpora {
+  std::string soft, plain, masked;
+};
+CtxKlCorpora WriteCtxKlCorpora(const seeml::testing::ScopedTempDir& dir,
+                               int64_t vocab, int64_t seq, uint64_t records,
+                               uint32_t k, float T) {
+  std::vector<int32_t> tokens(records * static_cast<uint64_t>(seq + 1));
+  for (size_t i = 0; i < tokens.size(); ++i)
+    tokens[i] = static_cast<int32_t>((7 * i + 3) % static_cast<size_t>(vocab));
+  const seeml::testing::SoftTeacherBlock b =
+      seeml::testing::MakeSoftTeacher(records * static_cast<uint64_t>(seq),
+                                      static_cast<uint64_t>(vocab), k, 59);
+  seeml::update_rt::SoftLabels labels{k, std::bit_cast<uint32_t>(T), b.ids,
+                                      b.probs, b.rest};
+  CtxKlCorpora out{dir.File("soft.sds"), dir.File("plain.sds"),
+                   dir.File("masked.sds")};
+  auto soft = seeml::update_rt::Dataset::FromTokens(
+      tokens, records, static_cast<uint64_t>(seq), {}, 0, std::move(labels));
+  auto plain = seeml::update_rt::Dataset::FromTokens(
+      tokens, records, static_cast<uint64_t>(seq));
+  auto masked = seeml::update_rt::Dataset::FromTokens(
+      tokens, records, static_cast<uint64_t>(seq),
+      std::vector<uint8_t>(records * static_cast<uint64_t>(seq), 1));
+  if (!soft || !plain || !masked || !soft->SaveToFile(out.soft) ||
+      !plain->SaveToFile(out.plain) || !masked->SaveToFile(out.masked))
+    return {};
+  return out;
+}
+
+TEST(UpdateCompiler, CtxKlTakesItsTeacherFromASoftLabelledCorpus) {
+  // Every branch of DecideSoftTeacher over real SDS v4 files (Dataset::
+  // FromTokens with SoftLabels, SaveToFile): k and T filled from the corpus
+  // — a T other than the config's default 2.0, so the corpus is what set it
+  // — and the plan trains on that corpus; then each refusal, by the
+  // driver's own message: a masked corpus, a contradicting --temperature, a
+  // contradicting soft_k, a corpus with no teacher, a soft corpus under
+  // another loss.
+  seeml::testing::ScopedTempDir dir;
+  const int64_t vocab = 11, seq = 4, batch = 8;
+  const uint32_t k = 3;
+  const float T = 1.5f;
+  const SmfModel model =
+      seeml::testing::MakeTinyTokenDecoder(vocab, 8, 2, seq, 12, 57);
+  const CtxKlCorpora corpora = WriteCtxKlCorpora(dir, vocab, seq, 6, k, T);
+  ASSERT_FALSE(corpora.soft.empty());
+  const auto bits = [](float f) {
+    return uint64_t{std::bit_cast<uint32_t>(f)};
+  };
+  const auto config = [&](LossKind loss, const std::string& data) {
+    UpdateConfig c = BaseConfig(batch);
+    c.loss = loss;
+    c.data_path = data;
+    return c;
+  };
+  // Nothing set: the corpus decides k, and T over the default.
+  EXPECT_EQ(BaseConfig(batch).soft_k, 0u);
+  EXPECT_EQ(BaseConfig(batch).temperature, 2.0f);
+  EXPECT_FALSE(BaseConfig(batch).temperature_given);
+  for (const LossKind loss : {LossKind::kCtxKl, LossKind::kXEntPlusCtxKl}) {
+    ASSERT_OK_AND_ASSIGN(
+        CompiledUpdate compiled,
+        UpdateCompiler(config(loss, corpora.soft)).Compile(model));
+    const PlanHeader h = HeaderOf(compiled);
+    EXPECT_EQ(h.label_kind, kLabelKindSoftTeacher);
+    EXPECT_EQ(h.label_bytes, uint64_t{batch} * (8 + 8 * k));
+    EXPECT_NE(h.data_flags & kDataFlagCorpusPinned, 0u);
+    size_t pairs = 0;
+    for (const auto& program :
+         {TrainProgramOf(compiled), EvalProgramOf(compiled)})
+      for (const UpdateInstruction& ins : program)
+        if (ins.opcode == static_cast<uint16_t>(OpCode::kCtxKlFwd) ||
+            ins.opcode == static_cast<uint16_t>(OpCode::kCtxKlBwd)) {
+          ++pairs;
+          EXPECT_EQ(ins.out[1], (bits(T * T) << 32) | bits(T));
+          EXPECT_EQ(ins.out[2], uint64_t{k});
+        }
+    EXPECT_EQ(pairs, 3u);  // train fwd + bwd, eval fwd
+    // The plan the corpus decided trains on that corpus: the device's
+    // feeder contract (k, T, the pin) accepts it.
+    seeml::update_rt::UpdateEngine engine;
+    ASSERT_OK(
+        engine.LoadFromMemory(compiled.plan.data(), compiled.plan.size()));
+    ASSERT_OK_AND_ASSIGN(seeml::update_rt::Dataset data,
+                         seeml::update_rt::Dataset::LoadFromFile(corpora.soft));
+    seeml::update_rt::TrainOptions options;
+    options.log_every = 0;
+    ASSERT_OK(engine.Train(data, 2, options));
+    // A config that names the corpus's own k and T (given) agrees with it.
+    UpdateConfig same = config(loss, corpora.soft);
+    same.soft_k = k;
+    same.temperature = T;
+    same.temperature_given = true;
+    ASSERT_OK_AND_ASSIGN(CompiledUpdate again,
+                         UpdateCompiler(same).Compile(model));
+    EXPECT_TRUE(again.plan == compiled.plan);
+    // The refusals.
+    EXPECT_ERROR_CONTAINS(
+        UpdateCompiler(config(loss, corpora.masked)).Compile(model),
+        "a soft-labelled corpus carries no loss mask (not yet)");
+    UpdateConfig hot = config(loss, corpora.soft);
+    hot.temperature_given = true;  // 2.0, as a recipe naming it would say
+    EXPECT_ERROR_CONTAINS(UpdateCompiler(hot).Compile(model),
+                          "the corpus was distilled at temperature 1.5");
+    UpdateConfig wide = config(loss, corpora.soft);
+    wide.soft_k = k + 1;
+    EXPECT_ERROR_CONTAINS(UpdateCompiler(wide).Compile(model),
+                          "config soft_k 4 contradicts the corpus's top-k 3");
+    EXPECT_ERROR_CONTAINS(
+        UpdateCompiler(config(loss, corpora.plain)).Compile(model),
+        "the corpus carries no teacher distribution");
+  }
+  // A soft corpus under a loss that does not train on it: the plan would
+  // refuse its own corpus. (The plain and masked corpora compile under
+  // cross-entropy, so the refusal is the teacher block's.)
+  EXPECT_ERROR_CONTAINS(
+      UpdateCompiler(config(LossKind::kSoftmaxXEnt, corpora.soft))
+          .Compile(model),
+      "which only --loss ctx-kl or xent+ctx-kl trains on");
+  ASSERT_OK(UpdateCompiler(config(LossKind::kSoftmaxXEnt, corpora.plain))
+                .Compile(model));
+  ASSERT_OK(UpdateCompiler(config(LossKind::kSoftmaxXEnt, corpora.masked))
+                .Compile(model));
+}
+
 TEST(UpdateCompiler, CtxKlFeedsTheResolvedRecipeTheTemperatureItTrainsAt) {
   // Two configs that compile the same plan share a recipe hash; the hash
   // moves with the temperature the plan trains at, and with k (the label
