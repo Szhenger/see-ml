@@ -195,7 +195,7 @@ struct InstructionProof {
   // The ctx-kl pair (v28) carries the same word in out[1], under its name,
   // and with no "absent": the compiler always writes T^2, so a v28 pair
   // states its scale (`scale_required`) and a zero high word is refused,
-  // not read as 1.0 — the convenience stays the pre-v28 KL family's.
+  // not read as 1.0 — the convenience stays the KL pair's (15 / 16).
   [[nodiscard]] std::expected<void, std::string> KlWordOk(
       uint64_t word, const char* family = "kl_distill",
       bool scale_required = false) const {
