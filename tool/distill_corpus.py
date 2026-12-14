@@ -22,8 +22,18 @@ Usage:
     distill_corpus.py --teacher MODEL_DIR --context CONTEXT.txt
                       (--text CORPUS.txt --seq-len S | --sds tokens.sds)
                       --out corpus.sds [--k 32] [--temperature 1.0]
-                      [--device cpu|mps] [--batch 4] [--verify-records 2]
-                      [--cache-tolerance 1e-3]
+                      [--distill-weight 1.0] [--device cpu|mps] [--batch 4]
+                      [--verify-records 2] [--cache-tolerance 1e-3]
+
+--distill-weight W (in (0, 1], default 1: the teacher alone) stores the
+MIXED target W * teacher + (1 - W) * onehot(next token) — mixed before the
+top-k cut, at T = 1 only. A student trained on it with --loss ctx-kl
+descends the gradient of (1 - W) * cross-entropy + W * KL(teacher), the
+objective --loss xent+ctx-kl --distill-weight W computes with two loss
+pairs every step: here the cross-entropy's share is in the corpus and the
+step is the ctx-kl step. (The reported loss is then the KL to the mixed
+target, the composite's value less a constant of the corpus; where the
+label was not among the teacher's k, the kept set is the mix's.)
 
 --text takes exactly export_model.py --text-corpus's records (the
 teacher's tokenizer.json, no BOS / EOS, consecutive S + 1-id windows, the
@@ -167,13 +177,18 @@ def canonical_top_k(np, p, k):
 ROW_BLOCK = 256
 
 
-def sparse_teacher(np, logits, temperature, k):
+def sparse_teacher(np, logits, temperature, k, labels=None, weight=1.0):
     """(ids [N, k], probs [N, k], rest [N]) from float32 logits [N, V]:
     softmax(logits / T) in float64, the canonical top-k, and the rest
     summed directly over the classes not kept: the kept entries are
     zeroed and the row summed as it stands, the same array and the same
     sum as masking them out. Each step is the elementwise or row-wise
-    operation it always was, run in place over a block of rows."""
+    operation it always was, run in place over a block of rows.
+
+    With `labels` [N] (each row's next token) and `weight` < 1 the
+    distribution cut is the mixed target, weight * teacher + (1 - weight)
+    on the row's label (--distill-weight): what --loss xent+ctx-kl trains
+    against at T = 1, stored instead of computed every step."""
     logits = np.asarray(logits)
     n = logits.shape[0]
     ids = np.empty((n, k), np.int64)
@@ -188,6 +203,9 @@ def sparse_teacher(np, logits, temperature, k):
         p -= p.max(axis=1, keepdims=True)
         np.exp(p, out=p)
         p /= p.sum(axis=1, keepdims=True)
+        if labels is not None:
+            p *= weight
+            p[np.arange(hi - lo), labels[lo:hi]] += 1.0 - weight
         kept = canonical_top_k(np, p, k)
         rows = np.arange(hi - lo)[:, None]
         ids[lo:hi], probs[lo:hi] = kept, p[rows, kept]
@@ -275,6 +293,7 @@ def distill(args):
         cache = model(input_ids=context, use_cache=True).past_key_values
     check = {"delta": 0.0, "records": 0}
     rest_stats = {"min": float("inf"), "max": float("-inf"), "sum": 0.0}
+    mixed = args.distill_weight < 1.0
 
     def blocks():
         """The teacher batch by batch, written as it comes: nothing
@@ -292,7 +311,11 @@ def distill(args):
                 cache_check(check, plain, logits[:sample],
                             args.cache_tolerance)
             flat = logits.reshape(-1, logits.shape[-1]).numpy()
-            i, p, r = sparse_teacher(np, flat, temperature, args.k)
+            # --distill-weight: each position's label is its next token,
+            # the class the student's cross-entropy would be scored on.
+            labels = (records[lo:hi, 1:].reshape(-1) if mixed else None)
+            i, p, r = sparse_teacher(np, flat, temperature, args.k, labels,
+                                     args.distill_weight)
             rest_stats["min"] = min(rest_stats["min"], float(r.min()))
             rest_stats["max"] = max(rest_stats["max"], float(r.max()))
             rest_stats["sum"] += float(r.sum())
@@ -332,6 +355,9 @@ def distill(args):
                     "tokenizer_hash": f"{tokenizer_hash:016x}"},
         "k": args.k, "temperature": temperature,
         "temperature_bits": formats.f32_bits(temperature),
+        # 1.0: the teacher alone. Below it, the stored target is
+        # weight * teacher + (1 - weight) on each position's next token.
+        "distill_weight": args.distill_weight,
         "device": args.device, "batch": args.batch,
         "cache_check": {"records": checked, "max_abs_delta": delta,
                         "tolerance": args.cache_tolerance},
@@ -371,6 +397,7 @@ def build_parser():
     p.add_argument("--out", required=True)
     p.add_argument("--k", type=int, default=32)
     p.add_argument("--temperature", type=float, default=1.0)
+    p.add_argument("--distill-weight", type=float, default=1.0, metavar="W")
     p.add_argument("--device", choices=("cpu", "mps"), default="cpu")
     p.add_argument("--batch", type=int, default=4)
     p.add_argument("--verify-records", type=int, default=2)
@@ -390,6 +417,15 @@ def parse(argv):
     t = args.temperature
     if not formats.KL_TEMPERATURE_MIN <= t <= formats.KL_TEMPERATURE_MAX:
         parser.error("--temperature must lie in [1e-3, 1e3]")
+    w = args.distill_weight
+    if not 0.0 < w <= 1.0:
+        parser.error("--distill-weight must lie in (0, 1]: the teacher's "
+                     "share of the stored target (at 0 the corpus would hold "
+                     "the labels alone: that is --loss xent)")
+    if w < 1.0 and t != 1.0:
+        parser.error("--distill-weight below 1 needs --temperature 1: the "
+                     "mixed target stands for (1 - W) xent + W ctx-kl only "
+                     "where both read the student at one temperature")
     if args.batch < 1 or args.verify_records < 1:
         parser.error("--batch and --verify-records must be at least 1")
     if not args.cache_tolerance >= 0.0:

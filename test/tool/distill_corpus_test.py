@@ -220,6 +220,68 @@ class TeacherPass(unittest.TestCase):
                                                  "numpy"})
         self.assertEqual(prov["corpus"]["sha256"], dc.sha256_file(out))
 
+    def test_a_distill_weight_stores_the_mixed_target(self):
+        """--distill-weight W: every position's stored block is the top-k
+        and rest of W * teacher + (1 - W) * onehot(next token), mixed before
+        the cut — so the label is always kept, with at least 1 - W — and
+        the sidecar says so. W = 1 is the pass without the flag, byte for
+        byte. Below 1 the temperature must be 1."""
+        plain, _ = self.run_pass("--temperature", "1", out="t1.sds")
+        same, _ = self.run_pass("--temperature", "1", "--distill-weight",
+                                "1", out="t1w1.sds")
+        with open(plain, "rb") as a, open(same, "rb") as b:
+            self.assertEqual(a.read(), b.read())
+        w = 0.25
+        mixed, _ = self.run_pass("--temperature", "1", "--distill-weight",
+                                 str(w), out="mix.sds")
+        corpus = fx.Corpus(np, mixed)
+        n = corpus.num_samples
+        from transformers import AutoModelForCausalLM
+        model = AutoModelForCausalLM.from_pretrained(
+            self.model, dtype=torch.float32).eval()
+        tok, _ = dc.encoder(self.model)
+        with open(self.context, encoding="utf-8") as f:
+            ctx = tok.encode(f.read()).ids
+        with torch.no_grad():
+            full = torch.tensor([ctx + row[:S] for row in
+                                 corpus.tokens.tolist()])
+            logits = model(input_ids=full).logits[:, len(ctx):].double()
+        want = w * torch.softmax(logits, -1).numpy().reshape(n * S, -1)
+        labels = np.asarray(corpus.tokens)[:, 1:].reshape(-1)
+        want[np.arange(n * S), labels] += 1.0 - w
+        got_ids = corpus.soft_ids.reshape(n * S, K)
+        rows = np.arange(n * S)[:, None]
+        p = corpus.soft_probs.reshape(n * S, K)
+        np.testing.assert_allclose(p, want[rows, got_ids], rtol=1e-5,
+                                   atol=1e-7)
+        kth = np.sort(want, axis=1)[:, -K]
+        self.assertTrue((want[rows, got_ids].min(axis=1) >= kth - 1e-6).all())
+        others = np.ones(want.shape, bool)
+        others[rows, got_ids] = False
+        np.testing.assert_allclose(corpus.soft_rest.reshape(-1),
+                                   np.where(others, want, 0).sum(1),
+                                   rtol=1e-5, atol=1e-7)
+        # The label is the first kept id (1 - W = 0.75 is the largest
+        # share a row can hold) and holds at least its share.
+        np.testing.assert_array_equal(got_ids[:, 0], labels)
+        self.assertGreaterEqual(float(p[:, 0].min()), 1.0 - w - 1e-6)
+        # The unmixed corpus of the same records is another teacher.
+        self.assertFalse(np.array_equal(fx.Corpus(np, plain).soft_probs,
+                                        corpus.soft_probs))
+        with open(mixed + ".distill.json", encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["distill_weight"], w)
+        with open(plain + ".distill.json", encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["distill_weight"], 1.0)
+        # Out of (0, 1], or below 1 at another temperature (T is 1.5 here).
+        for extra in (("--temperature", "1", "--distill-weight", "0"),
+                      ("--temperature", "1", "--distill-weight", "1.5"),
+                      ("--temperature", "1", "--distill-weight", "nan"),
+                      ("--distill-weight", "0.5")):
+            with self.subTest(extra=extra):
+                self.run_pass(*extra, out="refused.sds", code=2)
+                self.assertFalse(os.path.exists(
+                    os.path.join(self.tmp, "refused.sds")))
+
     def test_a_token_corpus_takes_the_same_pass(self):
         sds = os.path.join(self.tmp, "tokens.sds")
         records, _ = em.text_corpus_records(

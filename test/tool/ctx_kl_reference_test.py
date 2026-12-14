@@ -244,6 +244,45 @@ class CtxKlReference(unittest.TestCase):
                              np.array([0.2]), 1.0)[0]
         self.assertEqual(loss, math.inf)
 
+    def test_a_mixed_teacher_is_the_composite_objective(self):
+        """(1 - w) xent + w ctx-kl at T = 1, and ctx-kl alone against the
+        mixed teacher w p + (1 - w) onehot(y) with the label among the kept
+        ids (tool/distill_corpus.py --distill-weight): the same gradient,
+        and losses that differ by a constant of the teacher — its entropy
+        terms — whatever the logits. So the composite's training signal can
+        be stored in the corpus and trained at the ctx-kl step's cost."""
+        rng = np.random.default_rng(71)
+        n, c, k, w = 5, 9, 4, 0.3
+        ids, probs, rest = sparse(softmax(rng.standard_normal((n, c)) * 2), k)
+        slot = rng.integers(0, k, n)           # which kept id is the label
+        y = ids[np.arange(n), slot]
+        mixed = w * probs
+        mixed[np.arange(n), slot] += 1.0 - w
+        onehot = np.zeros((n, c))
+        onehot[np.arange(n), y] = 1.0
+
+        def both(z):
+            alone, q, _ = fx.ctx_kl_forward(self.x, z, ids, mixed, w * rest,
+                                            1.0, 1.0)
+            soft, _, _ = fx.ctx_kl_forward(self.x, z, ids, probs, rest, 1.0,
+                                           1.0)
+            hard = -np.log(q[np.arange(n), y]).mean()
+            composite = (1.0 - w) * hard + w * float(soft[0])
+            g_alone = fx.ctx_kl_backward(self.x, q, ids, mixed, w * rest, 1.0,
+                                         1.0, np.array([1.0]))
+            g_soft = fx.ctx_kl_backward(self.x, q, ids, probs, rest, 1.0, 1.0,
+                                        np.array([1.0]))
+            g_composite = (1.0 - w) * (q - onehot) / n + w * g_soft
+            return float(alone[0]), composite, g_alone, g_composite
+        offsets = []
+        for _ in range(3):
+            alone, composite, g_alone, g_composite = both(
+                rng.standard_normal((n, c)) * 3)
+            np.testing.assert_allclose(g_alone, g_composite, atol=1e-13)
+            offsets.append(alone - composite)
+        self.assertLess(max(offsets) - min(offsets), 1e-12)
+        self.assertNotAlmostEqual(offsets[0], 0.0, places=3)  # a constant, not 0
+
     def test_an_unproven_block_is_refused_not_indexed(self):
         z = np.zeros((1, 4))
         for ids, says in (([[0, 4]], "outside"), ([[-1, 2]], "outside"),
