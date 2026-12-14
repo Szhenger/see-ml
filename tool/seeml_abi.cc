@@ -143,19 +143,15 @@ void PrintContainers() {
       up::kSmfMagic, up::kSmfVersion, up::kSmfMinVersion,
       static_cast<double>(up::kSmfDefaultRopeBase));
   Enum("op_kinds", smf_ops, sizeof(smf_ops) / sizeof(smf_ops[0]), true);
-  // SDS v4 (context distillation) appends the soft-label flag and the
-  // largest k a record's teacher block may carry.
   std::printf(
       "  },\n  \"sds\": {\"magic\": %u, \"version\": %u, "
       "\"min_version\": %u, \"header_bytes\": %llu, "
       "\"header_bytes_v3\": %llu, \"flag_masked\": %u, "
-      "\"label_kind_max\": %u, \"flag_soft_labels\": %u, "
-      "\"soft_k_max\": %u},\n",
+      "\"label_kind_max\": %u},\n",
       rt::kSdsMagic, rt::kSdsVersion, rt::kSdsMinVersion,
       static_cast<unsigned long long>(rt::kSdsHeaderBytes),
       static_cast<unsigned long long>(rt::kSdsHeaderBytesV3),
-      rt::kSdsFlagMasked, rt::kSdsLabelKindMax, rt::kSdsFlagSoftLabels,
-      rt::kSdsSoftKMax);
+      rt::kSdsFlagMasked, rt::kSdsLabelKindMax);
   // The SMF tokenizer section (S2 #148): the one byte layout the Python
   // plane writes and the core reads, so its head is held to the header by
   // the same seam as the containers.
