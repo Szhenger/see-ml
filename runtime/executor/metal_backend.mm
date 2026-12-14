@@ -54,9 +54,10 @@
 // Coverage (G1b-4): the GEMM family (simdgroup-MMA tiles with fused
 // epilogues and the int8 variants), the transformer family, elementwise,
 // normalization, RoPE, the embedding gather, the softmax cross-entropy
-// losses, ClipNorm (the CPU's chunk geometry, partials combined in chunk
-// order) and the optimizer steps run on the GPU; the MSE and KL loss
-// families stay on the CPU (once per step, small). Determinism is per-backend: bitwise run-to-run on the same
+// losses, the context-distillation KL (v28), ClipNorm (the CPU's chunk
+// geometry, partials combined in chunk order) and the optimizer steps run
+// on the GPU; the MSE and KL loss families stay on the CPU (once per step,
+// small). Determinism is per-backend: bitwise run-to-run on the same
 // device, tolerance against the CPU (docs/roadmap.md).
 // =============================================================================
 
@@ -132,6 +133,7 @@ enum Pipe : int {
   kPRopeFwd, kPRopeBwd, kPAttnSoftmax, kPSoftmaxRowsBwd,
   kPXentFwd, kPXentFinish, kPXentBwd,
   kPXentMaskedFwd, kPXentMaskedFinish, kPXentMaskedCount, kPXentMaskedBwd,
+  kPCtxKlFwd, kPCtxKlFinish, kPCtxKlBwd,
   kPRopeTable, kPEmbedFwd,
   kPAttnFwdTiled, kPAttnDQTiled, kPAttnDKTiled, kPAttnDVTiled,
   kPAttnFwdTiledBlk, kPAttnDQTiledBlk, kPAttnDKTiledBlk, kPAttnDVTiledBlk,
@@ -175,6 +177,7 @@ const char* const kPipeNames[kPipeCount] = {
     "k_xent_fwd", "k_xent_finish", "k_xent_bwd",
     "k_xent_masked_fwd", "k_xent_masked_finish", "k_xent_masked_count",
     "k_xent_masked_bwd",
+    "k_ctx_kl_fwd", "k_ctx_kl_finish", "k_ctx_kl_bwd",
     "k_rope_table", "k_embed_fwd",
     "k_attn_fwd_tiled", "k_attn_dq_tiled", "k_attn_dk_tiled",
     "k_attn_dv_tiled",
@@ -543,7 +546,7 @@ class MetalBackend final : public ExecutorBackend {
   std::string prof_pipes_;  // every kernel the current instruction dispatched
   double last_gpu_seconds_ = 0;
   // Forward and backward passes seen, counted at the loss opcodes (11 / 51
-  // / 13 / 15 forward, 12 / 52 / 14 / 16 backward): the profile header prints them
+  // / 13 / 15 / 59 forward, 12 / 52 / 14 / 16 / 60 backward): the profile header prints them
   // so a reader sees how a run weights the two (F9 #140 — a run with
   // validation on is 7:1 forward).
   // scratch_ holds kScratchFloats floats at creation (the clip partials);
@@ -709,6 +712,11 @@ bool DimsFit32(up::OpCode op, const up::UpdateInstruction& ins) {
     case up::OpCode::kSoftmaxXEntMaskedBwd:
       return ins.out[0] <= kMax && ins.out[1] <= kMax &&
              ins.out[0] * ins.out[1] <= kMax && ins.out[0] * kLanes <= kMax;
+    // The ctx-kl pair (v28): out[0] packs N << 32 | C; a simdgroup a row.
+    case up::OpCode::kCtxKlFwd:
+    case up::OpCode::kCtxKlBwd:
+      return up::HighWord(ins.out[0]) * up::LowWord(ins.out[0]) <= kMax &&
+             up::HighWord(ins.out[0]) * kLanes <= kMax;
     case up::OpCode::kSoftmaxRowsBwd:
     case up::OpCode::kLayerNormFwd:
     case up::OpCode::kRmsNormFwd:
@@ -778,10 +786,8 @@ bool IsGpuOpcode(up::OpCode op) {
     case up::OpCode::kMseBwd:
     case up::OpCode::kKLDistillFwd:
     case up::OpCode::kKLDistillBwd:
-    // The ctx-kl pair (v28) as well: a k-id walk per row over the label
-    // slot, CPU-resident as the KL family is.
-    case up::OpCode::kCtxKlFwd:
-    case up::OpCode::kCtxKlBwd:
+      // The ctx-kl pair (v28) is not here: it runs on the GPU within its
+      // kernels' static limits (WithinKernelLimits).
       // The embedding gather (41) and the RoPE angle table (45) run on the
       // GPU since F8 (#139) step 1's follow-up: the table was the last
       // CPU-resident instruction of a SmolLM-shaped train program, written
@@ -791,6 +797,29 @@ bool IsGpuOpcode(up::OpCode op) {
     // Everything else, the tiled attention family (v15) included since F3
     // (#131; the CPU form stays the reference), runs on the GPU when its
     // dimensions fit (DimsFit32).
+    default:
+      return true;
+  }
+}
+
+// The ctx-kl kernels' row bound. One simdgroup takes a row, so each lane
+// sums C / 32 terms serially in f32 before the tree (the CPU sums in f64);
+// at this bound that is 16,384 terms a lane, and the widest vocabularies in
+// use (Qwen2.5's 151,936; Gemma's about 262,000) are below it. A wider row
+// is not a shape the kernels were measured on: it runs on the CPU kernels.
+constexpr uint64_t kCtxKlGpuMaxClasses = uint64_t{1} << 19;
+
+// A kernel's static limits beyond the 32-bit proof: rules of the
+// instruction's shape alone, never of the data in its operands, so a plan
+// runs each instruction on the same side every step. The ctx-kl pair sorts
+// a row's k ids into a threadgroup list of kCtxKlMaxK (the validator's
+// bound too) and takes rows of at most kCtxKlGpuMaxClasses.
+bool WithinKernelLimits(up::OpCode op, const up::UpdateInstruction& ins) {
+  switch (op) {
+    case up::OpCode::kCtxKlFwd:
+    case up::OpCode::kCtxKlBwd:
+      return up::LowWord(ins.out[0]) <= kCtxKlGpuMaxClasses &&
+             ins.out[2] <= up::kCtxKlMaxK;
     default:
       return true;
   }
@@ -2039,6 +2068,43 @@ std::expected<void, std::string> MetalBackend::EncodeLoss(
       Dispatch(kPXentMaskedCount, a, 1, 1, true);
       Dispatch(kPXentMaskedBwd, a, a.rows * a.cols, kElementwiseGroup, true);
       return {};
+    // Context distillation (v28): the row kernel leaves each row's bucket
+    // KL in scratch and the finish kernel folds them; the backward is one
+    // row kernel. Words: out[0] = N << 32 | C, out[1] = loss scale bits <<
+    // 32 | T bits (a zero high word is 1.0, as the CPU backend reads it),
+    // out[2] = k. Within the static limits (WithinKernelLimits).
+    case up::OpCode::kCtxKlFwd:
+    case up::OpCode::kCtxKlBwd: {
+      const bool fwd =
+          static_cast<up::OpCode>(ins.opcode) == up::OpCode::kCtxKlFwd;
+      ref(0, ins.in[0]);
+      ref(1, ins.in[1]);
+      ref(2, ins.in[2]);
+      ref(3, ins.in[3]);
+      a.rows = up::HighWord32(ins.out[0]);
+      a.cols = up::LowWord32(ins.out[0]);
+      a.k = U32(ins.out[2]);
+      const float T = BitsToF32(up::LowWord(ins.out[1]));
+      const uint64_t scale_bits = up::HighWord(ins.out[1]);
+      a.f[0] = 1.0f / T;  // the CPU's inv_T, rounded once on the host
+      a.f[1] = scale_bits == 0 ? 1.0f : BitsToF32(scale_bits);
+      a.f[2] = T;
+      if (!fwd) {
+        Dispatch(kPCtxKlBwd, a, a.rows * 32u, kElementwiseGroup);
+        return {};
+      }
+      if (a.rows > scratch_floats_) {
+        if (auto r = Flush(); !r) return r;
+        scratch_ = [device_ newBufferWithLength:size_t{a.rows} * sizeof(float)
+                                        options:MTLResourceStorageModeShared];
+        if (!scratch_) return std::unexpected("scratch allocation failed");
+        scratch_floats_ = a.rows;
+        if (auto r = EnsureEncoder(); !r) return r;
+      }
+      Dispatch(kPCtxKlFwd, a, a.rows * 32u, kElementwiseGroup, true);
+      Dispatch(kPCtxKlFinish, a, 1, 1, true);
+      return {};
+    }
     default:
       return std::unexpected("opcode " + std::to_string(ins.opcode) +
                              " has no GPU kernel");
@@ -2426,6 +2492,8 @@ std::expected<void, std::string> MetalBackend::Encode(
     case up::OpCode::kSoftmaxXEntBwd:
     case up::OpCode::kSoftmaxXEntMaskedFwd:
     case up::OpCode::kSoftmaxXEntMaskedBwd:
+    case up::OpCode::kCtxKlFwd:
+    case up::OpCode::kCtxKlBwd:
       return EncodeLoss(ins);
     case up::OpCode::kSgdStep:
     case up::OpCode::kAdamWStep:
@@ -2539,7 +2607,8 @@ std::expected<void, std::string> MetalBackend::Execute(
         role = kRoleNone;
     }
     if (role == kRoleDeferred) return {};
-    if (!IsGpuOpcode(op) || !DimsFit32(op, ins) || reads_source) {
+    if (!IsGpuOpcode(op) || !DimsFit32(op, ins) ||
+        !WithinKernelLimits(op, ins) || reads_source) {
       if (role >= 0)
         return std::unexpected("a fused low-rank pair fell to the CPU path");
       // CPU-resident: wait for any pending GPU work it depends on.

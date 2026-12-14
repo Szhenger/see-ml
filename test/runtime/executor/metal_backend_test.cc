@@ -16,8 +16,11 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
+#include <functional>
 #include <limits>
 #include <random>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -27,11 +30,15 @@
 
 #if defined(__APPLE__)
 
+#include <fcntl.h>
+#include <unistd.h>
+
 #include "compiler/driver/update_compiler.h"
 #include "runtime/dispatcher/update_engine.h"
 #include "runtime/executor/backend.h"
 #include "runtime/executor/metal_backend.h"
 #include "source/plan/update_types.h"
+#include "test/support/scoped_temp_dir.h"
 
 namespace {
 
@@ -236,57 +243,6 @@ TEST(MetalBackend, EveryProgramFamilyMatchesCpuAtTolerance) {
     ExpectClose((std::string(f.name) + " persistent").c_str(), gpu->persistent,
                 cpu->persistent, 5e-3, 1e-6);
   }
-}
-
-TEST(MetalBackend, ACtxKlPlanStepsWithItsCpuResidentLossAtTolerance) {
-  // Plan v28: the ctx-kl pair stays on the CPU (IsGpuOpcode), between a GPU
-  // forward that writes the logits and a GPU backward that reads its
-  // dlogits — the backend waits for the one and hands the other over. Eight
-  // AdamW steps of a token decoder on the staged soft teacher block match
-  // the CPU's at the family table's tolerance.
-  if (Skip()) return;
-  SmfModel m = MakeTinyTokenDecoder(16, 8, 2, 4, 16, 43);
-  UpdateConfig c = BaseConfig(16);
-  c.loss = LossKind::kCtxKl;
-  c.soft_k = 4;
-  c.temperature = 2.0f;
-  c.optimizer.kind = OptimizerKind::kAdamW;
-  auto compiled = UpdateCompiler(c).Compile(m);
-  ASSERT_OK(compiled);
-  const SoftTeacherBlock block = MakeSoftTeacher(16, 16, 4, 4343);
-  std::vector<int32_t> tokens(16);
-  for (size_t i = 0; i < tokens.size(); ++i)
-    tokens[i] = static_cast<int32_t>((5 * i + 3) % 16);
-  struct Steps {
-    std::vector<float> curve, persistent;
-  };
-  const auto run = [&](BackendKind kind) -> std::expected<Steps, std::string> {
-    UpdateEngine engine;
-    if (auto r = engine.SelectBackend(kind); !r)
-      return std::unexpected(r.error());
-    if (auto r =
-            engine.LoadFromMemory(compiled->plan.data(), compiled->plan.size());
-        !r)
-      return std::unexpected(r.error());
-    FillSoftTeacherSlots(engine, tokens, block);
-    Steps out;
-    for (int step = 0; step < 8; ++step) {
-      engine.ExecuteTrainOnce();
-      out.curve.push_back(engine.LossValue());
-    }
-    out.persistent.resize(engine.header().persistent_size / sizeof(float));
-    std::memcpy(out.persistent.data(), engine.arena(),
-                out.persistent.size() * sizeof(float));
-    return out;
-  };
-  auto cpu = run(BackendKind::kCpu);
-  auto gpu = run(BackendKind::kMetal);
-  ASSERT_OK(cpu);
-  ASSERT_OK(gpu);
-  EXPECT_LT(cpu->curve.back(), cpu->curve.front());  // it learns
-  ExpectClose("ctx-kl loss curve", gpu->curve, cpu->curve, 2e-3, 1e-4);
-  ExpectClose("ctx-kl persistent", gpu->persistent, cpu->persistent, 5e-3,
-              1e-6);
 }
 
 TEST(MetalBackend, IsBitwiseReproducibleRunToRun) {
@@ -1348,6 +1304,630 @@ TEST(MetalBackend, SoftmaxCrossEntropyMatchesCpu) {
     EXPECT_TRUE(std::isnan(twin->gpu[loss]));
     EXPECT_TRUE(std::isnan(twin->cpu[loss]));
   }
+}
+
+// --- Context distillation on the GPU (opcodes 59 / 60, plan v28) ------------
+// The bucket KL against a stored top-k teacher: a simdgroup a row, the
+// row's ids sorted into threadgroup memory for an exact membership walk,
+// q_R the tree sum of the stored q over the complement. Rows past the
+// kernels' static bound take the CPU kernels.
+
+/// What `run` leaves on stderr with SEEML_METAL_PROFILE=1 set: each Metal
+/// backend created and destroyed inside prints its profile table there — a
+/// GPU instruction under its kernels' names, a CPU-resident one as "cpu
+/// opcode N". `run` records what it needs and must not assert (a report
+/// would land in the capture); the caller asserts.
+std::string ProfileTableOf(const std::function<void()>& run) {
+  ScopedTempDir dir;
+  const std::string path = dir.File("profile.txt");
+  std::fflush(stderr);
+  const int saved = dup(STDERR_FILENO);
+  const int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+  if (saved < 0 || fd < 0) {
+    if (saved >= 0) close(saved);
+    if (fd >= 0) close(fd);
+    return "(stderr could not be captured)";
+  }
+  dup2(fd, STDERR_FILENO);
+  close(fd);
+  setenv("SEEML_METAL_PROFILE", "1", 1);
+  run();
+  unsetenv("SEEML_METAL_PROFILE");
+  std::fflush(stderr);
+  dup2(saved, STDERR_FILENO);
+  close(saved);
+  std::ifstream in(path);
+  std::ostringstream text;
+  text << in.rdbuf();
+  return text.str();
+}
+
+/// How many times the profile table's rows whose key contains `key` ran
+/// (each row: seconds, share, "count x", mean, key).
+uint64_t ProfileCount(const std::string& table, const std::string& key) {
+  uint64_t total = 0;
+  std::istringstream lines(table);
+  for (std::string line; std::getline(lines, line);) {
+    if (line.find(key) == std::string::npos) continue;
+    const size_t x = line.find(" x ");
+    const size_t pct = line.find('%');
+    if (x == std::string::npos || pct == std::string::npos || pct > x) continue;
+    total += std::stoull(line.substr(pct + 1, x - pct - 1));
+  }
+  return total;
+}
+
+/// One ctx-kl twin: N rows of C logits, the teacher's top-k per row, and
+/// the arena (floats) they are staged in — logits, q and dlogits [N, C],
+/// the soft block (labels, ids, probs, rest), the loss and the seed.
+struct CtxKl {
+  uint32_t n = 0, c = 0, k = 0;
+  float t = 1.0f;
+  std::vector<float> logits;  // [n, c]
+  std::vector<int32_t> ids;   // [n, k]
+  std::vector<float> probs;   // [n, k]
+  std::vector<float> rest;    // [n]
+  float seed = 0.5f;
+  size_t logits_at = 0, q_at = 0, d_at = 0, soft_at = 0, loss_at = 0,
+         seed_at = 0, floats = 0;
+
+  void Lay() {
+    size_t off = 0;
+    auto slot = [&off](size_t len) {
+      const size_t o = off;
+      off += (len + 15) & ~size_t{15};
+      return o;
+    };
+    const size_t nc = size_t{n} * c;
+    logits_at = slot(nc);
+    q_at = slot(nc);
+    d_at = slot(nc);
+    soft_at = slot(size_t{n} * (2 + 2 * size_t{k}));
+    loss_at = slot(1);
+    seed_at = slot(1);
+    floats = off;
+  }
+  std::vector<float> Arena() const {
+    std::vector<float> a(floats, 0.0f);
+    std::copy(logits.begin(), logits.end(), a.begin() + logits_at);
+    float* soft = a.data() + soft_at;  // the labels stay 0: unread here
+    const size_t nk = size_t{n} * k;
+    for (size_t i = 0; i < nk; ++i) {
+      soft[n + i] = std::bit_cast<float>(ids[i]);
+      soft[n + nk + i] = probs[i];
+    }
+    for (size_t i = 0; i < n; ++i) soft[n + 2 * nk + i] = rest[i];
+    a[seed_at] = seed;
+    return a;
+  }
+  UpdateInstruction Op(OpCode op) const {
+    const bool fwd = op == OpCode::kCtxKlFwd;
+    UpdateInstruction ins;
+    ins.opcode = static_cast<uint16_t>(op);
+    ins.in[0] = MakeArenaRef((fwd ? logits_at : q_at) * 4);
+    ins.in[1] = MakeArenaRef(soft_at * 4);
+    ins.in[2] = MakeArenaRef((fwd ? loss_at : seed_at) * 4);
+    ins.in[3] = MakeArenaRef((fwd ? q_at : d_at) * 4);
+    ins.out[0] = PackWords(n, c);
+    ins.out[1] = PackWords(F32Bits(t * t), F32Bits(t));
+    ins.out[2] = k;
+    return ins;
+  }
+  bool Member(uint32_t row, uint32_t cls) const {
+    const int32_t* row_ids = ids.data() + size_t{row} * k;
+    return std::find(row_ids, row_ids + k, static_cast<int32_t>(cls)) !=
+           row_ids + k;
+  }
+};
+
+/// Rows of every kind the kernels must get right, by row index mod 6: 0 an
+/// ordinary teacher (r = 0.3), 1 one with no rest mass (r = 0), 2 a
+/// rest-heavy one (r = 0.95), 3 top-k slots of probability 0, 4 ids all
+/// congruent to 5 mod 32 — one lane's stride — listed descending, 5 the
+/// top of the vocabulary, descending. With k = C every row has r = 0 (A3).
+CtxKl MakeCtxKl(uint32_t n, uint32_t c, uint32_t k, float t, uint64_t seed) {
+  CtxKl f;
+  f.n = n;
+  f.c = c;
+  f.k = k;
+  f.t = t;
+  std::mt19937_64 rng(seed);
+  std::normal_distribution<float> normal(0.0f, 2.5f);
+  f.logits.resize(size_t{n} * c);
+  for (float& x : f.logits) x = normal(rng);
+  std::vector<uint8_t> taken(c);
+  std::vector<int32_t> all(c);
+  std::iota(all.begin(), all.end(), 0);
+  for (uint32_t row = 0; row < n; ++row) {
+    const uint32_t kind = row % 6;
+    std::vector<int32_t> ids;
+    std::fill(taken.begin(), taken.end(), uint8_t{0});
+    const auto take = [&](uint32_t id) {
+      if (!taken[id] && ids.size() < k) {
+        taken[id] = 1;
+        ids.push_back(static_cast<int32_t>(id));
+      }
+    };
+    if (k == c) {
+      std::shuffle(all.begin(), all.end(), rng);
+      ids = all;
+    } else if (kind == 4) {
+      for (uint32_t id = c; id-- > 0;)
+        if (id % 32 == 5) take(id);
+    } else if (kind == 5) {
+      for (uint32_t id = c; id-- > 0;) take(id);
+    }
+    while (ids.size() < k) take(static_cast<uint32_t>(rng() % c));
+    float r = kind == 1   ? 0.0f
+              : kind == 2 ? 0.95f
+              : kind == 3 ? 0.2f
+              : kind == 4 ? 0.25f
+              : kind == 5 ? 0.1f
+                          : 0.3f;
+    if (k == c) r = 0.0f;
+    std::vector<double> w(k);
+    double sum = 0.0;
+    for (uint32_t j = 0; j < k; ++j) {
+      w[j] = (kind == 3 && j % 3 == 1) ? 0.0 : std::exp(normal(rng) / 2.5);
+      sum += w[j];
+    }
+    for (uint32_t j = 0; j < k; ++j) {
+      f.ids.push_back(ids[j]);
+      f.probs.push_back(static_cast<float>((1.0 - r) * w[j] / sum));
+    }
+    f.rest.push_back(r);
+  }
+  f.Lay();
+  return f;
+}
+
+/// SPEC §1 in f64 from the logits: q = softmax(z / T), the mean bucket KL
+/// times T², and the gradient seed * T² / (N T) * (q - p*).
+struct CtxKlExact {
+  double loss = 0.0;
+  std::vector<double> q, d;  // [n, c]
+};
+CtxKlExact CtxKlReference(const CtxKl& f) {
+  CtxKlExact out;
+  out.q.resize(size_t{f.n} * f.c);
+  out.d.resize(size_t{f.n} * f.c);
+  const double t = f.t;
+  const double scale = static_cast<double>(f.seed) * t * t / (f.n * t);
+  double total = 0.0;
+  for (uint32_t row = 0; row < f.n; ++row) {
+    const float* z = f.logits.data() + size_t{row} * f.c;
+    double* q = out.q.data() + size_t{row} * f.c;
+    double* d = out.d.data() + size_t{row} * f.c;
+    double m = -INFINITY, sum = 0.0;
+    for (uint32_t c = 0; c < f.c; ++c) m = std::max(m, z[c] / t);
+    for (uint32_t c = 0; c < f.c; ++c) sum += std::exp(z[c] / t - m);
+    const double lse = m + std::log(sum);
+    for (uint32_t c = 0; c < f.c; ++c) q[c] = std::exp(z[c] / t - lse);
+    double bracket = 0.0, q_rest = 0.0;
+    for (uint32_t c = 0; c < f.c; ++c)
+      if (!f.Member(row, c)) q_rest += q[c];
+    const double r = f.rest[row];
+    for (uint32_t c = 0; c < f.c; ++c)
+      d[c] = scale * (q[c] - (r > 0.0 ? r * q[c] / q_rest : 0.0));
+    for (uint32_t j = 0; j < f.k; ++j) {
+      const double p = f.probs[size_t{row} * f.k + j];
+      const int32_t id = f.ids[size_t{row} * f.k + j];
+      d[id] = scale * (q[id] - p);
+      if (p > 0.0) bracket += p * (std::log(p) - (z[id] / t - lse));
+    }
+    if (r > 0.0) bracket += r * (std::log(r) - std::log(q_rest));
+    total += bracket;
+  }
+  out.loss = total / f.n * t * t;
+  return out;
+}
+
+/// The teacher cut from the student's own distribution (each row's top-k
+/// ids kept): p_j = q_{i_j} and r = q_R in f64, rounded to f32 — the loss
+/// is 0 but for rounding and the gradient all but vanishes, where both
+/// cancel hardest.
+CtxKl Converged(CtxKl f) {
+  const CtxKlExact exact = CtxKlReference(f);
+  for (uint32_t row = 0; row < f.n; ++row) {
+    const double* q = exact.q.data() + size_t{row} * f.c;
+    double q_rest = 0.0;
+    for (uint32_t c = 0; c < f.c; ++c)
+      if (!f.Member(row, c)) q_rest += q[c];
+    for (uint32_t j = 0; j < f.k; ++j)
+      f.probs[size_t{row} * f.k + j] =
+          static_cast<float>(q[f.ids[size_t{row} * f.k + j]]);
+    f.rest[row] = static_cast<float>(q_rest);
+  }
+  return f;
+}
+
+/// The worst agreement of a twin's dlogits with `want`, as a multiple of
+/// the bound |want| * 1e-4 + scale * q_c * (1 + r / q_R) * 1e-5 (q from
+/// `q`). Off the top-k d_c = scale * q_c * (1 - r / q_R) cancels as the
+/// student's rest share nears the teacher's, and there the f32 q_R (the
+/// GPU's tree; the CPU sums in f64) bounds the agreement, not a relative
+/// error: hence the second term, priced against scale * q_c.
+double CtxKlGradExcess(const CtxKl& f, const float* got, const double* want,
+                       const double* q_all) {
+  const double scale = static_cast<double>(f.seed) * f.t * f.t / (f.n * f.t);
+  double worst = 0.0;
+  for (uint32_t row = 0; row < f.n; ++row) {
+    const double* q = q_all + size_t{row} * f.c;
+    double q_rest = 0.0;
+    for (uint32_t c = 0; c < f.c; ++c)
+      if (!f.Member(row, c)) q_rest += q[c];
+    const double ratio = f.rest[row] > 0.0f ? f.rest[row] / q_rest : 0.0;
+    for (uint32_t c = 0; c < f.c; ++c) {
+      const size_t i = size_t{row} * f.c + c;
+      const double err = std::fabs(static_cast<double>(got[i]) - want[i]);
+      const double bound = 1e-4 * std::fabs(want[i]) +
+                           1e-5 * scale * q[c] * (1.0 + ratio) + 1e-30;
+      if (!(err <= worst * bound))
+        worst = std::isnan(err) ? INFINITY : err / bound;
+    }
+  }
+  return worst;
+}
+double CtxKlGradExcessVsCpu(const CtxKl& f, const Twin& tw) {
+  const size_t nc = size_t{f.n} * f.c;
+  const std::vector<double> want(tw.cpu.begin() + f.d_at,
+                                 tw.cpu.begin() + f.d_at + nc);
+  const std::vector<double> q(tw.cpu.begin() + f.q_at,
+                              tw.cpu.begin() + f.q_at + nc);
+  return CtxKlGradExcess(f, tw.gpu.data() + f.d_at, want.data(), q.data());
+}
+
+TEST(MetalBackend, CtxKlKernelsMatchTheCpuAndTheF64ReferenceBitwiseRunToRun) {
+  if (Skip()) return;
+  // Widths not a multiple of 32 and the LM head's; k from 1 to the label
+  // slot's 256, and k = C (no rest bucket); temperatures either side of 1;
+  // N = 11 leaves a threadgroup's last simdgroups past N (they reach the
+  // barrier and do nothing), N = 300 regrows the backend's 257-float
+  // scratch mid-Execute; each case far from convergence and at it (the
+  // teacher cut from the student, Converged). Every case: loss, q and
+  // dlogits against the CPU kernels and against the f64 reference, the
+  // GPU's arena bitwise across two runs, and the backward from the CPU's q
+  // bitwise the CPU's wherever it does not depend on q_R (rows with r = 0;
+  // the top-k entries of every row).
+  // Losses: 1e-5 relative (the cross-entropy pair's) with an absolute
+  // floor of 1e-6 T² at convergence, where the bucket KL is a sum of terms
+  // p_j (log p_j - log q_j) of f32 logarithms that cancel to ~0; q at the
+  // softmax family's 1e-4.
+  struct Shape {
+    uint32_t n, c, k;
+  };
+  std::vector<Shape> shapes;
+  for (const uint32_t c : {33u, 64u, 1000u, 49152u})
+    for (const uint32_t k : {1u, 8u, 32u, 256u})
+      if (k <= c) shapes.push_back({c == 49152u ? 6u : 11u, c, k});
+  shapes.push_back({11, 33, 33});
+  shapes.push_back({11, 64, 64});
+  shapes.push_back({300, 64, 8});
+  double worst_loss = 0.0, worst_floor = 0.0, worst_q = 0.0, worst_d = 0.0;
+  for (const Shape s : shapes)
+    for (const float t : {0.5f, 1.0f, 2.0f})
+      for (const bool converged : {false, true}) {
+        const std::string label =
+            "N=" + std::to_string(s.n) + " C=" + std::to_string(s.c) +
+            " k=" + std::to_string(s.k) + " T=" + std::to_string(t) +
+            (converged ? " converged" : "");
+        CtxKl f = MakeCtxKl(s.n, s.c, s.k, t, uint64_t{s.c} * 31 + s.k);
+        if (converged) f = Converged(f);
+        const CtxKlExact exact = CtxKlReference(f);
+        const std::vector<float> arena = f.Arena();
+        const std::vector<UpdateInstruction> program = {
+            f.Op(OpCode::kCtxKlFwd), f.Op(OpCode::kCtxKlBwd)};
+        auto twin = RunTwin(program, arena, {});
+        ASSERT_OK(twin);
+        const double gpu = twin->gpu[f.loss_at], cpu = twin->cpu[f.loss_at];
+        const double floor = 1e-6 * t * t;
+        for (const double want : {cpu, exact.loss}) {
+          const double err = std::fabs(gpu - want);
+          if (converged) {
+            worst_floor = std::max(worst_floor, err / floor);
+          } else {
+            worst_loss = std::max(worst_loss, err / std::fabs(want));
+          }
+          if (!(err <= 1e-5 * std::fabs(want) + (converged ? floor : 0.0)))
+            ADD_FAILURE(label + ": loss metal " + std::to_string(gpu) +
+                        " cpu " + std::to_string(cpu) + " f64 " +
+                        std::to_string(exact.loss));
+        }
+        if (!converged && !(gpu > 0.0)) ADD_FAILURE(label + ": loss <= 0");
+        const size_t nc = size_t{s.n} * s.c;
+        for (size_t i = 0; i < nc; ++i) {
+          const double err = std::fabs(twin->gpu[f.q_at + i] - exact.q[i]);
+          const double cpu_err =
+              std::fabs(twin->gpu[f.q_at + i] - double{twin->cpu[f.q_at + i]});
+          worst_q = std::max(worst_q, std::max(err, cpu_err) / exact.q[i]);
+          if (!(std::max(err, cpu_err) <= 1e-4 * exact.q[i] + 1e-12)) {
+            ADD_FAILURE(label + ": q[" + std::to_string(i) + "]");
+            break;
+          }
+        }
+        const double excess =
+            std::max(CtxKlGradExcessVsCpu(f, *twin),
+                     CtxKlGradExcess(f, twin->gpu.data() + f.d_at,
+                                     exact.d.data(), exact.q.data()));
+        worst_d = std::max(worst_d, excess);
+        if (!(excess <= 1.0))
+          ADD_FAILURE(label + ": dlogits " + std::to_string(excess) +
+                      "x the bound");
+        auto again = RunTwin(program, arena, {});
+        ASSERT_OK(again);
+        if (std::memcmp(again->gpu.data(), twin->gpu.data(),
+                        twin->gpu.size() * sizeof(float)) != 0)
+          ADD_FAILURE(label + ": two Metal runs differ");
+        std::vector<float> from_q(arena);
+        std::copy(twin->cpu.begin() + f.q_at, twin->cpu.begin() + f.q_at + nc,
+                  from_q.begin() + f.q_at);
+        auto grad = RunTwin({program[1]}, from_q, {});
+        ASSERT_OK(grad);
+        size_t mismatched = 0;
+        for (uint32_t row = 0; row < s.n; ++row)
+          for (uint32_t c = 0; c < s.c; ++c) {
+            if (f.rest[row] > 0.0f && !f.Member(row, c)) continue;
+            const size_t i = f.d_at + size_t{row} * s.c + c;
+            mismatched += std::bit_cast<uint32_t>(grad->gpu[i]) !=
+                          std::bit_cast<uint32_t>(grad->cpu[i]);
+          }
+        if (mismatched != 0)
+          ADD_FAILURE(label + ": " + std::to_string(mismatched) +
+                      " q_R-free gradient entries differ in bits");
+      }
+  std::printf(
+      "  worst: loss %.2e relative (%.3f of the floor at convergence); q "
+      "%.2e relative; dlogits %.3f of the bound\n",
+      worst_loss, worst_floor, worst_q, worst_d);
+}
+
+TEST(MetalBackend, CtxKlPropagatesNonFiniteValuesAsTheCpuDoes) {
+  if (Skip()) return;
+  // Row 2 (rest-heavy, r = 0.95) of four: its rest classes sit 150 below
+  // its top-k at T = 1, so every rest q underflows to exactly 0 in f32 on
+  // both backends. q_R = 0 with r > 0: the loss is +inf — not a NaN, though
+  // a row follows it in the compensated fold — and the rest entries of the
+  // gradient 0 / 0, alike. With r = 0 instead the rest term is skipped: the
+  // loss is finite and no gradient entry is a NaN. A NaN logit poisons the
+  // loss on both.
+  CtxKl f = MakeCtxKl(4, 64, 4, 1.0f, 2026);
+  for (uint32_t c = 0; c < f.c; ++c)
+    f.logits[2 * f.c + c] = f.Member(2, c) ? 0.0f : -150.0f;
+  const std::vector<UpdateInstruction> program = {f.Op(OpCode::kCtxKlFwd),
+                                                  f.Op(OpCode::kCtxKlBwd)};
+  {
+    auto twin = RunTwin(program, f.Arena(), {});
+    ASSERT_OK(twin);
+    for (const std::vector<float>* side : {&twin->gpu, &twin->cpu}) {
+      const float loss = (*side)[f.loss_at];
+      EXPECT_TRUE(std::isinf(loss) && loss > 0.0f);
+      size_t nans = 0, top_nans = 0;
+      for (uint32_t row = 0; row < f.n; ++row)
+        for (uint32_t c = 0; c < f.c; ++c) {
+          const bool nan = std::isnan((*side)[f.d_at + row * f.c + c]);
+          if (row == 2 && !f.Member(row, c)) {
+            nans += nan;
+          } else {
+            top_nans += nan;
+          }
+        }
+      EXPECT_EQ(nans, size_t{f.c - f.k});
+      EXPECT_EQ(top_nans, size_t{0});
+    }
+  }
+  {
+    CtxKl no_rest = f;
+    no_rest.rest[2] = 0.0f;
+    auto twin = RunTwin(program, no_rest.Arena(), {});
+    ASSERT_OK(twin);
+    for (const std::vector<float>* side : {&twin->gpu, &twin->cpu}) {
+      EXPECT_TRUE(std::isfinite((*side)[f.loss_at]));
+      size_t nans = 0;
+      for (size_t i = 0; i < size_t{f.n} * f.c; ++i)
+        nans += std::isnan((*side)[f.d_at + i]);
+      EXPECT_EQ(nans, size_t{0});
+      for (uint32_t c = 0; c < f.c; ++c)
+        if (!f.Member(2, c)) EXPECT_EQ((*side)[f.d_at + 2 * f.c + c], 0.0f);
+    }
+    EXPECT_NEAR(twin->gpu[f.loss_at], twin->cpu[f.loss_at],
+                1e-5 * std::fabs(twin->cpu[f.loss_at]));
+  }
+  {
+    CtxKl poisoned = MakeCtxKl(4, 64, 4, 1.0f, 2027);
+    poisoned.logits[3 * poisoned.c + 7] =
+        std::numeric_limits<float>::quiet_NaN();
+    auto twin = RunTwin({poisoned.Op(OpCode::kCtxKlFwd)}, poisoned.Arena(), {});
+    ASSERT_OK(twin);
+    EXPECT_TRUE(std::isnan(twin->gpu[poisoned.loss_at]));
+    EXPECT_TRUE(std::isnan(twin->cpu[poisoned.loss_at]));
+  }
+}
+
+TEST(MetalBackend, ACtxKlRowPastTheKernelBoundRunsOnTheCpuKernels) {
+  if (Skip()) return;
+  // The static rule (WithinKernelLimits): a row of more than 2^19 classes
+  // takes the CPU kernels — the shape decides, never the data. At 2^19 + 1
+  // the Metal run's arena is the CPU run's bit for bit and its profile
+  // names the CPU-resident opcodes; at 2^19 the GPU kernels run, at the
+  // family tolerance.
+  constexpr uint32_t kBound = uint32_t{1} << 19;
+  for (const uint32_t c : {kBound + 1, kBound}) {
+    const bool past = c > kBound;
+    const CtxKl f = MakeCtxKl(1, c, 8, 1.0f, 41);
+    const std::vector<UpdateInstruction> program = {f.Op(OpCode::kCtxKlFwd),
+                                                    f.Op(OpCode::kCtxKlBwd)};
+    std::expected<Twin, std::string> twin = std::unexpected("not run");
+    const std::string table =
+        ProfileTableOf([&] { twin = RunTwin(program, f.Arena(), {}); });
+    ASSERT_OK(twin);
+    const bool on_cpu = table.find("cpu opcode 59") != std::string::npos &&
+                        table.find("cpu opcode 60") != std::string::npos;
+    const bool on_gpu = table.find("k_ctx_kl_fwd") != std::string::npos &&
+                        table.find("k_ctx_kl_bwd") != std::string::npos;
+    EXPECT_EQ(on_cpu, past);
+    EXPECT_EQ(on_gpu, !past);
+    if (on_cpu == on_gpu) std::printf("%s", table.c_str());
+    const size_t nc = size_t{f.n} * f.c;
+    if (past) {
+      EXPECT_EQ(std::memcmp(twin->gpu.data(), twin->cpu.data(),
+                            twin->gpu.size() * sizeof(float)),
+                0);
+    } else {
+      ExpectRangeClose("bound q", *twin, f.q_at, nc, 1e-4, 1e-12);
+      ExpectRangeClose("bound loss", *twin, f.loss_at, 1, 1e-5, 1e-6);
+      EXPECT_LE(CtxKlGradExcessVsCpu(f, *twin), 1.0);
+    }
+  }
+  // The 32-bit proof the pair shares with every kernel: N * C indexes the
+  // logits, N * 32 is the grid.
+  auto ctx = [](uint64_t n, uint64_t c) {
+    UpdateInstruction ins;
+    ins.opcode = static_cast<uint16_t>(OpCode::kCtxKlFwd);
+    ins.out[0] = PackWords(n, c);
+    ins.out[2] = 32;
+    return ins;
+  };
+  EXPECT_TRUE(MetalDispatchFits32(ctx(4096, 49152)));
+  EXPECT_FALSE(MetalDispatchFits32(ctx(uint64_t{1} << 16, uint64_t{1} << 16)));
+  EXPECT_TRUE(
+      MetalDispatchFits32(ctx((uint64_t{1} << 16) - 1, uint64_t{1} << 16)));
+  EXPECT_FALSE(MetalDispatchFits32(ctx(uint64_t{1} << 27, 1)));
+  EXPECT_TRUE(MetalDispatchFits32(ctx((uint64_t{1} << 27) - 1, 1)));
+}
+
+/// A soft-labelled token corpus for the decoder below: 32 records (eight
+/// whole batches of four) of 4 + 1 tokens over 16 ids, a teacher's top-4 at
+/// T = 2 per position.
+constexpr int64_t kCtxVocab = 16, kCtxSeq = 4;
+constexpr uint32_t kCtxK = 4;
+constexpr float kCtxT = 2.0f;
+std::expected<Dataset, std::string> CtxKlData(uint64_t seed) {
+  constexpr uint64_t kRecords = 32;
+  std::mt19937_64 rng(seed);
+  std::vector<int32_t> tokens(kRecords * (kCtxSeq + 1));
+  for (int32_t& t : tokens) t = static_cast<int32_t>(rng() % kCtxVocab);
+  const SoftTeacherBlock block =
+      MakeSoftTeacher(kRecords * kCtxSeq, kCtxVocab, kCtxK, seed + 1);
+  SoftLabels soft;
+  soft.k = kCtxK;
+  soft.temperature_bits = std::bit_cast<uint32_t>(kCtxT);
+  soft.ids = block.ids;
+  soft.probs = block.probs;
+  soft.rest = block.rest;
+  return Dataset::FromTokens(std::move(tokens), kRecords, kCtxSeq, {}, 0,
+                             std::move(soft));
+}
+
+TEST(MetalBackend, ACtxKlPlanTrainsAndEvaluatesWithItsLossOnTheGpu) {
+  if (Skip()) return;
+  // A token decoder's ctx-kl plan and its composite with the cross-entropy:
+  // eight AdamW steps and the eval program over a soft-labelled corpus, on
+  // the CPU and on Metal, at the family table's tolerance; Metal bitwise
+  // run to run; and the profile proves the pair ran on the GPU — its
+  // kernels named once per train step and eval batch, no CPU-resident
+  // opcode 59 or 60.
+  for (const LossKind loss : {LossKind::kCtxKl, LossKind::kXEntPlusCtxKl}) {
+    SmfModel m = MakeTinyTokenDecoder(kCtxVocab, 8, 2, kCtxSeq, 16, 43);
+    UpdateConfig c = BaseConfig(16);
+    c.loss = loss;
+    c.soft_k = kCtxK;
+    c.temperature = kCtxT;
+    c.distill_weight = 0.4f;
+    c.optimizer.kind = OptimizerKind::kAdamW;
+    auto compiled = UpdateCompiler(c).Compile(m);
+    ASSERT_OK(compiled);
+    const char* name = loss == LossKind::kCtxKl ? "ctx-kl" : "xent+ctx-kl";
+    auto cpu = TrainOn(BackendKind::kCpu, compiled->plan, CtxKlData, 8);
+    auto gpu = TrainOn(BackendKind::kMetal, compiled->plan, CtxKlData, 8);
+    auto again = TrainOn(BackendKind::kMetal, compiled->plan, CtxKlData, 8);
+    ASSERT_OK(cpu);
+    ASSERT_OK(gpu);
+    ASSERT_OK(again);
+    ExpectClose((std::string(name) + " loss curve").c_str(), gpu->curve,
+                cpu->curve, 2e-3, 1e-4);
+    EXPECT_NEAR(gpu->eval_loss, cpu->eval_loss,
+                1e-4 + 2e-3 * std::fabs(cpu->eval_loss));
+    ExpectClose((std::string(name) + " persistent").c_str(), gpu->persistent,
+                cpu->persistent, 5e-3, 1e-6);
+    EXPECT_EQ(std::memcmp(gpu->curve.data(), again->curve.data(),
+                          gpu->curve.size() * sizeof(float)),
+              0);
+    EXPECT_EQ(std::bit_cast<uint32_t>(gpu->eval_loss),
+              std::bit_cast<uint32_t>(again->eval_loss));
+    EXPECT_TRUE(gpu->persistent == again->persistent);
+    std::expected<Run, std::string> profiled = std::unexpected("not run");
+    const std::string table = ProfileTableOf([&] {
+      profiled = TrainOn(BackendKind::kMetal, compiled->plan, CtxKlData, 8);
+    });
+    ASSERT_OK(profiled);
+    // 8 train steps, then the eval program over 8 batches.
+    EXPECT_EQ(ProfileCount(table, "k_ctx_kl_fwd+k_ctx_kl_finish "), 16u);
+    EXPECT_EQ(ProfileCount(table, "k_ctx_kl_bwd "), 8u);
+    const bool cpu_resident =
+        table.find("cpu opcode 59") != std::string::npos ||
+        table.find("cpu opcode 60") != std::string::npos;
+    EXPECT_FALSE(cpu_resident);
+    if (cpu_resident || table.find("k_ctx_kl_bwd") == std::string::npos)
+      std::printf("%s", table.c_str());
+  }
+}
+
+TEST(MetalBackend, ACtxKlPlanPastTheKernelBoundStepsWithItsCpuResidentLoss) {
+  // A vocabulary one past the kernels' bound: the pair stays on the CPU (the
+  // static rule), between a GPU forward that writes the logits and a GPU
+  // backward that reads its dlogits — the backend waits for the one and
+  // hands the other over. Eight AdamW steps on the staged soft teacher
+  // block match the CPU's at the family table's tolerance, and the profile
+  // shows the pair CPU-resident.
+  if (Skip()) return;
+  constexpr int64_t kVocab = (int64_t{1} << 19) + 1;
+  SmfModel m = MakeTinyTokenDecoder(kVocab, 8, 2, 4, 16, 43);
+  UpdateConfig c = BaseConfig(16);
+  c.loss = LossKind::kCtxKl;
+  c.soft_k = 4;
+  c.temperature = 2.0f;
+  c.optimizer.kind = OptimizerKind::kAdamW;
+  auto compiled = UpdateCompiler(c).Compile(m);
+  ASSERT_OK(compiled);
+  const SoftTeacherBlock block = MakeSoftTeacher(16, kVocab, 4, 4343);
+  std::vector<int32_t> tokens(16);
+  for (size_t i = 0; i < tokens.size(); ++i)
+    tokens[i] = static_cast<int32_t>((5 * i + 3) % 16);
+  struct Steps {
+    std::vector<float> curve, persistent;
+  };
+  const auto run = [&](BackendKind kind) -> std::expected<Steps, std::string> {
+    UpdateEngine engine;
+    if (auto r = engine.SelectBackend(kind); !r)
+      return std::unexpected(r.error());
+    if (auto r =
+            engine.LoadFromMemory(compiled->plan.data(), compiled->plan.size());
+        !r)
+      return std::unexpected(r.error());
+    FillSoftTeacherSlots(engine, tokens, block);
+    Steps out;
+    for (int step = 0; step < 8; ++step) {
+      engine.ExecuteTrainOnce();
+      out.curve.push_back(engine.LossValue());
+    }
+    out.persistent.resize(engine.header().persistent_size / sizeof(float));
+    std::memcpy(out.persistent.data(), engine.arena(),
+                out.persistent.size() * sizeof(float));
+    return out;
+  };
+  auto cpu = run(BackendKind::kCpu);
+  std::expected<Steps, std::string> gpu = std::unexpected("not run");
+  const std::string table =
+      ProfileTableOf([&] { gpu = run(BackendKind::kMetal); });
+  ASSERT_OK(cpu);
+  ASSERT_OK(gpu);
+  EXPECT_LT(cpu->curve.back(), cpu->curve.front());  // it learns
+  ExpectClose("ctx-kl loss curve", gpu->curve, cpu->curve, 2e-3, 1e-4);
+  ExpectClose("ctx-kl persistent", gpu->persistent, cpu->persistent, 5e-3,
+              1e-6);
+  EXPECT_STR_CONTAINS(table, "cpu opcode 59");
+  EXPECT_STR_CONTAINS(table, "cpu opcode 60");
+  EXPECT_TRUE(table.find("k_ctx_kl") == std::string::npos);
 }
 
 TEST(MetalBackend, ActivationsStayFiniteAtLargeMagnitude) {
