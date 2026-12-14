@@ -8,7 +8,7 @@ namespace seeml::update_rt {
 
 BatchPipeline::BatchPipeline(Dataset& data, uint64_t batch,
                              uint64_t input_floats, uint64_t label_bytes)
-    : data_(data), batch_(batch), label_bytes_(label_bytes) {
+    : data_(data), batch_(batch) {
   staged_inputs_.resize(input_floats);
   staged_labels_.resize(label_bytes);
   threaded_ = seeml::update::ParallelThreadCount() > 1;
@@ -49,8 +49,7 @@ void BatchPipeline::FeederLoop() {
     // position is snapshotted first so the destructor can un-consume this
     // batch if the engine never takes it (read only after join).
     stage_start_ = data_.SaveServingPos();
-    data_.FillBatch(batch_, staged_inputs_.data(), StagedLabelPtr(),
-                    label_bytes_);
+    data_.FillBatch(batch_, staged_inputs_.data(), StagedLabelPtr());
     {
       std::lock_guard<std::mutex> lock(mutex_);
       full_ = true;
@@ -61,7 +60,7 @@ void BatchPipeline::FeederLoop() {
 
 void BatchPipeline::NextBatch(float* input_slot, uint8_t* label_slot) {
   if (!threaded_) {
-    data_.FillBatch(batch_, input_slot, label_slot, label_bytes_);
+    data_.FillBatch(batch_, input_slot, label_slot);
     return;
   }
   {

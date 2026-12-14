@@ -219,17 +219,7 @@ struct CorpusShape {
   // partitioned by, source/contract/split.h; 0 = not split, or split by
   // position), checked only when the plan compiled one (kDataFlagSplit).
   uint64_t split_hash = 0;
-  // SDS v4 (context distillation): the teacher's top-k per position and the
-  // f32 bits of the temperature it was taken at; 0 = no soft labels.
-  uint32_t soft_k = 0;
-  uint32_t soft_temperature_bits = 0;
 };
-
-/// A plan's label_kind for context distillation: the label slot holds the
-/// batch's next-token labels followed by the sparse teacher block — ids,
-/// probabilities and the rest mass, structure of arrays over the batch rows
-/// (label_bytes = batch * (8 + 8k)).
-inline constexpr uint32_t kLabelKindSoftTeacher = 3;
 
 /// The corpus's shape fits the plan's I/O slots — the feeder contract's
 /// geometry half. (Its value half — every class label and token id below
@@ -276,19 +266,6 @@ inline constexpr uint32_t kLabelKindSoftTeacher = 3;
   if (plan_masked && !corpus.masked)
     return Violation(
         "the compiled plan takes a loss mask the dataset does not carry");
-  // The teacher block (SDS v4, context distillation): a soft-labelled
-  // corpus stages it into a label_kind 3 slot alone — any other plan would
-  // read its labels and ignore the teacher it was built to match — and a
-  // label_kind 3 plan has nothing to stage without one.
-  const bool plan_soft = header.label_kind == kLabelKindSoftTeacher;
-  if (corpus.soft_k != 0 && !plan_soft)
-    return Violation(
-        "the dataset carries a teacher's soft labels, but the compiled plan "
-        "does not train against them (label_kind 3)");
-  if (plan_soft && corpus.soft_k == 0)
-    return Violation(
-        "the compiled plan trains against a teacher's soft labels "
-        "(label_kind 3), but the dataset carries none");
   if (header.input_kind == 1) {
     // Token plan: the corpus must be token records of exactly seq_len ids
     // (staging serves batch / seq_len whole records into batch i32 rows).
@@ -302,27 +279,15 @@ inline constexpr uint32_t kLabelKindSoftTeacher = 3;
     if (header.input_floats != header.batch)
       return Violation(
           "token plan input slot does not hold one id per batch row");
-    // A token plan takes class labels (next-token ids), those and the
-    // teacher's block, or none at all (distillation). The label cases
-    // stage a slot to check; a dense-label token plan is a nonsense
-    // configuration.
+    // A token plan takes class labels (next-token ids) or none at all
+    // (distillation). Only the class-label case stages a label slot to
+    // check; a dense-label token plan is a nonsense configuration.
     if (header.label_kind == 1) {
       uint64_t batch_label_bytes = 0;
       if (!MulOk(header.batch, sizeof(int32_t), &batch_label_bytes) ||
           batch_label_bytes != header.label_bytes)
         return Violation(
             "token plan label slot does not hold one id per batch row");
-    } else if (plan_soft) {
-      // One label and k ids, k probabilities and one rest mass per row:
-      // batch * (8 + 8k) bytes, k the corpus teacher's — multiplied, never
-      // divided, so a slot that is not a whole number of rows cannot pass.
-      uint64_t slot = 0;
-      if (!MulOk(header.batch, 8 + 8 * uint64_t{corpus.soft_k}, &slot) ||
-          slot != header.label_bytes)
-        return Violation(
-            "the dataset's teacher keeps k = " + std::to_string(corpus.soft_k) +
-            " ids per position, but the compiled plan's label slot is not "
-            "batch x (8 + 8k) bytes for that k");
     } else if (header.label_kind != 0) {
       return Violation(
           "token plans take class labels or none, not dense labels");

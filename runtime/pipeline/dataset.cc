@@ -8,7 +8,6 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
-#include <cstdio>
 #include <cstring>
 #include <unordered_map>
 #include <fstream>
@@ -24,14 +23,6 @@ bool MulU64(uint64_t a, uint64_t b, uint64_t* out) {
   if (b != 0 && a > UINT64_MAX / b) return false;
   *out = a * b;
   return true;
-}
-
-/// A value for a diagnostic: every digit an f32 (or the f64 sum of some)
-/// needs to be read back exactly.
-std::string NumberText(double v) {
-  char buf[40];
-  std::snprintf(buf, sizeof(buf), "%.17g", v);
-  return buf;
 }
 
 }  // namespace
@@ -60,7 +51,7 @@ uint64_t Dataset::label_bytes_per_sample() const {
 
 std::expected<Dataset, std::string> Dataset::FromTokens(
     std::vector<int32_t> tokens, uint64_t num_records, uint64_t seq,
-    std::vector<uint8_t> mask, uint64_t tokenizer_hash, SoftLabels soft) {
+    std::vector<uint8_t> mask, uint64_t tokenizer_hash) {
   Dataset d;
   d.input_kind_ = 1;
   d.label_kind_ = 1;  // derived next-token class ids
@@ -86,29 +77,6 @@ std::expected<Dataset, std::string> Dataset::FromTokens(
       return std::unexpected(ok.error());
     d.mask_ = std::move(mask);
   }
-  if (soft.k == 0) {
-    if (soft.temperature_bits != 0 || !soft.ids.empty() ||
-        !soft.probs.empty() || !soft.rest.empty())
-      return diag::feeding::Error("soft label arrays without a soft_k");
-    return d;
-  }
-  // SDS v4's header rules, as a file's tail would state this corpus: k in
-  // range, the temperature finite and in range, and no mask beside it.
-  const uint32_t flags = kSdsFlagSoftLabels | (d.masked() ? kSdsFlagMasked : 0);
-  if (const char* why = seeml::update::SdsTailViolation(
-          kSdsSoftVersion, flags, soft.k, soft.temperature_bits))
-    return diag::feeding::Error(why);
-  uint64_t positions = 0, slots = 0;
-  if (!MulU64(num_records, seq, &positions) ||
-      !MulU64(positions, soft.k, &slots) || soft.ids.size() != slots ||
-      soft.probs.size() != slots || soft.rest.size() != positions)
-    return diag::feeding::Error("soft label buffer size mismatch");
-  d.soft_k_ = soft.k;
-  d.soft_temperature_bits_ = soft.temperature_bits;
-  d.soft_ids_ = std::move(soft.ids);
-  d.soft_probs_ = std::move(soft.probs);
-  d.soft_rest_ = std::move(soft.rest);
-  if (auto ok = d.CheckSoftBlock(); !ok) return std::unexpected(ok.error());
   return d;
 }
 
@@ -163,84 +131,6 @@ std::expected<void, std::string> Dataset::CheckMask(
   return {};
 }
 
-std::expected<void, std::string> Dataset::CheckSoftBlock() const {
-  // Per position: k distinct non-negative ids (an i32 >= 0 is below 2^31),
-  // each probability and the rest mass in [0, 1] — written so NaN fails
-  // too — and their sum, taken in f64, within (k + 2) * 2^-22 of 1: room
-  // for the f32 rounding of k + 1 stored values. Canonical order (the
-  // probabilities non-increasing, ties by ascending id) is the writers'
-  // promise, not a rule: determinism needs only the fixed file.
-  const uint64_t k = soft_k_, seq = input_dim_;
-  const double tolerance = std::ldexp(static_cast<double>(k + 2), -22);
-  std::vector<int32_t> sorted(static_cast<size_t>(k));
-  for (uint64_t at = 0; at < num_samples_ * seq; ++at) {
-    auto where = [&] {
-      return "record " + std::to_string(at / seq) + ", position " +
-             std::to_string(at % seq) + ": ";
-    };
-    const int32_t* ids = soft_ids_.data() + at * k;
-    const float* probs = soft_probs_.data() + at * k;
-    double sum = 0.0;
-    for (uint64_t j = 0; j < k; ++j) {
-      if (ids[j] < 0)
-        return diag::feeding::Error(where() + "teacher id " +
-                                    std::to_string(ids[j]) + " is negative");
-      if (!(probs[j] >= 0.0f && probs[j] <= 1.0f))
-        return diag::feeding::Error(where() + "teacher probability " +
-                                    NumberText(probs[j]) + " (slot " +
-                                    std::to_string(j) + ") is not in [0, 1]");
-      sum += static_cast<double>(probs[j]);
-    }
-    std::copy(ids, ids + k, sorted.begin());
-    std::sort(sorted.begin(), sorted.end());
-    if (auto twin = std::adjacent_find(sorted.begin(), sorted.end());
-        twin != sorted.end())
-      return diag::feeding::Error(where() + "teacher id " +
-                                  std::to_string(*twin) + " appears twice");
-    const float rest = soft_rest_[at];
-    if (!(rest >= 0.0f && rest <= 1.0f))
-      return diag::feeding::Error(where() + "rest mass " + NumberText(rest) +
-                                  " is not in [0, 1]");
-    sum += static_cast<double>(rest);
-    if (!(std::fabs(sum - 1.0) <= tolerance))
-      return diag::feeding::Error(
-          where() + "the teacher's probabilities and rest mass sum to " +
-          NumberText(sum) + ", not 1 (within " + NumberText(tolerance) + ")");
-  }
-  return {};
-}
-
-std::expected<void, std::string> Dataset::ReadSoftRecords(
-    std::istream& f, uint64_t record_bytes) {
-  // Deinterleaved into the dataset's stores — ids, teacher ids, teacher
-  // probabilities, rest — one record at a time, then held to the v4 rules
-  // (docs/formats.md).
-  const uint64_t seq = input_dim_, sk = seq * soft_k_;
-  const uint64_t record_ids = (seq + 1) * sizeof(int32_t);
-  soft_ids_.resize(num_samples_ * sk);
-  soft_probs_.resize(num_samples_ * sk);
-  soft_rest_.resize(num_samples_ * seq);
-  std::vector<uint8_t> rec(static_cast<size_t>(record_bytes));
-  for (uint64_t r = 0; r < num_samples_; ++r) {
-    if (!f.read(reinterpret_cast<char*>(rec.data()),
-                static_cast<std::streamsize>(rec.size())))
-      return diag::feeding::Error("truncated inputs");
-    const uint8_t* at = rec.data();
-    std::memcpy(tokens_.data() + r * (seq + 1), at,
-                static_cast<size_t>(record_ids));
-    at += record_ids;
-    std::memcpy(soft_ids_.data() + r * sk, at,
-                static_cast<size_t>(sk * sizeof(int32_t)));
-    at += sk * sizeof(int32_t);
-    std::memcpy(soft_probs_.data() + r * sk, at,
-                static_cast<size_t>(sk * sizeof(float)));
-    at += sk * sizeof(float);
-    std::memcpy(soft_rest_.data() + r * seq, at,
-                static_cast<size_t>(seq * sizeof(float)));
-  }
-  return CheckSoftBlock();
-}
-
 std::expected<Dataset, std::string> Dataset::LoadFromFile(
     const std::string& path) {
   std::ifstream f(path, std::ios::binary);
@@ -279,28 +169,23 @@ std::expected<Dataset, std::string> Dataset::LoadFromFile(
       !read(&input_kind, 4) || !read(&label_dim, 8))
     return diag::feeding::Error("truncated header");
   // v3 (S2 #148 / S3 #149): the tokenizer identity and the flags; the two
-  // words after them must be zero so a later meaning can never be misread.
-  // v4 is that later meaning: the soft labels' k and temperature.
+  // reserved words must be zero so a later meaning can never be misread.
   const uint64_t header_bytes = SdsHeaderBytes(version);
-  uint64_t tokenizer_hash = 0, word1 = 0;
-  uint32_t flags = 0, word0 = 0;
+  uint64_t tokenizer_hash = 0, reserved1 = 0;
+  uint32_t flags = 0, reserved0 = 0;
   if (version >= 3) {
-    if (!read(&tokenizer_hash, 8) || !read(&flags, 4) || !read(&word0, 4) ||
-        !read(&word1, 8))
+    if (!read(&tokenizer_hash, 8) || !read(&flags, 4) || !read(&reserved0, 4) ||
+        !read(&reserved1, 8))
       return diag::feeding::Error("truncated header");
-    if (const char* why =
-            seeml::update::SdsTailViolation(version, flags, word0, word1))
-      return diag::feeding::Error(why);
+    if (reserved0 != 0 || reserved1 != 0)
+      return diag::feeding::Error("reserved SDS header words are not zero");
+    if (flags & ~kSdsFlagsMask)
+      return diag::feeding::Error("unknown SDS flags");
   }
 
   Dataset d;
   d.tokenizer_hash_ = tokenizer_hash;
   const bool masked = (flags & kSdsFlagMasked) != 0;  // mask_ is read below
-  // A v4 header alone carries the flag (SdsTailViolation), and with it a k
-  // in [1, kSdsSoftKMax]: every size below is bounded before it multiplies.
-  const bool soft = (flags & kSdsFlagSoftLabels) != 0;
-  d.soft_k_ = soft ? word0 : 0;
-  d.soft_temperature_bits_ = soft ? static_cast<uint32_t>(word1) : 0;
   d.num_samples_ = num_samples;
   d.input_dim_ = input_dim;
   d.label_kind_ = label_kind;
@@ -320,8 +205,6 @@ std::expected<Dataset, std::string> Dataset::LoadFromFile(
     return diag::feeding::Error("unknown input kind");
   if (masked && input_kind != 1)
     return diag::feeding::Error("a loss mask needs token records");
-  if (soft && input_kind != 1)
-    return diag::feeding::Error("soft labels need token records");
   // The sample section fills the file exactly (CR2's F19): trailing bytes
   // are not a corpus the writer meant, so they are refused, not ignored.
   auto exact_fill = [&](uint64_t payload) -> std::optional<std::string> {
@@ -339,27 +222,21 @@ std::expected<Dataset, std::string> Dataset::LoadFromFile(
           "token corpora derive next-token class labels (label_kind 1, "
           "label_dim 0)");
     // Records are (seq + 1) contiguous i32 ids with no stored label, and
-    // under the mask flag a u8 mask[seq] padded to 4 bytes after them, or
-    // under the soft-label flag the teacher block (never both).
-    const uint64_t k = d.soft_k_;
-    uint64_t extra = masked ? SdsMaskBytes(input_dim) : 0;
+    // under the mask flag a u8 mask[seq] padded to 4 bytes after them.
+    const uint64_t mask_bytes = masked ? SdsMaskBytes(input_dim) : 0;
     uint64_t record_ids = 0, payload = 0;
     if (input_dim >= UINT64_MAX ||
         !MulU64(input_dim + 1, sizeof(int32_t), &record_ids) ||
-        (soft && !MulU64(input_dim, 8 * k + 4, &extra)) ||
-        record_ids > UINT64_MAX - extra ||
-        !MulU64(num_samples, record_ids + extra, &payload) ||
+        record_ids > UINT64_MAX - mask_bytes ||
+        !MulU64(num_samples, record_ids + mask_bytes, &payload) ||
         payload > file_size - header_bytes)
       return diag::feeding::Error("sample section exceeds file size");
     if (auto why = exact_fill(payload)) return diag::feeding::Error(*why);
     if (payload > SIZE_MAX)
       return diag::feeding::Error("dataset too large for this host");
-    const uint64_t record_bytes = record_ids + extra;
+    const uint64_t record_bytes = record_ids + mask_bytes;
     d.tokens_.resize(num_samples * (input_dim + 1));
-    if (soft) {
-      if (auto ok = d.ReadSoftRecords(f, record_bytes); !ok)
-        return std::unexpected(ok.error());
-    } else if (!masked) {
+    if (!masked) {
       if (!read(d.tokens_.data(), static_cast<size_t>(payload)))
         return diag::feeding::Error("truncated inputs");
     } else {
@@ -472,47 +349,6 @@ std::expected<void, std::string> Dataset::ValidateClassLabels(
   return {};
 }
 
-void Dataset::ScanSoftLabels() const {
-  if (soft_scanned_) return;
-  int64_t hi = -1;
-  for (const int32_t id : soft_ids_) hi = std::max<int64_t>(hi, id);
-  bool rest = false;
-  for (const float r : soft_rest_) rest = rest || r != 0.0f;
-  soft_max_id_ = hi;
-  soft_rest_nonzero_ = rest;
-  soft_scanned_ = true;
-}
-
-std::expected<void, std::string> Dataset::ValidateSoftLabels(
-    uint64_t bound, bool rest_is_zero) const {
-  if (soft_k_ == 0) return {};
-  // One scan ever, as for the class labels: the extent answers every bound.
-  ScanSoftLabels();
-  const bool ids_ok = bound == 0 || soft_max_id_ < 0 ||
-                      static_cast<uint64_t>(soft_max_id_) < bound;
-  if (ids_ok && !(rest_is_zero && soft_rest_nonzero_)) return {};
-  // Refused: the first offender, by record and position (the error path
-  // may rescan; the success path never does).
-  const uint64_t seq = input_dim_;
-  auto where = [&](uint64_t at) {
-    return "record " + std::to_string(at / seq) + ", position " +
-           std::to_string(at % seq);
-  };
-  if (!ids_ok)
-    for (uint64_t i = 0; i < soft_ids_.size(); ++i)
-      if (soft_ids_[i] < 0 || static_cast<uint64_t>(soft_ids_[i]) >= bound)
-        return diag::feeding::Error(
-            "teacher id " + std::to_string(soft_ids_[i]) + " at " +
-            where(i / soft_k_) + " outside [0, " + std::to_string(bound) + ")");
-  for (uint64_t i = 0; i < soft_rest_.size(); ++i)
-    if (soft_rest_[i] != 0.0f)
-      return diag::feeding::Error(
-          "the teacher kept all " + std::to_string(soft_k_) +
-          " classes, which leaves no rest mass, but " + where(i) + " carries " +
-          NumberText(soft_rest_[i]));
-  return {};
-}
-
 std::expected<void, std::string> Dataset::SaveToFile(
     const std::string& path) const {
   std::ofstream f(path, std::ios::binary | std::ios::trunc);
@@ -525,12 +361,9 @@ std::expected<void, std::string> Dataset::SaveToFile(
     // The format's one token-corpus writer (source/language/
     // dataset_format.h): the same bytes the compiler's ingest produces,
     // so a corpus saved here hashes as the plan pinned it.
-    const seeml::update::SdsSoftBlock soft{soft_k_, soft_temperature_bits_,
-                                           soft_ids_.data(), soft_probs_.data(),
-                                           soft_rest_.data()};
     seeml::update::WriteSdsTokenCorpus(write, num_samples_, input_dim_,
                                        tokenizer_hash_, masked(),
-                                       tokens_.data(), mask_.data(), soft);
+                                       tokens_.data(), mask_.data());
     f.close();
     if (f.fail()) return diag::feeding::Error("short write to '" + path + "'");
     return {};
@@ -587,8 +420,8 @@ std::expected<void, std::string> Dataset::SaveToFile(
   return {};
 }
 
-void Dataset::FillBatch(uint64_t batch, float* input_slot, uint8_t* label_slot,
-                        uint64_t label_bytes) {
+void Dataset::FillBatch(uint64_t batch, float* input_slot,
+                        uint8_t* label_slot) {
   if (input_kind_ == 1) {
     // `batch` counts token ROWS; the feeder contract proved it a whole
     // number of records. Record r contributes tokens[0..S) as the input
@@ -598,17 +431,6 @@ void Dataset::FillBatch(uint64_t batch, float* input_slot, uint8_t* label_slot,
     const uint64_t records = batch / S;
     auto* in = reinterpret_cast<int32_t*>(input_slot);
     auto* lab = reinterpret_cast<int32_t*>(label_slot);
-    // The teacher block (label_kind 3), when the slot is sized for it: each
-    // array spans the whole batch, so record r's S positions land at rows
-    // r*S.. of every array — ids and probs S*k wide per record, rest S.
-    const uint64_t sk = S * soft_k_;
-    uint64_t soft_slot = 0;
-    const bool soft = soft_k_ != 0 && label_slot != nullptr &&
-                      MulU64(batch, 8 + 8 * uint64_t{soft_k_}, &soft_slot) &&
-                      soft_slot == label_bytes;
-    uint8_t* const ids_at = soft ? label_slot + 4 * batch : nullptr;
-    uint8_t* const probs_at = soft ? ids_at + 4 * batch * soft_k_ : nullptr;
-    uint8_t* const rest_at = soft ? probs_at + 4 * batch * soft_k_ : nullptr;
     for (uint64_t r = 0; r < records; ++r) {
       const uint64_t i = order_.empty() ? cursor_ : order_[cursor_];
       const int32_t* rec = tokens_.data() + i * (S + 1);
@@ -621,14 +443,6 @@ void Dataset::FillBatch(uint64_t batch, float* input_slot, uint8_t* label_slot,
         const uint8_t* m = mask_.data() + i * S;
         for (uint64_t j = 0; j < S; ++j)
           lab[r * S + j] = m[j] ? rec[j + 1] : kSdsIgnoreLabel;
-      }
-      if (soft) {
-        std::memcpy(ids_at + r * sk * sizeof(int32_t),
-                    soft_ids_.data() + i * sk, sk * sizeof(int32_t));
-        std::memcpy(probs_at + r * sk * sizeof(float),
-                    soft_probs_.data() + i * sk, sk * sizeof(float));
-        std::memcpy(rest_at + r * S * sizeof(float), soft_rest_.data() + i * S,
-                    S * sizeof(float));
       }
       cursor_ = cursor_ + 1;
       if (cursor_ == num_samples_) {
@@ -760,31 +574,26 @@ std::expected<Dataset, std::string> Dataset::SplitValidation(double fraction) {
   val.label_dim_ = label_dim_;
   val.input_kind_ = input_kind_;
   val.tokenizer_hash_ = tokenizer_hash_;
-  val.soft_k_ = soft_k_;
-  val.soft_temperature_bits_ = soft_temperature_bits_;
   // Both halves are the one file the plan may be pinned to: the engine
   // validates the validation set as it validates the training set.
   val.content_hash_ = content_hash_;
   if (input_kind_ == 1) {
     // Token corpora split at RECORD (sequence) granularity: the tail
-    // records move wholesale — ids, mask rows, teacher block — so no
-    // sequence is ever cut in half.
-    auto move_tail = [&](auto& mine, auto& theirs, uint64_t stride) {
-      theirs.assign(mine.begin() + static_cast<ptrdiff_t>(train_n * stride),
-                    mine.end());
-      mine.resize(train_n * stride);
-    };
-    move_tail(tokens_, val.tokens_, input_dim_ + 1);
-    if (!mask_.empty()) move_tail(mask_, val.mask_, input_dim_);
-    if (soft_k_ != 0) {
-      move_tail(soft_ids_, val.soft_ids_, input_dim_ * soft_k_);
-      move_tail(soft_probs_, val.soft_probs_, input_dim_ * soft_k_);
-      move_tail(soft_rest_, val.soft_rest_, input_dim_);
+    // records move wholesale, so no sequence is ever cut in half.
+    const uint64_t rec_ids = input_dim_ + 1;
+    val.tokens_.assign(
+        tokens_.begin() + static_cast<ptrdiff_t>(train_n * rec_ids),
+        tokens_.end());
+    tokens_.resize(train_n * rec_ids);
+    if (!mask_.empty()) {
+      val.mask_.assign(
+          mask_.begin() + static_cast<ptrdiff_t>(train_n * input_dim_),
+          mask_.end());
+      mask_.resize(train_n * input_dim_);
     }
     num_samples_ = train_n;
     cursor_ = 0;
     labels_scanned_ = false;  // the extent was the whole corpus's
-    soft_scanned_ = false;
     return val;
   }
   val.inputs_.assign(
@@ -826,8 +635,6 @@ std::expected<Dataset, std::string> Dataset::SplitHeldOut(
   val.label_dim_ = label_dim_;
   val.input_kind_ = input_kind_;
   val.tokenizer_hash_ = tokenizer_hash_;
-  val.soft_k_ = soft_k_;
-  val.soft_temperature_bits_ = soft_temperature_bits_;
   val.content_hash_ = content_hash_;
   val.split_hash_ = split_hash;
   split_hash_ = split_hash;
@@ -862,11 +669,6 @@ std::expected<Dataset, std::string> Dataset::SplitHeldOut(
   if (input_kind_ == 1) {
     partition(tokens_, val.tokens_, input_dim_ + 1);
     if (!mask_.empty()) partition(mask_, val.mask_, input_dim_);
-    if (soft_k_ != 0) {
-      partition(soft_ids_, val.soft_ids_, input_dim_ * soft_k_);
-      partition(soft_probs_, val.soft_probs_, input_dim_ * soft_k_);
-      partition(soft_rest_, val.soft_rest_, input_dim_);
-    }
   } else {
     partition(inputs_, val.inputs_, input_dim_);
     if (lbytes) partition(labels_, val.labels_, lbytes);
@@ -874,16 +676,13 @@ std::expected<Dataset, std::string> Dataset::SplitHeldOut(
   num_samples_ = train_n;
   cursor_ = 0;
   labels_scanned_ = false;
-  soft_scanned_ = false;
   return val;
 }
 
 uint64_t Dataset::HeldOutTwins(const std::vector<uint64_t>& held) const {
   // A record's bytes, in one string: ids then mask (token corpora), or
   // features then labels — compared as bytes, so a feature row's floats are
-  // equal exactly when their bits are. A teacher block (SDS v4) is not
-  // compared: the teacher read the record's ids after the one context, so
-  // equal ids are the same example whatever rounding its block carries.
+  // equal exactly when their bits are.
   const uint64_t lbytes = input_kind_ == 1 ? 0 : label_bytes_per_sample();
   auto bytes_of = [&](uint64_t r) {
     std::string out;

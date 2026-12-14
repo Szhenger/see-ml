@@ -1,18 +1,11 @@
 #ifndef SEEML_TEST_SUPPORT_BUILDERS_H_
 #define SEEML_TEST_SUPPORT_BUILDERS_H_
 
-#include <algorithm>
-#include <cmath>
 #include <cstdint>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
 #include <expected>
-#include <numeric>
 #include <string>
 #include <vector>
 
-#include "source/contract/plan_contract.h"
 #include "source/plan/update_types.h"
 #include "runtime/pipeline/dataset.h"
 #include "runtime/dispatcher/update_engine.h"
@@ -145,90 +138,6 @@ void FillSlots(update_rt::UpdateEngine& e, const std::vector<float>& x,
 void FillTokenSlots(update_rt::UpdateEngine& e,
                     const std::vector<int32_t>& tokens,
                     const std::vector<int32_t>& labels);
-
-// --- Context distillation (plan v28) --------------------------------------------
-
-/// A teacher's sparse next-token distribution over `rows` positions, as the
-/// label slot of a ctx-kl plan stages it (label_kind 3): per row the top-k
-/// ids (probability descending, ties by ascending id — the writers' canonical
-/// order), their probabilities and the rest mass, with the next-token labels
-/// before them. `dense` keeps the whole f64 distribution each row was cut
-/// from, for the bounds the bucket KL obeys.
-struct SoftTeacherBlock {
-  uint64_t rows = 0, classes = 0, k = 0;
-  std::vector<int32_t> labels, ids;
-  std::vector<float> probs, rest;
-  std::vector<double> dense;  // [rows, classes]
-  /// The slot's bytes: labels, ids, probs, rest — structure of arrays.
-  std::vector<uint8_t> Slot() const {
-    std::vector<uint8_t> slot(rows * (8 + 8 * k));
-    uint8_t* at = slot.data();
-    const auto put = [&](const void* src, size_t bytes) {
-      if (bytes) std::memcpy(at, src, bytes);
-      at += bytes;
-    };
-    put(labels.data(), labels.size() * 4);
-    put(ids.data(), ids.size() * 4);
-    put(probs.data(), probs.size() * 4);
-    put(rest.data(), rest.size() * 4);
-    return slot;
-  }
-};
-
-/// A valid block cut from softmax(u) with u ~ N(0, spread) per class,
-/// deterministic in `seed`; the labels are each row's most likely class.
-inline SoftTeacherBlock MakeSoftTeacher(uint64_t rows, uint64_t classes,
-                                        uint64_t k, uint64_t seed,
-                                        float spread = 2.0f) {
-  SoftTeacherBlock b;
-  b.rows = rows;
-  b.classes = classes;
-  b.k = k;
-  const std::vector<float> u = RandnVector(rows * classes, seed, spread);
-  b.dense.resize(rows * classes);
-  std::vector<uint32_t> order(classes);
-  for (uint64_t n = 0; n < rows; ++n) {
-    double* p = b.dense.data() + n * classes;
-    double max = -INFINITY, sum = 0.0;
-    for (uint64_t c = 0; c < classes; ++c)
-      max = std::max(max, static_cast<double>(u[n * classes + c]));
-    for (uint64_t c = 0; c < classes; ++c)
-      sum += p[c] = std::exp(static_cast<double>(u[n * classes + c]) - max);
-    for (uint64_t c = 0; c < classes; ++c) p[c] /= sum;
-    std::iota(order.begin(), order.end(), 0u);
-    std::stable_sort(order.begin(), order.end(),
-                     [&](uint32_t a, uint32_t c) { return p[a] > p[c]; });
-    double rest = 0.0;
-    for (uint64_t j = k; j < classes; ++j) rest += p[order[j]];
-    for (uint64_t j = 0; j < k; ++j) {
-      b.ids.push_back(static_cast<int32_t>(order[j]));
-      b.probs.push_back(static_cast<float>(p[order[j]]));
-    }
-    b.rest.push_back(static_cast<float>(rest));
-    b.labels.push_back(static_cast<int32_t>(order[0]));
-  }
-  return b;
-}
-
-/// Stages `tokens` and `block` into a ctx-kl plan's input and label slots
-/// directly (bypassing Dataset). Sizes must match the plan header exactly;
-/// aborts otherwise.
-inline void FillSoftTeacherSlots(update_rt::UpdateEngine& e,
-                                 const std::vector<int32_t>& tokens,
-                                 const SoftTeacherBlock& block) {
-  const std::vector<uint8_t> slot = block.Slot();
-  if (tokens.size() != e.header().input_floats ||
-      slot.size() != e.header().label_bytes ||
-      e.header().label_kind != update::kLabelKindSoftTeacher) {
-    std::fprintf(stderr,
-                 "FillSoftTeacherSlots: batch does not match the header\n");
-    std::abort();
-  }
-  std::memcpy(e.arena() + update::RefOffset(e.header().input_ref),
-              tokens.data(), tokens.size() * sizeof(int32_t));
-  std::memcpy(e.arena() + update::RefOffset(e.header().label_ref), slot.data(),
-              slot.size());
-}
 
 }  // namespace seeml::testing
 

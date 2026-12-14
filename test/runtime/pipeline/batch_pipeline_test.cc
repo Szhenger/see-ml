@@ -122,54 +122,6 @@ TEST(BatchPipeline, ServesUnlabeledCorpora) {
   for (float v : x) EXPECT_NEAR(v, 1.5f, 0.0f);
 }
 
-TEST(BatchPipeline, StagesTheTeacherBlockAsTheSerialFillDoes) {
-  // SDS v4 (label_kind 3): the pipeline hands FillBatch the slot's size on
-  // both paths — staged and direct — so a soft-labelled corpus stages its
-  // teacher block through the feeder exactly as the serial fill does.
-  // Five records of two positions, k = 3; a batch is two records.
-  constexpr uint64_t kRecords = 5, kSeq = 2, kRows = 2 * kSeq;
-  constexpr uint32_t kK = 3;
-  constexpr uint64_t kSlot = kRows * (8 + 8 * kK);
-  auto corpus = [&] {
-    std::vector<int32_t> tokens;
-    SoftLabels soft;
-    soft.k = kK;
-    soft.temperature_bits = 0x3F800000u;  // 1.0f
-    for (uint64_t r = 0; r < kRecords; ++r) {
-      for (uint64_t j = 0; j <= kSeq; ++j)
-        tokens.push_back(static_cast<int32_t>(10 * r + j));
-      for (uint64_t s = 0; s < kSeq; ++s) {
-        for (uint64_t j = 0; j < kK; ++j) {
-          soft.ids.push_back(static_cast<int32_t>(100 * r + 10 * s + j));
-          soft.probs.push_back(0.25f);
-        }
-        soft.rest.push_back(0.25f);
-      }
-    }
-    auto ds = Dataset::FromTokens(std::move(tokens), kRecords, kSeq, {}, 0,
-                                  std::move(soft));
-    if (!ds) std::abort();
-    return std::move(*ds);
-  };
-  Dataset serial = corpus();
-  Dataset piped = corpus();
-  BatchPipeline pipeline(piped, kRows, kRows, kSlot);
-  std::vector<float> want_x(kRows), got_x(kRows);
-  std::vector<uint8_t> want_l(kSlot), got_l(kSlot, 0);
-  for (int step = 0; step < 7; ++step) {  // wraps the five records twice
-    serial.FillBatch(kRows, want_x.data(), want_l.data(), kSlot);
-    pipeline.NextBatch(got_x.data(), got_l.data());
-    EXPECT_TRUE(want_x == got_x);
-    EXPECT_TRUE(want_l == got_l);
-    // Not two empty blocks: the first teacher id of the batch is there.
-    int32_t first_id = 0;
-    std::memcpy(&first_id, got_l.data() + 4 * kRows, sizeof(first_id));
-    int32_t first_token = 0;
-    std::memcpy(&first_token, got_x.data(), sizeof(first_token));
-    EXPECT_EQ(first_id, 10 * first_token);
-  }
-}
-
 TEST(BatchPipeline, JoinsTheFeederOnEarlyExit) {
   // The destructor must join the staging thread even when the consumer
   // abandons the run mid-stream (the engine's error paths do exactly this).
