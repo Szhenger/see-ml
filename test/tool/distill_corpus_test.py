@@ -39,6 +39,69 @@ except ImportError:  # tiers 0 and 1
 S, K, T = 12, 6, 1.5
 
 
+# --- The teacher's post-processing as first merged (2026-12-11), kept as the
+# reference the vectorized pass must reproduce byte for byte: a Python loop
+# over the rows, a full np.partition, the rest as a masked copy's sum.
+
+def reference_canonical_top_k(p, k):
+    n, v = p.shape
+    kth = np.partition(p, v - k, axis=1)[:, v - k]
+    out = np.empty((n, k), np.int64)
+    for r in range(n):
+        above = np.flatnonzero(p[r] > kth[r])
+        ties = np.flatnonzero(p[r] == kth[r])[:k - above.size]
+        kept = np.concatenate([above, ties])
+        out[r] = kept[np.lexsort((kept, -p[r, kept]))]
+    return out
+
+
+def reference_sparse_teacher(logits, temperature, k):
+    z = np.asarray(logits, np.float64) / temperature
+    if not np.isfinite(z).all():
+        raise dc.DistillError("the teacher's logits are not finite")
+    z -= z.max(axis=1, keepdims=True)
+    e = np.exp(z)
+    p = e / e.sum(axis=1, keepdims=True)
+    ids = reference_canonical_top_k(p, k)
+    rows = np.arange(p.shape[0])[:, None]
+    others = np.ones(p.shape, bool)
+    others[rows, ids] = False
+    return ids, p[rows, ids], np.where(others, p, 0.0).sum(axis=1)
+
+
+def reference_corpus(model_dir, context_path, text, out, k, temperature,
+                     batch):
+    """The merged distill()'s corpus, end to end: every batch's teacher
+    held in RAM (probs and rest in float64), then one export_token_sds."""
+    import export_model
+    tok, tok_path = dc.encoder(model_dir)
+    model = dc.load_teacher(torch, model_dir, "cpu")
+    records, tokenizer_hash = dc.text_records(
+        model_dir, tok_path, text, S, int(model.config.vocab_size))
+    with open(context_path, "rb") as f:
+        context_ids = tok.encode(f.read().decode("utf-8")).ids
+    context = torch.tensor([context_ids])
+    with torch.no_grad():
+        cache = model(input_ids=context, use_cache=True).past_key_values
+    n = records.shape[0]
+    ids = np.empty((n, S, k), np.int32)
+    probs, rest = np.empty((n, S, k)), np.empty((n, S))
+    for lo in range(0, n, batch):
+        hi = min(n, lo + batch)
+        logits = dc.cached_logits(torch, model, cache, len(context_ids),
+                                  torch.tensor(records[lo:hi, :S]))
+        i, p, r = reference_sparse_teacher(
+            logits.reshape(-1, logits.shape[-1]).numpy(), temperature, k)
+        ids[lo:hi] = i.reshape(hi - lo, S, k)
+        probs[lo:hi] = p.reshape(hi - lo, S, k)
+        rest[lo:hi] = r.reshape(hi - lo, S)
+    with contextlib.redirect_stdout(io.StringIO()):
+        export_model.export_token_sds(records, out,
+                                      tokenizer_hash=tokenizer_hash,
+                                      soft=(ids, probs, rest, temperature))
+    return n
+
+
 @unittest.skipIf(torch is None, "needs torch, transformers and tokenizers")
 class TeacherPass(unittest.TestCase):
     @classmethod
@@ -264,6 +327,130 @@ class TeacherPass(unittest.TestCase):
             self.assertIn(says, err)
             self.assertFalse(os.path.exists(out))
             self.assertFalse(os.path.exists(out + ".distill.json"))
+
+    def test_a_nan_on_the_uncached_path_is_refused(self):
+        # The cache check compares the uncached pass with the cached one,
+        # and only the cached logits go on to the corpus (whose own finite
+        # check would catch a NaN there). A NaN on the uncached path alone
+        # once passed: Python's max(delta, nan) is delta.
+        real = dc.uncached_logits
+
+        def poisoned(*args):
+            logits = real(*args)
+            logits[0, 3, 7] = float("nan")
+            return logits
+        dc.uncached_logits = poisoned
+        try:
+            out, err = self.run_pass(out="nan-uncached.sds", code=1)
+        finally:
+            dc.uncached_logits = real
+        self.assertIn("cache check are not finite (NaN)", err)
+        self.assertFalse(os.path.exists(out))
+        self.assertFalse(os.path.exists(out + ".distill.json"))
+
+    def test_the_corpus_is_byte_identical_to_the_merged_pass(self):
+        # The vectorized, streaming pass writes the bytes the merged one
+        # wrote (every batch held in RAM in float64, one export at the
+        # end), with a batch that does not divide the record count.
+        n = fr.load_records(self.model, self.text, S).shape[0]
+        batch = next(b for b in (3, 4, 5, 7) if n % b)
+        want = os.path.join(self.tmp, "merged-pass.sds")
+        self.assertEqual(reference_corpus(self.model, self.context,
+                                          self.text, want, K, T, batch), n)
+        got, _ = self.run_pass("--batch", str(batch), out="streamed.sds")
+        with open(want, "rb") as a, open(got, "rb") as b:
+            self.assertEqual(a.read(), b.read())
+
+    def test_the_post_processing_is_byte_identical_to_the_merged_one(self):
+        # sparse_teacher against the merged implementation, every array's
+        # bytes and dtype: random logits; coarse logits whose k-th and
+        # (k + 1)-th probabilities tie in most rows (the row-by-row rule);
+        # a small T whose probabilities underflow to exact zeros past the
+        # top few (ties among zeros at the boundary); k = 1 and k = V; and
+        # more rows than one row block, not a multiple of it.
+        rng = np.random.default_rng(23)
+        n, v = dc.ROW_BLOCK * 2 + 37, 700
+        fine = (rng.standard_normal((n, v)) * 3).astype(np.float32)
+        coarse = np.round(rng.standard_normal((n, v)) * 2).astype(np.float32)
+        tied_rows = 0
+        for name, logits, t, ks in (
+                ("fine", fine, 1.0, (1, 32, v)),
+                ("coarse", coarse, 1.0, (1, 5, 32, 256)),
+                ("underflow", fine, 0.002, (32, 256))):
+            for k in ks:
+                with self.subTest(logits=name, k=k):
+                    want = reference_sparse_teacher(logits, t, k)
+                    got = dc.sparse_teacher(np, logits, t, k)
+                    for a, b in zip(got, want):
+                        self.assertEqual(a.dtype, b.dtype)
+                        self.assertEqual(a.shape, b.shape)
+                        self.assertEqual(a.tobytes(), b.tobytes())
+                    if k < v:
+                        p = np.sort(want[1], axis=1)
+                        z = np.asarray(logits, np.float64) / t
+                        e = np.exp(z - z.max(axis=1, keepdims=True))
+                        q = np.sort(e / e.sum(axis=1, keepdims=True), 1)
+                        tied_rows += int((q[:, -k - 1] == p[:, 0]).sum())
+        self.assertGreater(tied_rows, n)  # the tie rule ran, many times
+
+    def test_the_streamed_writer_writes_export_token_sds_bytes(self):
+        rng = np.random.default_rng(29)
+        n, s, k = 11, 5, 4
+        records = rng.integers(0, 90, (n, s + 1))
+        ids = np.argsort(rng.random((n, s, 90)), axis=-1)[..., :k]
+        w = rng.dirichlet(np.ones(k + 1), (n, s))
+        w[0, 0, 1] = w[0, 0, 0]  # a tie the writer orders by id
+        w /= w.sum(axis=-1, keepdims=True)
+        probs, rest = w[..., :k], w[..., k]
+        want = os.path.join(self.tmp, "oneshot.sds")
+        got = os.path.join(self.tmp, "blocks.sds")
+        sizes = (1, 4, 6)
+
+        def blocks(i=ids, p=probs, r=rest, cut=sizes):
+            at = 0
+            for b in cut:
+                yield i[at:at + b], p[at:at + b], r[at:at + b]
+                at += b
+        with contextlib.redirect_stdout(io.StringIO()):
+            em.export_token_sds(records, want, tokenizer_hash=5,
+                                soft=(ids, probs, rest, 0.7))
+            em.export_token_sds_soft_blocks(records, got, k, 0.7, blocks(),
+                                            tokenizer_hash=5)
+        with open(want, "rb") as a, open(got, "rb") as b:
+            self.assertEqual(a.read(), b.read())
+        # A refusal names the record's index in the corpus, not the block's,
+        # and whatever fails leaves the destination as it was.
+        bad = probs.copy()
+        bad[7, 2, 0] = 1.5
+
+        def twice(a):  # one block more records than the corpus holds
+            return np.concatenate([a, a])
+        with open(got, "rb") as f:
+            written = f.read()
+        for kwargs, says in (
+                ({"p": bad}, "record 7 position 2"),
+                ({"cut": (1, 4)}, "cover 5 of 11"),
+                ({"i": twice(ids), "p": twice(probs), "r": twice(rest),
+                  "cut": (5, 12)}, "a soft block of 12 records at record 5"),
+                ({"i": ids[..., :3], "p": probs[..., :3]}, "k 3 in a corpus "
+                                                           "of k 4")):
+            with self.subTest(says=says), \
+                    contextlib.redirect_stdout(io.StringIO()), \
+                    self.assertRaisesRegex(ValueError, says):
+                em.export_token_sds_soft_blocks(records, got, k, 0.7,
+                                                blocks(**kwargs))
+            with open(got, "rb") as f:
+                self.assertEqual(f.read(), written)
+            self.assertFalse(os.path.exists(got + ".tmp"))
+
+        def failing():
+            yield ids[:1], probs[:1], rest[:1]
+            raise dc.DistillError("the teacher failed")
+        with self.assertRaisesRegex(dc.DistillError, "teacher failed"), \
+                contextlib.redirect_stdout(io.StringIO()):
+            em.export_token_sds_soft_blocks(records, got, k, 0.7, failing())
+        with open(got, "rb") as f:
+            self.assertEqual(f.read(), written)
 
 
 if __name__ == "__main__":
