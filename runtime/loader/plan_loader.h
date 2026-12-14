@@ -32,14 +32,22 @@ namespace seeml::update_rt {
 /// real-row weight for a composite loss. The engine reads a named tail's
 /// operands through its own pointers, so none of them is a source ref: a
 /// loss with an operand in the source model is kWeighted.
+/// kCtxKl (v28): a lone ctx-kl forward, a = q (its in[3]), b = the soft
+/// teacher block (in[1], the label slot), logits = its in[0], width =
+/// classes, with its top-k, its temperature and the loss scale its out[1]
+/// word carries: a row is rescored from the logits as the forward scores
+/// it (kernels::CtxKlRowsLoss).
 struct EvalTail {
-  enum Kind { kWeighted, kXent, kMse, kXentMasked } kind = kWeighted;
+  enum Kind { kWeighted, kXent, kMse, kXentMasked, kCtxKl } kind = kWeighted;
   uint64_t a = seeml::update::kNullRef;
   uint64_t b = seeml::update::kNullRef;
   uint64_t width = 0;
   /// The cross-entropy's logits (its softmax's input), which a row whose
   /// probability underflowed is scored from (kernels::NegLogPicked).
   uint64_t logits = seeml::update::kNullRef;
+  uint64_t soft_k = 0;       // kCtxKl: the teacher's top-k
+  float loss_scale = 1.0f;   // kCtxKl: T^2, as the forward multiplies
+  float temperature = 1.0f;  // kCtxKl: T, as the forward divides
 };
 
 /// A plan proven and decoded: its header and metadata, the four programs and
@@ -56,6 +64,10 @@ struct DecodedPlan {
   uint64_t eval_softmax_cols = 0;
   EvalTail eval_tail;
   uint64_t source_required = 0;  // bytes of the source model the programs read
+  // Context distillation: the ctx-kl opcode's class count C (the bound on
+  // the corpus's soft ids) and its temperature's f32 bits; 0 = none.
+  uint64_t soft_classes = 0;
+  uint32_t soft_temperature_bits = 0;
   bool train_reads_source = false;
   bool merge_reads_source = false;
 };

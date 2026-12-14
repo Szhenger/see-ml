@@ -256,6 +256,11 @@ class UpdateEngine {
   /// Instruction pairs the backend ran as one dispatch — the Metal
   /// backend's low-rank epilogue fold (F7 #138 step 4); zero elsewhere.
   uint64_t fused_dispatches() const;
+  /// Instructions a GPU backend ran on its CPU sub-backend, and the waits
+  /// for pending GPU work they forced — ExecutorBackend's counters: what a
+  /// step costs that FLOPs and traffic do not show, counted, not clocked.
+  uint64_t cpu_resident_executions() const;
+  uint64_t cpu_resident_drains() const;
   /// The CPU GEMM tile geometry the loaded plan's header selects (v11;
   /// the runtime defaults for zero fields or a pre-v11 plan). A
   /// throughput knob the compiler decided; no result bit depends on it.
@@ -519,10 +524,12 @@ class UpdateEngine {
   uint32_t CheckpointBackend() const;
   GateState gate_;       // the source model's score, the best state, patience
   LossWindows windows_;  // the train-loss gate's windows, the run's
-  uint64_t resume_evaluations_ = 0;  // RemeasureGate's passes, this call
-  double eval_seconds_ = 0.0;        // accumulated by EvaluateMetrics
-  uint64_t num_classes_ = 0;         // softmax width, 0 = no class loss
-  uint64_t vocab_bound_ = 0;         // narrowest embedding table, 0 = none
+  uint64_t resume_evaluations_ = 0;     // RemeasureGate's passes, this call
+  double eval_seconds_ = 0.0;           // accumulated by EvaluateMetrics
+  uint64_t num_classes_ = 0;            // softmax width, 0 = no class loss
+  uint64_t vocab_bound_ = 0;            // narrowest embedding table, 0 = none
+  uint64_t soft_classes_ = 0;           // the ctx-kl opcode's C, 0 = none
+  uint32_t soft_temperature_bits_ = 0;  // its temperature's f32 bits
   bool merged_ = false;
 
   // Where the eval program materializes its softmax probabilities — the

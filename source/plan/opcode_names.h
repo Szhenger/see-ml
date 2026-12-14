@@ -18,8 +18,7 @@
 namespace seeml::update {
 
 /// The highest opcode value; the manifest walks 0..kOpCodeMax.
-inline constexpr uint16_t kOpCodeMax =
-    static_cast<uint16_t>(OpCode::kAdamW8Step);
+inline constexpr uint16_t kOpCodeMax = static_cast<uint16_t>(OpCode::kCtxKlBwd);
 
 /// The opcode's name, or nullptr for a value that is not an OpCode.
 inline const char* OpCodeName(uint16_t opcode) {
@@ -141,6 +140,10 @@ inline const char* OpCodeName(uint16_t opcode) {
       return "attn.fwd.tiled.seg";
     case OpCode::kAdamW8Step:
       return "adamw8.step";
+    case OpCode::kCtxKlFwd:
+      return "ctx_kl.fwd";
+    case OpCode::kCtxKlBwd:
+      return "ctx_kl.bwd";
     case OpCode::kFusedMap:
       return "fused.map";
   }

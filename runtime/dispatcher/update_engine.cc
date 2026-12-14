@@ -160,6 +160,14 @@ uint64_t UpdateEngine::fused_dispatches() const {
   return backend_->fused_dispatches();
 }
 
+uint64_t UpdateEngine::cpu_resident_executions() const {
+  return backend_->cpu_resident_executions();
+}
+
+uint64_t UpdateEngine::cpu_resident_drains() const {
+  return backend_->cpu_resident_drains();
+}
+
 const float* UpdateEngine::ReadPtr(uint64_t ref) const {
   const uint64_t offset = up::RefOffset(ref);
   if (up::IsRodataRef(ref))
@@ -305,6 +313,8 @@ std::expected<void, std::string> UpdateEngine::Initialize(
   emit_table_ = std::move(d.emit);
   num_classes_ = d.num_classes;
   vocab_bound_ = d.vocab_bound;
+  soft_classes_ = d.soft_classes;
+  soft_temperature_bits_ = d.soft_temperature_bits;
   eval_probs_ref_ = d.eval_probs_ref;
   eval_softmax_rows_ = d.eval_softmax_rows;
   eval_softmax_cols_ = d.eval_softmax_cols;
@@ -433,7 +443,8 @@ void UpdateEngine::ExecuteTrainOnce() {
 std::expected<void, std::string> UpdateEngine::ValidateDataset(
     Dataset& data) const {
   // Feeder boundary: the corpus must match the compiled plan's geometry.
-  return VerifyFeederContract(header_, data, num_classes_, vocab_bound_);
+  return VerifyFeederContract(header_, data, num_classes_, vocab_bound_,
+                              soft_classes_, soft_temperature_bits_);
 }
 
 std::expected<float, std::string> UpdateEngine::Evaluate(Dataset& data) {
@@ -1080,6 +1091,20 @@ double UpdateEngine::RealRowLoss(uint64_t real, const uint8_t* label_slot,
         sum += d * d;
       }
       return sum / static_cast<double>(w);
+    }
+    case EvalTail::kCtxKl: {
+      // v28: each real row's bracket exactly as the forward scored it
+      // (kernels::CtxKlRowsLoss, over the forward's own row helper and
+      // chunks): log q_j off the row's logits in f64, q_R the f64 sum of
+      // the stored q over the complement — so a top-k q_j that underflowed
+      // in f32 keeps its finite loss — times the plan's f32 scale word, as
+      // the forward multiplies its mean.
+      const uint64_t C = eval_tail_.width, k = eval_tail_.soft_k;
+      return kernels::CtxKlRowsLoss(
+                 ReadPtr(eval_tail_.logits), ReadPtr(eval_tail_.a),
+                 kernels::SoftTeacherAt(label_slot, header_.batch, k), real, C,
+                 k, eval_tail_.temperature) *
+             static_cast<double>(eval_tail_.loss_scale);
     }
     case EvalTail::kWeighted:
       break;
