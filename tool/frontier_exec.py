@@ -421,6 +421,7 @@ class Plan:
         self._check_immediates()
         self.soft_classes, self.soft_temperature_bits = \
             self._scan_soft_teacher()
+        self._check_soft_block_is_staged()
         # v18 / v20: the instructions a certified relaxed kernel may run —
         # all of them, and the frozen-weight GEMMs among them.
         relaxed = [i for name in ("train", "step") for i in self.sections[name]
@@ -547,6 +548,45 @@ class Plan:
         if not 1 <= k <= min(formats.SDS_SOFT_K_MAX, c):
             raise PlanError(f"{where}: the ctx_kl top-k {k} is not in [1, "
                             f"min({formats.SDS_SOFT_K_MAX}, C = {c})]")
+
+    def _check_soft_block_is_staged(self):
+        """The executor contract's ctx-kl rules (runtime/loader/contract.cc,
+        SoftTeacherBlockIsStaged and the label_kind 3 rule): the pair
+        indexes the logits with the teacher's raw ids, so its soft operand
+        is the staged label slot of a plan that declares the block
+        (label_kind 3), its rows are the staged batch, and the slot holds
+        exactly the block of the instruction's own k — a block of another k
+        would be read at the wrong offsets (ids as probabilities, with no
+        refusal). And a plan that stages the block trains and scores on it:
+        its train and eval programs both carry a ctx_kl."""
+        carries = {name: False for name in SECTIONS}
+        for name in SECTIONS:
+            for index, ins in enumerate(self.sections[name]):
+                if ins.opcode not in (59, 60):
+                    continue
+                carries[name] = True
+                where = f"{self.path}: {name} #{index}"
+                n, _, _, _, k = ctx_kl_words(ins)
+                if self.label_kind != LABEL_KIND_SOFT_TEACHER:
+                    raise PlanError(
+                        f"{where}: context distillation in a plan without "
+                        "the soft teacher block (label_kind 3)")
+                if ins.src[1] != self.label_ref:
+                    raise PlanError(f"{where}: the soft teacher block is not "
+                                    "the plan's staged label slot")
+                if n != self.batch:
+                    raise PlanError(f"{where}: ctx_kl row count disagrees "
+                                    "with the plan batch")
+                if self.batch * (8 + 8 * k) != self.label_bytes:
+                    raise PlanError(
+                        f"{where}: the label slot does not hold the soft "
+                        f"teacher block of ctx_kl's top-k {k}")
+        if self.label_kind == LABEL_KIND_SOFT_TEACHER and not (
+                carries["train"] and carries["eval"]):
+            raise PlanError(
+                f"{self.path}: plan stages the soft teacher block "
+                "(label_kind 3) but its train and eval programs do not both "
+                "carry a ctx_kl")
 
     def _scan_soft_teacher(self):
         """The loader's scan (A2): every 59/60 of every program names one
@@ -1146,12 +1186,16 @@ class Corpus:
                           "class label")
 
     def _check_soft(self, plan, bound):
-        """The soft labels' value rules: the teacher's temperature is the
-        plan's (when it carries the pair); every soft id lies below the
-        tokens' bound and the ctx-kl opcode's C; and with k = C there is no
-        rest bucket, so every rest is exactly 0."""
-        if (plan.soft_temperature_bits and
-                plan.soft_temperature_bits != self.soft_temperature_bits):
+        """The soft labels' value rules (contract.cc, VerifySoftLabels): the
+        plan carries the pair that reads them; the teacher's temperature is
+        the plan's; every soft id lies below the tokens' bound and the
+        ctx-kl opcode's C; and with k = C there is no rest bucket, so every
+        rest is exactly 0."""
+        if not plan.soft_classes or not plan.soft_temperature_bits:
+            raise PlanError(
+                "the dataset carries a teacher's soft labels, but the plan "
+                "has no context-distillation loss (ctx-kl) to bound them")
+        if plan.soft_temperature_bits != self.soft_temperature_bits:
             raise PlanError(
                 "the corpus was distilled at temperature "
                 f"{bits_f32(self.soft_temperature_bits):g} and the plan "
@@ -2128,13 +2172,22 @@ def ctx_kl_forward(x, logits, ids, probs, rest, temperature, scale,
         q_rest = x.host((stored * (1.0 - member_h)).sum(axis=-1))
     else:
         q_rest = x.sum(q * (1.0 - member), -1)
-    held = teacher > 0.0  # 0 log 0 = 0: a zero slot adds nothing
+    # 0 log 0 = 0: a slot that is <= 0 adds nothing. The masks are the
+    # kernels' own tests — a slot is skipped when `p <= 0`, the rest term
+    # when `r <= 0` — taken on the host values, so a NaN, which fails the
+    # comparison, is NOT skipped and reaches the loss, as on the device (no
+    # corpus can stage one; a hand-staged block can). The constants are
+    # built apart from the data: 0 * NaN is not a zero.
+    hnp = x.np
+    held = x.host((~(teacher_h <= 0.0)).astype(hnp.float64)) > 0.5
+    spill = x.host((~(hnp.asarray(rest, hnp.float64) <= 0.0)).astype(
+        hnp.float64)) > 0.5
+    ones_nc, zeros_nc = x.host(hnp.ones((n, c))), x.host(hnp.zeros((n, c)))
+    ones, zeros = x.host(hnp.ones(n)), x.host(hnp.zeros(n))
     top = x.sum(x.where(held, teacher * (
-        x.log(x.where(held, teacher, 1.0 + 0.0 * teacher)) - logq),
-        0.0 * teacher), -1)
-    spill, ones = r > 0.0, 1.0 + 0.0 * r
+        x.log(x.where(held, teacher, ones_nc)) - logq), zeros_nc), -1)
     tail = x.where(spill, r * (x.log(x.where(spill, r, ones)) -
-                               x.log(x.where(spill, q_rest, ones))), 0.0 * r)
+                               x.log(x.where(spill, q_rest, ones))), zeros)
     brackets = top + tail
     return (scale * x.sum(brackets, 0) / n).reshape((1,)), q, brackets
 
@@ -2148,9 +2201,14 @@ def ctx_kl_backward(x, q, ids, probs, rest, temperature, scale, seed):
     member, teacher = x.host(member_h), x.host(teacher_h)
     r = x.host(x.np.asarray(rest, x.np.float64)).reshape((n, 1))
     q_rest = x.sum(q * (1.0 - member), -1, keepdims=True)
-    spill = r > 0.0
-    completed = x.where(spill, r * q / x.where(spill, q_rest, 1.0 + 0.0 * r),
-                        0.0 * q)
+    # `r <= 0` skips the completion, so a NaN r does not (the kernel's
+    # test, on the host values; the constants built apart from the data).
+    hnp = x.np
+    spill = x.host((~(hnp.asarray(rest, hnp.float64).reshape((n, 1)) <= 0.0))
+                   .astype(hnp.float64)) > 0.5
+    completed = x.where(spill, r * q / x.where(spill, q_rest,
+                                               x.host(hnp.ones((n, 1)))),
+                        x.host(hnp.zeros((n, c))))
     target = x.where(member > 0.0, teacher, completed)
     return seed * (scale / (n * temperature)) * (q - target)
 
@@ -2870,33 +2928,35 @@ class Executor:
             if any(ref is not None and is_source_ref(ref) for ref in refs):
                 return ("weighted",)
             return tail
+        # As the loader scans (ScanEvalTail): every instruction is looked
+        # at, and the LAST one that writes the loss slot names the tail —
+        # an earlier match is overwritten, not returned.
+        tail = ("weighted",)
         for ins in p.sections["eval"]:
             logits_ref = ins.src[0] if ins is last else None
             if ins.opcode == 11 and ins.src[2] == p.loss_ref and \
                     ins.out[0] == p.batch:
-                return named("xent", ins.src[3], ins.src[1], ins.out[1],
-                             logits_ref)
-            if ins.opcode == 51 and ins.src[2] == p.loss_ref and \
+                tail = ("xent", ins.src[3], ins.src[1], ins.out[1],
+                        logits_ref)
+            elif ins.opcode == 51 and ins.src[2] == p.loss_ref and \
                     ins.out[0] == p.batch:
-                return named("xent_masked", ins.src[3], ins.src[1],
-                             ins.out[1], logits_ref)
-            if ins.opcode == 13 and ins.src[2] == p.loss_ref and \
+                tail = ("xent_masked", ins.src[3], ins.src[1], ins.out[1],
+                        logits_ref)
+            elif ins.opcode == 13 and ins.src[2] == p.loss_ref and \
                     p.batch and ins.out[0] % p.batch == 0:
-                return named("mse", ins.src[0], ins.src[1],
-                             ins.out[0] // p.batch)
+                tail = ("mse", ins.src[0], ins.src[1], ins.out[0] // p.batch)
             # kCtxKl (v28): each row is rescored from the logits, the
             # stored q (its rest bucket) and the staged block — so only
             # when the forward is the program's last instruction, as the
             # loader names it: nothing after it can have reused a range.
-            # The words travel in one tuple.
-            if ins.opcode == 59 and ins.src[2] == p.loss_ref and \
+            # A forward that is not last leaves the set weighted. The words
+            # travel in one tuple.
+            elif ins.opcode == 59 and ins.src[2] == p.loss_ref and \
                     ctx_kl_words(ins)[0] == p.batch:
-                if ins is not last:
-                    return ("weighted",)
                 n, c, t, scale, k = ctx_kl_words(ins)
-                return named("ctx_kl", ins.src[3], ins.src[1],
-                             (c, k, t, scale), ins.src[0])
-        return ("weighted",)
+                tail = (("ctx_kl", ins.src[3], ins.src[1], (c, k, t, scale),
+                         ins.src[0]) if ins is last else ("weighted",))
+        return named(*tail)
 
     def _real_row_loss(self, tail, real):
         """The engine's RealRowLoss: (the sum of per-row losses over the
@@ -2963,10 +3023,10 @@ class Executor:
                 top = float(z[r].max())
                 lse = top + math.log(float(np.exp(z[r] - top).sum()))
                 p = probs[r].astype(np.float64)
-                held = p > 0
+                held = ~(p <= 0)  # the kernel's skip: a NaN is not skipped
                 bracket = float(np.sum(p[held] * (
                     np.log(p[held]) - (z[r, ids[r][held]] - lse))))
-                if rest[r] > 0:
+                if not rest[r] <= 0:
                     others = np.ones(c, bool)
                     others[ids[r]] = False
                     bracket += float(rest[r]) * (

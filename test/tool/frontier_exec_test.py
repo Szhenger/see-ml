@@ -248,7 +248,20 @@ class ReaderTest(unittest.TestCase):
             return (op, 0, (0, 16, 32, 48), (rows << 32 | c, word, k))
 
         def plan(*ops, **header):
-            return fx.Plan(assemble(256, train=list(ops), **header))
+            # The executor contract (SoftTeacherBlockIsStaged, below): the
+            # pair's soft operand is the staged label slot, sized for its
+            # k, and the eval program scores on the block too.
+            fields, programs = {}, None
+            if ops:
+                rows, k = ops[0][3][0] >> 32, ops[0][3][2] & 0xFFFFFFFF
+                fields = dict(label_kind=fx.LABEL_KIND_SOFT_TEACHER,
+                              label_ref=16, label_bytes=rows * (8 + 8 * k),
+                              batch=rows)
+                programs = {"eval": [(59,) + ops[0][1:]]}
+            fields.update(header)
+            # 4096 bytes: room for the widest block here (k = 256).
+            return fx.Plan(assemble(4096, train=list(ops), programs=programs,
+                                    **fields))
         for op in (59, 60):
             for ok in ({}, {"t": 1e-3}, {"t": 1e3}, {"k": 4}, {"k": 1},
                        {"k": 256, "c": 300}):
@@ -280,6 +293,41 @@ class ReaderTest(unittest.TestCase):
             plan(ctx(59), ctx(60, c=5))
         with self.assertRaisesRegex(fx.PlanError, "temperature"):
             plan(ctx(59), ctx(60, t=2.0))
+        # The executor contract's rules for the pair (contract.cc,
+        # SoftTeacherBlockIsStaged; review 2026-12-14): a plan the device
+        # refuses at load is refused here, in every program — the oracle
+        # had run each of these, the wrong-k one reading the teacher's ids
+        # as its probabilities.
+        staged = dict(label_kind=fx.LABEL_KIND_SOFT_TEACHER, label_ref=16,
+                      label_bytes=8 + 8 * 2, batch=1)
+        ok = ctx(59)
+        for fields, ops, says in (
+                (dict(staged, label_kind=1), [ok],
+                 "without the soft teacher block"),
+                (dict(staged, label_kind=0), [ok],
+                 "without the soft teacher block"),
+                (dict(staged, label_ref=20), [ok],
+                 "not the plan's staged label slot"),
+                (dict(staged, batch=2, label_bytes=2 * 24), [ok],
+                 "row count disagrees with the plan batch"),
+                (dict(staged, label_bytes=8 + 8 * 3), [ok],
+                 "does not hold the soft teacher block of ctx_kl's top-k 2"),
+                (staged, [], "do not both carry a ctx_kl")):
+            for program in ("train", "eval"):
+                other = "eval" if program == "train" else "train"
+                programs = {program: ops, other: [ok]}
+                with self.subTest(says=says, program=program), \
+                        self.assertRaisesRegex(fx.PlanError, says):
+                    fx.Plan(assemble(256, train=programs["train"],
+                                     programs={"eval": programs["eval"]},
+                                     **fields))
+        # A step or merge program's pair is held to the same slot.
+        with self.assertRaisesRegex(fx.PlanError, "merge #0: the soft "
+                                    "teacher block is not the plan's staged"):
+            fx.Plan(assemble(256, train=[ok], programs={
+                "eval": [ok], "merge": [(60, 0, (0, 48, 32, 64), ok[3])]},
+                **staged))
+        fx.Plan(assemble(256, train=[ok], programs={"eval": [ok]}, **staged))
 
     def test_refuses_the_immediates_the_device_refuses(self):
         """CR1 #142's validator and load-contract rules, held by the reader
@@ -444,8 +492,15 @@ class ReaderTest(unittest.TestCase):
 class InterpreterSelfCheck(unittest.TestCase):
     """Backward opcodes against finite differences of forward opcodes."""
 
-    def run_ops(self, arena_floats, instructions, values):
-        plan = fx.Plan(assemble(4 * arena_floats, train=instructions))
+    def run_ops(self, arena_floats, instructions, values, header=None):
+        # A plan that stages the soft teacher block (`header`) scores on it
+        # too: its eval program carries the train program's first ctx_kl.
+        programs = None
+        if header:
+            programs = {"eval": [next(i for i in instructions
+                                      if i[0] in (59, 60))]}
+        plan = fx.Plan(assemble(4 * arena_floats, train=instructions,
+                                programs=programs, **(header or {})))
         ex = fx.Executor(plan, fx.NumpyBackend("float64"))
         for off, array in values.items():
             ex.mem.stage(4 * off, np.asarray(array, "<f4").tobytes())
@@ -453,7 +508,7 @@ class InterpreterSelfCheck(unittest.TestCase):
         return np.frombuffer(ex.mem.export(), "<f4").astype(np.float64)
 
     def check_vjp(self, n_in, n_out, fwd, bwd, x0, extra=None, eps=1e-2,
-                  tol=2e-3):
+                  tol=2e-3, header=None):
         """fwd(x_off, y_off) / bwd(dy_off, x_off, dx_off) build instructions;
         asserts dx == J^T dy with J from central differences in f32-safe
         steps. Layout: x | y | dy | dx | scratch."""
@@ -467,10 +522,11 @@ class InterpreterSelfCheck(unittest.TestCase):
         def forward(x):
             vals = dict(base)
             vals[x_off] = x
-            return self.run_ops(size, fwd(x_off, y_off), vals)[
+            return self.run_ops(size, fwd(x_off, y_off), vals, header)[
                 y_off:y_off + n_out]
         out = self.run_ops(size, fwd(x_off, y_off) + bwd(dy_off, x_off,
-                                                         dx_off, y_off), base)
+                                                         dx_off, y_off), base,
+                           header)
         dx = out[dx_off:dx_off + n_in]
         numeric = np.zeros(n_in)
         for i in range(n_in):
@@ -626,7 +682,10 @@ class InterpreterSelfCheck(unittest.TestCase):
                    (nc, word, k)),
             lambda dy, x, dx, y: [(60, 0, (4 * (sc + 32), 4 * soft, 4 * dy,
                                            4 * dx), (nc, word, k))],
-            rng.standard_normal(n), {soft: block}, tol=5e-3)
+            rng.standard_normal(n), {soft: block}, tol=5e-3,
+            header=dict(label_kind=fx.LABEL_KIND_SOFT_TEACHER,
+                        label_ref=4 * soft, label_bytes=rows * (8 + 8 * k),
+                        batch=rows))
 
     def test_a_confidently_wrong_row_reports_its_own_loss(self):
         # Review 2026-11-25: the loss family read -log(max(p, 1e-12)), so a
@@ -664,7 +723,8 @@ class InterpreterSelfCheck(unittest.TestCase):
         word = fx.f32_bits(t * t) << 32 | fx.f32_bits(t)
         fwd = (59, 0, (0, soft_at, loss_at, q_at), (n << 32 | c, word, k))
         plan = fx.Plan(assemble(
-            soft_at + label_bytes, programs={"eval": [fwd, *after]},
+            soft_at + label_bytes, train=[fwd],
+            programs={"eval": [fwd, *after]},
             label_kind=fx.LABEL_KIND_SOFT_TEACHER, label_ref=soft_at,
             label_bytes=label_bytes, batch=n))
         ex = fx.Executor(plan, fx.NumpyBackend("float64"))
@@ -674,6 +734,36 @@ class InterpreterSelfCheck(unittest.TestCase):
             np.asarray(rest, "<f4"))))
         ex.execute("eval")
         return ex
+
+    def test_the_last_loss_instruction_names_the_tail(self):
+        """The loader's scan (ScanEvalTail) looks at every eval instruction,
+        and the last one that writes the loss slot names the tail: an
+        earlier match is overwritten, and a ctx-kl forward that is not the
+        program's last instruction leaves the set weighted unless a later
+        loss names it. (The oracle returned at the first match.)"""
+        n, c, k = 2, 6, 2
+        q_at, soft_at = 4 * n * c, 8 * n * c
+        label_bytes = n * (8 + 8 * k)
+        loss_at = soft_at + label_bytes + 4  # assemble's loss slot
+        word = fx.f32_bits(1.0) << 32 | fx.f32_bits(1.0)
+        fwd = (59, 0, (0, soft_at, loss_at, q_at), (n << 32 | c, word, k))
+        xent = (11, 0, (0, soft_at, loss_at, q_at), (n, c, 0))
+        nop = (0, 0, (N, N, N, N), (0, 0, 0))
+
+        def tail(*ops):
+            plan = fx.Plan(assemble(
+                soft_at + label_bytes, train=[fwd],
+                programs={"eval": list(ops)},
+                label_kind=fx.LABEL_KIND_SOFT_TEACHER, label_ref=soft_at,
+                label_bytes=label_bytes, batch=n))
+            return fx.Executor(plan, fx.NumpyBackend("float64"))._eval_tail()
+        self.assertEqual(tail(xent, fwd)[0], "ctx_kl")
+        self.assertEqual(tail(fwd, xent)[0], "xent")
+        self.assertEqual(tail(fwd, nop), ("weighted",))
+        self.assertEqual(tail(nop, fwd)[0], "ctx_kl")
+        # The softmax's logits are named only when it is last.
+        self.assertEqual(tail(fwd, xent)[4], 0)
+        self.assertIsNone(tail(fwd, xent, nop)[4])
 
     def test_the_ctx_kl_tail_scores_a_row_from_its_logits(self):
         """RealRowLoss's kCtxKl rule (the integration fix): a ragged batch's

@@ -316,9 +316,11 @@ class CtxKlInterpreter(unittest.TestCase):
         q, d, loss = 4 * n * c, 8 * n * c, 12 * n * c
         seed, soft = loss + 4, loss + 8
         size = soft + block.nbytes
-        plan = fx.Plan(assemble(size, train=[
-            (59, 0, (0, soft, loss, q), (nc, word, k)),
-            (60, 0, (q, soft, seed, d), (nc, word, k))]))
+        fwd = (59, 0, (0, soft, loss, q), (nc, word, k))
+        plan = fx.Plan(assemble(
+            size, train=[fwd, (60, 0, (q, soft, seed, d), (nc, word, k))],
+            programs={"eval": [fwd]}, label_kind=fx.LABEL_KIND_SOFT_TEACHER,
+            label_ref=soft, label_bytes=block.nbytes, batch=n))
         values = {0: rng.standard_normal(n * c).astype("<f4").tobytes(),
                   soft: block.tobytes(), seed: np.float32(1.0).tobytes()}
         return plan, values, (loss, d), (ids, probs, rest)
@@ -371,8 +373,11 @@ class CtxKlInterpreter(unittest.TestCase):
         block = np.concatenate([
             np.zeros(n, "<i4").view("<f4"), ids.astype("<i4").view("<f4")
             .ravel(), probs.ravel(), rest])
-        plan = fx.Plan(assemble(soft + block.nbytes, train=[
-            (59, 0, (0, soft, loss, q), (nc, word, k))]))
+        fwd = (59, 0, (0, soft, loss, q), (nc, word, k))
+        plan = fx.Plan(assemble(
+            soft + block.nbytes, train=[fwd], programs={"eval": [fwd]},
+            label_kind=fx.LABEL_KIND_SOFT_TEACHER, label_ref=soft,
+            label_bytes=block.nbytes, batch=n))
 
         def instruction(z):
             with np.errstate(divide="ignore", invalid="ignore"):
@@ -399,6 +404,31 @@ class CtxKlInterpreter(unittest.TestCase):
         self.assertEqual(stored_q[1], 0.0)
         self.assertTrue(math.isfinite(got))
         self.assertGreater(got, 0.45 * 110.0)
+
+    def test_a_nan_in_the_staged_block_is_not_masked(self):
+        """The kernels skip a slot when `p <= 0` and the rest term when
+        `r <= 0`: a NaN fails both comparisons and reaches the loss and the
+        gradient. No corpus can stage one (the readers refuse it), but the
+        oracle must not turn a device NaN into a number: it tested `p > 0`,
+        which a NaN also fails, and skipped it."""
+        rng = np.random.default_rng(53)
+        n, c = self.ROWS, self.CLASSES
+        for poison in ("prob", "rest"):
+            plan, values, (loss, d), (ids, probs, rest) = self.plan_and_block(
+                2, rng)
+            soft = max(values)  # the block is the last staged range
+            block = np.frombuffer(values[soft], "<f4").copy()
+            # The block in floats: labels n | ids n*k | probs n*k | rest n
+            # (k = 2): row 0's first probability, or row 0's rest mass.
+            at = n + n * 2 if poison == "prob" else n + 2 * n * 2
+            self.assertTrue(0.0 <= block[at] <= 1.0)
+            block[at] = np.nan
+            values[soft] = block.tobytes()
+            with np.errstate(invalid="ignore", divide="ignore"):
+                out = self.run_plan(plan, values, fx.NumpyBackend("float64"))
+            with self.subTest(poison=poison):
+                self.assertTrue(math.isnan(out[loss // 4]))
+                self.assertTrue(np.isnan(out[d // 4:d // 4 + c]).any())
 
     def test_k_equal_c_through_the_interpreter_is_15_and_16(self):
         from frontier_exec_test import assemble

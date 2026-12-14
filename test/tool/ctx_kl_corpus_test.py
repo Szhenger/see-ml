@@ -74,8 +74,11 @@ def token_plan(k=K, batch_records=2, soft=True, version=None, ops=(),
                   label_kind=fx.LABEL_KIND_SOFT_TEACHER if soft else 1,
                   label_ref=label_ref, label_bytes=label)
     fields.update(header)
-    blob = assemble(size, programs={"eval": eval_ops if soft else [],
-                                    "merge": [embed]}, **fields)
+    # A plan that stages the block trains on it too (the executor
+    # contract): the train program carries the eval program's ctx_kl.
+    blob = assemble(size, train=eval_ops[:1] if soft else [],
+                    programs={"eval": eval_ops if soft else [],
+                              "merge": [embed]}, **fields)
     if version is not None:
         blob[4:8] = struct.pack("<I", version)
     return fx.Plan(blob)
@@ -364,9 +367,10 @@ class SoftCorpus(unittest.TestCase):
         # offset 0): a row scored against another row's q, ids or rest
         # classes would show.
         rows = np.random.default_rng(3).standard_normal((n, classes)) * 2
-        plan = fx.Plan(assemble(label_ref + label + 4 * n, programs={
-            "eval": [(59, 0, (logits, label_ref, loss, q),
-                      (n << 32 | classes, word, K))]},
+        fwd = (59, 0, (logits, label_ref, loss, q),
+               (n << 32 | classes, word, K))
+        plan = fx.Plan(assemble(label_ref + label + 4 * n, train=[fwd],
+                                programs={"eval": [fwd]},
             input_kind=1, seq_len=S, batch=n, input_floats=n,
             input_ref=label_ref + label, loss_ref=loss,
             label_kind=fx.LABEL_KIND_SOFT_TEACHER, label_ref=label_ref,
