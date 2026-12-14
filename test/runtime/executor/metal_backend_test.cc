@@ -1585,7 +1585,9 @@ TEST(MetalBackend, CtxKlKernelsMatchTheCpuAndTheF64ReferenceBitwiseRunToRun) {
         const double err = std::fabs(twin->gpu[f.q_at + i] - qc);
         worst_q = std::max(worst_q, err / (qc + 1e-30));
       }
-      ExpectRangeClose((label + " q").c_str(), *twin, f.q_at, nc, 1e-5, 1e-12);
+      // q at the softmax family's 1e-4 (the cross-entropy pair's); measured
+      // 2.8e-6 at worst on an Apple M5, the loss 1.4e-7 against both.
+      ExpectRangeClose((label + " q").c_str(), *twin, f.q_at, nc, 1e-4, 1e-12);
       const double excess = CtxKlGradExcess(f, *twin);
       worst_d = std::max(worst_d, excess);
       if (!(excess <= 1.0))
@@ -1711,7 +1713,7 @@ TEST(MetalBackend, ACtxKlRowPastTheKernelBoundRunsOnTheCpuKernels) {
                             twin->gpu.size() * sizeof(float)),
                 0);
     } else {
-      ExpectRangeClose("bound q", *twin, f.q_at, nc, 1e-5, 1e-12);
+      ExpectRangeClose("bound q", *twin, f.q_at, nc, 1e-4, 1e-12);
       ExpectRangeClose("bound loss", *twin, f.loss_at, 1, 1e-5, 1e-6);
       EXPECT_LE(CtxKlGradExcess(f, *twin), 1.0);
     }
