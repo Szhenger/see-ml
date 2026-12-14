@@ -370,4 +370,33 @@ double CtxKlRowLoss(const float* logits, const float* q, const int32_t* ids,
   return CtxKlBracket(logits, q, LseOf(row), inv_T, ids, probs, rest, C, k);
 }
 
+double CtxKlRowsLoss(const float* logits, const float* q,
+                     const SoftTeacher& soft, size_t rows, size_t C, size_t k,
+                     float T) {
+  // The forward's reduction over the first `rows` rows: its chunk geometry
+  // (a function of the row count and C alone), each chunk's rows in order,
+  // the chunks' f64 sums added in chunk order. So the sum is the same at
+  // every thread count, and over a whole batch it is the forward's own
+  // total, bit for bit. Each row is a pass over its C logits: serial, a
+  // batch of 512 rows over a 49,152-class vocabulary cost 55 ms, on every
+  // batch of a held-out set that is not a whole number of them.
+  const float inv_T = 1.0f / T;
+  const size_t grain = RowGrain(C, kGrainMath);
+  double partials[up::kMaxParallelChunks] = {};
+  up::ParallelFor(rows, grain, [&](size_t r0, size_t r1, size_t chunk) {
+    double total = 0.0;
+    for (size_t n = r0; n < r1; ++n) {
+      const float* z = logits + n * C;
+      const RowStats row = RowExpSum<false>(z, nullptr, C, inv_T);
+      total += CtxKlBracket(z, q + n * C, LseOf(row), inv_T, soft.ids + n * k,
+                            soft.probs + n * k, soft.rest[n], C, k);
+    }
+    partials[chunk] = total;
+  });
+  double total = 0.0;
+  const size_t chunks = up::ParallelChunkCount(rows, grain);
+  for (size_t c = 0; c < chunks; ++c) total += partials[c];
+  return total;
+}
+
 }  // namespace seeml::update_rt::kernels

@@ -834,6 +834,39 @@ TEST(CtxKl, TheEvalTailsRowsAreTheForwards) {
   EXPECT_NEAR(sum / N * scale, loss, 1e-6 * std::max(1.0f, loss));
 }
 
+TEST(CtxKl, TheEvalTailReducesItsRowsAsTheForwardDoes) {
+  // CtxKlRowsLoss is what the eval tail calls for a batch's real rows: the
+  // forward's chunks, in the forward's order. Over a whole batch its sum is
+  // the forward's own total — float(sum / N) * scale is the loss CtxKlFwd
+  // wrote, bit for bit — and over a prefix it is the sum of the rows'
+  // CtxKlRowLoss up to the order of an f64 sum. Rows of 8 classes, so the
+  // batch is many chunks (asserted) and the prefix ends inside one.
+  const size_t N = 2048, C = 8, K = 3;
+  ASSERT_GT(seeml::update::ParallelChunkCount(N, k::RowGrain(C, k::kGrainMath)),
+            1u);
+  const CtxKlCase c = MakeCtxKlCase(N, C, K, 113);
+  const float T = 1.5f, scale = T * T;
+  std::vector<float> q(N * C);
+  float loss = 0.0f;
+  k::CtxKlFwd(c.logits.data(), c.soft(), &loss, q.data(), N, C, K, T, scale);
+  const k::SoftTeacher soft = c.soft();
+  const double whole =
+      k::CtxKlRowsLoss(c.logits.data(), q.data(), soft, N, C, K, T);
+  EXPECT_EQ(std::bit_cast<uint32_t>(
+                static_cast<float>(whole / static_cast<double>(N)) * scale),
+            std::bit_cast<uint32_t>(loss));
+  for (const size_t rows : {size_t{0}, size_t{1}, size_t{777}, N - 1}) {
+    double want = 0.0;
+    for (size_t n = 0; n < rows; ++n)
+      want += k::CtxKlRowLoss(c.logits.data() + n * C, q.data() + n * C,
+                              soft.ids + n * K, soft.probs + n * K,
+                              soft.rest[n], C, K, T);
+    const double got =
+        k::CtxKlRowsLoss(c.logits.data(), q.data(), soft, rows, C, K, T);
+    EXPECT_NEAR(got, want, 1e-12 * std::max(1.0, std::fabs(want)));
+  }
+}
+
 TEST(CtxKl, ATopKIdTheStudentRuledOutKeepsItsFiniteLossInTheTail) {
   // At T = 0.05 a peaked row's top-k id sits 200 below the
   // max in z / T, so its f32 q is exactly 0 while the teacher gives it
@@ -1470,6 +1503,19 @@ TEST(ParallelDeterminism, LossReductionsAreThreadCountInvariant) {
     k::CtxKlBwd(out + 1, soft, &seed, out + 1 + N * C, N, C, ctx_k, 2.0f, 4.0f);
   };
   const size_t ctx_out = 1 + 2 * N * C;
+  // The eval tail's sum over a batch's real rows (CtxKlRowsLoss): an f64,
+  // carried out as its two f32 halves, over a prefix that ends mid-chunk.
+  auto ctx_tail = [&](float* out) {
+    const k::SoftTeacher soft = k::SoftTeacherAt(slot.data(), N, ctx_k);
+    std::vector<float> q(N * C);
+    float loss = 0.0f;
+    k::CtxKlFwd(logits.data(), soft, &loss, q.data(), N, C, ctx_k, 2.0f, 4.0f);
+    const double sum = k::CtxKlRowsLoss(logits.data(), q.data(), soft, N - 345,
+                                        C, ctx_k, 2.0f);
+    std::memcpy(out, &sum, sizeof(sum));
+  };
+  EXPECT_BITWISE_EQ_F32(RunAtWidth(1, 2, ctx_tail), RunAtWidth(3, 2, ctx_tail));
+  EXPECT_BITWISE_EQ_F32(RunAtWidth(1, 2, ctx_tail), RunAtWidth(0, 2, ctx_tail));
   EXPECT_BITWISE_EQ_F32(RunAtWidth(1, 64, xent), RunAtWidth(8, 64, xent));
   EXPECT_BITWISE_EQ_F32(RunAtWidth(1, 1, mse), RunAtWidth(8, 1, mse));
   EXPECT_BITWISE_EQ_F32(RunAtWidth(1, 1, kl), RunAtWidth(8, 1, kl));

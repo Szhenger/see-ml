@@ -359,6 +359,14 @@ void CtxKlBwd(const float* q, const SoftTeacher& soft, const float* seed,
 double CtxKlRowLoss(const float* logits, const float* q, const int32_t* ids,
                     const float* probs, float rest, size_t C, size_t k,
                     float T);
+// The sum of the first `rows` rows' brackets, unscaled, reduced as the
+// forward reduces them (its chunks, in its order): thread-count invariant,
+// and for rows = N the forward's total exactly — float(sum / N) * loss_scale
+// is the loss CtxKlFwd wrote. What the eval tail calls for a batch's real
+// rows.
+double CtxKlRowsLoss(const float* logits, const float* q,
+                     const SoftTeacher& soft, size_t rows, size_t C, size_t k,
+                     float T);
 
 // --- Gradient conditioning ---------------------------------------------------
 // Per-tensor L2 norm clip in place: g *= min(1, max_norm / ||g||_2). Returns
