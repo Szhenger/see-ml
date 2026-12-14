@@ -1394,7 +1394,8 @@ def export_token_sds_soft_blocks(records, path: str, k: int, temperature,
     rest, temperature)) with the teacher arriving in blocks and written as
     each arrives — the same bytes, without the whole corpus's teacher in
     memory (tool/distill_corpus.py: a million records at S = 512, k = 32
-    is 64 GB of ids alone).
+    is 64 GB of ids alone). The writer is then not the limit; the readers
+    are: the compiler and the runner hold a corpus whole (docs/usage.md).
 
     `blocks` yields (ids [b, S, k], probs [b, S, k], rest [b, S]) for
     consecutive records, b >= 1, together exactly the N records. Each
