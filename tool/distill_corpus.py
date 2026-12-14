@@ -121,10 +121,10 @@ def load_teacher(torch, model_dir, device):
     return model.float().to(device).eval()
 
 
-def canonical_top_k(np, p, k):
-    """Each row's k most probable classes, probability descending, ties by
-    ascending id: every class above the k-th largest value, then the
-    lowest ids among those equal to it."""
+def _canonical_rows(np, p, k):
+    """canonical_top_k one row at a time: every class above the k-th
+    largest value, then the lowest ids among those equal to it. The rule
+    itself, for the rows whose k-th and (k + 1)-th values tie."""
     n, v = p.shape
     kth = np.partition(p, v - k, axis=1)[:, v - k]
     out = np.empty((n, k), np.int64)
@@ -136,21 +136,81 @@ def canonical_top_k(np, p, k):
     return out
 
 
+def canonical_top_k(np, p, k):
+    """Each row's k most probable classes, probability descending, ties by
+    ascending id. Selection compares values only, so any exact selector
+    finds the set wherever it is unique — wherever the k-th largest value
+    is strictly above the (k + 1)-th: torch.topk takes the k + 1 largest
+    of every row at once, over p's own memory, and those rows sort their k
+    by (-p, id). A row whose k-th and (k + 1)-th values tie has a choice
+    to make among the tied ids, and makes it by the rule, row by row
+    (_canonical_rows): the lowest ids."""
+    import torch
+    n, v = p.shape
+    if k >= v:
+        ids = np.broadcast_to(np.arange(v), (n, v))
+        return np.take_along_axis(ids, np.lexsort((ids, -p), axis=1), 1)
+    p = np.ascontiguousarray(p)
+    vals, idx = torch.topk(torch.from_numpy(p), k + 1, dim=1, sorted=True)
+    vals, idx = vals.numpy(), idx.numpy()
+    ids, top = idx[:, :k], vals[:, :k]
+    out = np.take_along_axis(ids, np.lexsort((ids, -top), axis=1), 1)
+    tied = np.flatnonzero(vals[:, k] == vals[:, k - 1])
+    if tied.size:
+        out[tied] = _canonical_rows(np, p[tied], k)
+    return out
+
+
+# Rows per float64 block: the softmax and the rest sum are row-wise, so a
+# block of rows computes exactly what the whole batch would, in 1/8 of
+# SmolLM's 2,048-row batch's memory.
+ROW_BLOCK = 256
+
+
 def sparse_teacher(np, logits, temperature, k):
     """(ids [N, k], probs [N, k], rest [N]) from float32 logits [N, V]:
     softmax(logits / T) in float64, the canonical top-k, and the rest
-    summed directly over the classes not kept."""
-    z = np.asarray(logits, np.float64) / temperature
-    if not np.isfinite(z).all():
-        raise DistillError("the teacher's logits are not finite")
-    z -= z.max(axis=1, keepdims=True)
-    e = np.exp(z)
-    p = e / e.sum(axis=1, keepdims=True)
-    ids = canonical_top_k(np, p, k)
-    rows = np.arange(p.shape[0])[:, None]
-    others = np.ones(p.shape, bool)
-    others[rows, ids] = False
-    return ids, p[rows, ids], np.where(others, p, 0.0).sum(axis=1)
+    summed directly over the classes not kept: the kept entries are
+    zeroed and the row summed as it stands, the same array and the same
+    sum as masking them out. Each step is the elementwise or row-wise
+    operation it always was, run in place over a block of rows."""
+    logits = np.asarray(logits)
+    n = logits.shape[0]
+    ids = np.empty((n, k), np.int64)
+    probs = np.empty((n, k))
+    rest = np.empty(n)
+    for lo in range(0, n, ROW_BLOCK):
+        hi = min(n, lo + ROW_BLOCK)
+        p = logits[lo:hi].astype(np.float64)
+        p /= temperature
+        if not np.isfinite(p).all():
+            raise DistillError("the teacher's logits are not finite")
+        p -= p.max(axis=1, keepdims=True)
+        np.exp(p, out=p)
+        p /= p.sum(axis=1, keepdims=True)
+        kept = canonical_top_k(np, p, k)
+        rows = np.arange(hi - lo)[:, None]
+        ids[lo:hi], probs[lo:hi] = kept, p[rows, kept]
+        p[rows, kept] = 0.0
+        rest[lo:hi] = p.sum(axis=1)
+    return ids, probs, rest
+
+
+def cache_check(check, plain, cached, tolerance):
+    """Fold one sample of the cache check into `check` (its largest
+    |uncached - cached| logit and the records compared), and refuse at
+    once past the tolerance. A NaN on either path is refused by name:
+    Python's max(delta, nan) keeps delta, so a NaN would pass as 0."""
+    x = float((plain - cached).abs().max())
+    check["records"] += plain.shape[0]
+    if x != x:
+        raise DistillError("the logits compared by the context cache check "
+                           "are not finite (NaN)")
+    check["delta"] = max(check["delta"], x)
+    if not check["delta"] <= tolerance:
+        raise DistillError(f"the reused context cache moved the logits by "
+                           f"{check['delta']:.3g} (> --cache-tolerance "
+                           f"{tolerance:g}): not written")
 
 
 def cached_logits(torch, model, cache, start, inputs):
@@ -213,32 +273,37 @@ def distill(args):
     context = torch.tensor([context_ids], device=device)
     with torch.no_grad():
         cache = model(input_ids=context, use_cache=True).past_key_values
-    ids = np.empty((n, seq_len, args.k), np.int32)
-    probs = np.empty((n, seq_len, args.k))
-    rest = np.empty((n, seq_len))
-    delta, checked = 0.0, 0
-    for lo in range(0, n, args.batch):
-        hi = min(n, lo + args.batch)
-        inputs = torch.tensor(records[lo:hi, :seq_len], device=device)
-        logits = cached_logits(torch, model, cache, len(context_ids), inputs)
-        if checked < args.verify_records:
-            sample = min(args.verify_records - checked, hi - lo)
-            plain = uncached_logits(torch, model, context, inputs[:sample])
-            delta = max(delta, float((plain - logits[:sample]).abs().max()))
-            checked += sample
-        flat = logits.reshape(-1, logits.shape[-1]).numpy()
-        i, p, r = sparse_teacher(np, flat, temperature, args.k)
-        ids[lo:hi] = i.reshape(hi - lo, seq_len, args.k)
-        probs[lo:hi] = p.reshape(hi - lo, seq_len, args.k)
-        rest[lo:hi] = r.reshape(hi - lo, seq_len)
-    if not delta <= args.cache_tolerance:
-        raise DistillError(f"the reused context cache moved the logits by "
-                           f"{delta:.3g} (> --cache-tolerance "
-                           f"{args.cache_tolerance:g}): not written")
+    check = {"delta": 0.0, "records": 0}
+    rest_stats = {"min": float("inf"), "max": float("-inf"), "sum": 0.0}
+
+    def blocks():
+        """The teacher batch by batch, written as it comes: nothing
+        corpus-sized is held (export_token_sds_soft_blocks). The cache
+        check runs on the first records; a refusal raises here, inside the
+        writer, which then leaves no file."""
+        for lo in range(0, n, args.batch):
+            hi = min(n, lo + args.batch)
+            inputs = torch.tensor(records[lo:hi, :seq_len], device=device)
+            logits = cached_logits(torch, model, cache, len(context_ids),
+                                   inputs)
+            if check["records"] < args.verify_records:
+                sample = min(args.verify_records - check["records"], hi - lo)
+                plain = uncached_logits(torch, model, context, inputs[:sample])
+                cache_check(check, plain, logits[:sample],
+                            args.cache_tolerance)
+            flat = logits.reshape(-1, logits.shape[-1]).numpy()
+            i, p, r = sparse_teacher(np, flat, temperature, args.k)
+            rest_stats["min"] = min(rest_stats["min"], float(r.min()))
+            rest_stats["max"] = max(rest_stats["max"], float(r.max()))
+            rest_stats["sum"] += float(r.sum())
+            yield (i.reshape(hi - lo, seq_len, args.k),
+                   p.reshape(hi - lo, seq_len, args.k),
+                   r.reshape(hi - lo, seq_len))
     import export_model
-    export_model.export_token_sds(
-        records, args.out, tokenizer_hash=tokenizer_hash,
-        soft=(ids, probs, rest, temperature))
+    export_model.export_token_sds_soft_blocks(
+        records, args.out, args.k, temperature, blocks(),
+        tokenizer_hash=tokenizer_hash)
+    delta, checked = check["delta"], check["records"]
     provenance = {
         "schema": 1, "tool": "tool/distill_corpus.py",
         "teacher": {
@@ -270,8 +335,10 @@ def distill(args):
         "device": args.device, "batch": args.batch,
         "cache_check": {"records": checked, "max_abs_delta": delta,
                         "tolerance": args.cache_tolerance},
-        "rest": {"min": float(rest.min()), "max": float(rest.max()),
-                 "mean": float(rest.mean())},
+        # float64 throughout; the mean is the batches' running sum over
+        # the positions (summed batch by batch, not as one array).
+        "rest": {"min": rest_stats["min"], "max": rest_stats["max"],
+                 "mean": rest_stats["sum"] / (n * seq_len)},
         "corpus": {"path": os.path.abspath(args.out),
                    "sha256": sha256_file(args.out),
                    "bytes": os.path.getsize(args.out)},

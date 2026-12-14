@@ -1263,11 +1263,26 @@ def text_corpus_records(tok_path: str, text_path: str, seq_len: int,
     return ids[:n * rec].reshape(n, rec).astype(np.int32), int(ids.size)
 
 
-def _soft_records(soft, n: int, s: int):
+def _soft_temperature_bits(temperature) -> int:
+    """The f32 bits of an SDS v4 corpus's temperature: finite, in
+    [1e-3, 1e3] as an f32."""
+    import numpy as np
+    t = struct.unpack("<f", struct.pack("<f", float(temperature)))[0]
+    lo = struct.unpack("<f", struct.pack("<f", formats.KL_TEMPERATURE_MIN))[0]
+    hi = struct.unpack("<f", struct.pack("<f", formats.KL_TEMPERATURE_MAX))[0]
+    if not (np.isfinite(t) and lo <= t <= hi):
+        raise ValueError(f"export_token_sds: temperature {temperature} is not "
+                         "a finite float in [1e-3, 1e3]")
+    return formats.f32_bits(t)
+
+
+def _soft_records(soft, n: int, s: int, first: int = 0):
     """export_token_sds's soft labels, checked as the readers check them
     (SDS v4, the corpus validity rules) and each position put in canonical
     order — probability descending, ties by ascending id, on the stored
-    f32 values. Returns (ids, probs, rest, k, temperature f32 bits)."""
+    f32 values. Returns (ids, probs, rest, k, temperature f32 bits). The
+    records are numbered from `first` in a refusal (a block of a corpus
+    written in blocks)."""
     import numpy as np
     ids, probs, rest, temperature = soft
     ids, probs = np.asarray(ids), np.asarray(probs, dtype=np.float64)
@@ -1281,12 +1296,7 @@ def _soft_records(soft, n: int, s: int):
     if not 1 <= k <= formats.SDS_SOFT_K_MAX:
         raise ValueError(f"export_token_sds: soft k {k} is not in [1, "
                          f"{formats.SDS_SOFT_K_MAX}]")
-    t = struct.unpack("<f", struct.pack("<f", float(temperature)))[0]
-    lo = struct.unpack("<f", struct.pack("<f", formats.KL_TEMPERATURE_MIN))[0]
-    hi = struct.unpack("<f", struct.pack("<f", formats.KL_TEMPERATURE_MAX))[0]
-    if not (np.isfinite(t) and lo <= t <= hi):
-        raise ValueError(f"export_token_sds: temperature {temperature} is not "
-                         "a finite float in [1e-3, 1e3]")
+    t_bits = _soft_temperature_bits(temperature)
     if not np.issubdtype(ids.dtype, np.integer):
         raise ValueError("export_token_sds: soft ids must be integers")
     p32 = probs.astype("<f4")
@@ -1295,8 +1305,8 @@ def _soft_records(soft, n: int, s: int):
     def refuse(bad, what):
         if bad.any():
             r, pos = (int(v) for v in np.argwhere(bad)[0])
-            raise ValueError(f"export_token_sds: record {r} position {pos}: "
-                             f"{what}")
+            raise ValueError(f"export_token_sds: record {first + r} position "
+                             f"{pos}: {what}")
     refuse(((ids < 0) | (ids > np.iinfo(np.int32).max)).any(axis=-1),
            "a soft id is not in [0, 2^31)")
     ranked = np.sort(ids, axis=-1)
@@ -1311,8 +1321,7 @@ def _soft_records(soft, n: int, s: int):
            "the soft probabilities and the rest mass do not sum to 1")
     order = np.lexsort((ids, -p32), axis=-1)
     return (np.take_along_axis(ids, order, -1).astype("<i4"),
-            np.take_along_axis(p32, order, -1), r32, k,
-            formats.f32_bits(t))
+            np.take_along_axis(p32, order, -1), r32, k, t_bits)
 
 
 def export_sds(inputs, labels, path: str, label_kind: int = 1):
@@ -1365,27 +1374,71 @@ def export_sds(inputs, labels, path: str, label_kind: int = 1):
     print(f"wrote {path} ({n} samples, input_dim={d}, label_kind={label_kind})")
 
 
-def export_token_sds(records, path: str, tokenizer_hash: int = 0,
-                     mask=None, soft=None):
-    """Export a token corpus to SDS v2 (for token-native SMF v4 models),
-    or v3 when it names its tokenizer or carries a loss mask.
+def _soft_record_bytes(tokens, ids, probs, rest):
+    """SDS v4 records (§2.2) as one byte view: per record its i32
+    tokens[S + 1], then the checked teacher block from _soft_records — i32
+    ids[S * k], f32 probs[S * k], f32 rest[S]."""
+    import numpy as np
+    n, s, k = ids.shape
+    rec = np.zeros(n, dtype=np.dtype([
+        ("t", "<i4", (s + 1,)), ("i", "<i4", (s * k,)),
+        ("p", "<f4", (s * k,)), ("r", "<f4", (s,))]))
+    rec["t"], rec["i"] = tokens, ids.reshape(n, s * k)
+    rec["p"], rec["r"] = probs.reshape(n, s * k), rest
+    return _flat_bytes(rec)
 
-    `records`: int32 array [N, S + 1] — N training records of S + 1 token
-    ids each, where S is the model's compiled seq_len. No labels are
-    stored: the runtime derives next-token class labels from the shifted
-    view (record[1:] labels record[:-1]). `tokenizer_hash` is the identity
-    of the SMF tokenizer section the ids came from (0 = unnamed); `mask`,
-    a [N, S] array of 0 / 1, names the positions whose next token the loss
-    counts — every record must keep at least one (S3 #149). Either makes
-    the file v3; a plain corpus stays the v2 bytes it always was.
 
-    `soft` = (ids int [N, S, k], probs [N, S, k], rest [N, S], temperature)
-    is a teacher's next-token distribution per position (context
-    distillation, tool/distill_corpus.py): the k kept ids, their
-    probabilities and the rest mass, taken at `temperature`. It makes the
-    file v4 and is checked as the readers check it; each position is
-    written in canonical order. Not with a mask (not yet).
-    """
+def export_token_sds_soft_blocks(records, path: str, k: int, temperature,
+                                 blocks, tokenizer_hash: int = 0):
+    """export_token_sds(records, path, tokenizer_hash, soft=(ids, probs,
+    rest, temperature)) with the teacher arriving in blocks and written as
+    each arrives — the same bytes, without the whole corpus's teacher in
+    memory (tool/distill_corpus.py: a million records at S = 512, k = 32
+    is 64 GB of ids alone).
+
+    `blocks` yields (ids [b, S, k], probs [b, S, k], rest [b, S]) for
+    consecutive records, b >= 1, together exactly the N records. Each
+    block is checked and put in canonical order as export_token_sds checks
+    the whole (a refusal names the record's index in the corpus). The file
+    is staged and renamed into place only when every block has been
+    written, so any failure — a refused block, a short iterable, an
+    exception the iterable itself raises — leaves `path` as it was."""
+    import numpy as np
+    a = _token_records(records)
+    n, s = a.shape[0], a.shape[1] - 1
+    if not 1 <= k <= formats.SDS_SOFT_K_MAX:
+        raise ValueError(f"export_token_sds: soft k {k} is not in [1, "
+                         f"{formats.SDS_SOFT_K_MAX}]")
+    t_bits = _soft_temperature_bits(temperature)
+    with _atomic_output(path) as f:
+        f.write(formats.SDS_HEADER.pack(SDS_MAGIC, 4, n, s, 1, 1, 0))
+        f.write(formats.SDS_HEADER_V3_TAIL.pack(
+            int(tokenizer_hash), formats.SDS_FLAG_SOFT_LABELS, k, t_bits))
+        at = 0
+        for ids, probs, rest in blocks:
+            b = len(ids)
+            if not 1 <= b <= n - at:
+                raise ValueError(f"export_token_sds: a soft block of {b} "
+                                 f"records at record {at} of {n}")
+            kb = np.shape(ids)[-1]
+            if kb != k:
+                raise ValueError(f"export_token_sds: a soft block of k {kb} "
+                                 f"in a corpus of k {k}")
+            i, p, r, _, _ = _soft_records((ids, probs, rest, temperature),
+                                          b, s, first=at)
+            f.write(_soft_record_bytes(a[at:at + b], i, p, r))
+            at += b
+        if at != n:
+            raise ValueError(f"export_token_sds: the soft blocks cover {at} "
+                             f"of {n} records")
+    print(f"wrote {path} ({n} records, seq_len={s}, token-native, soft "
+          f"k={k}, SDS v4)")
+
+
+def _token_records(records):
+    """export_token_sds's records, checked: integer token ids (exact
+    integers in a float dtype too) that fit int32, none negative, shaped
+    [N >= 1, S + 1 >= 2]. Returns them as a C-contiguous <i4 array."""
     import numpy as np
 
     raw = np.asarray(records)
@@ -1410,6 +1463,33 @@ def export_token_sds(records, path: str, tokenizer_hash: int = 0,
                          "would only fail later, at on-device load")
     if (a < 0).any():
         raise ValueError("export_token_sds: negative token id")
+    return a
+
+
+def export_token_sds(records, path: str, tokenizer_hash: int = 0,
+                     mask=None, soft=None):
+    """Export a token corpus to SDS v2 (for token-native SMF v4 models),
+    or v3 when it names its tokenizer or carries a loss mask.
+
+    `records`: int32 array [N, S + 1] — N training records of S + 1 token
+    ids each, where S is the model's compiled seq_len. No labels are
+    stored: the runtime derives next-token class labels from the shifted
+    view (record[1:] labels record[:-1]). `tokenizer_hash` is the identity
+    of the SMF tokenizer section the ids came from (0 = unnamed); `mask`,
+    a [N, S] array of 0 / 1, names the positions whose next token the loss
+    counts — every record must keep at least one (S3 #149). Either makes
+    the file v3; a plain corpus stays the v2 bytes it always was.
+
+    `soft` = (ids int [N, S, k], probs [N, S, k], rest [N, S], temperature)
+    is a teacher's next-token distribution per position (context
+    distillation, tool/distill_corpus.py): the k kept ids, their
+    probabilities and the rest mass, taken at `temperature`. It makes the
+    file v4 and is checked as the readers check it; each position is
+    written in canonical order. Not with a mask (not yet).
+    """
+    import numpy as np
+
+    a = _token_records(records)
     n, s = a.shape[0], a.shape[1] - 1
     m = None
     if mask is not None:
@@ -1442,12 +1522,7 @@ def export_token_sds(records, path: str, tokenizer_hash: int = 0,
                 int(tokenizer_hash), formats.SDS_FLAG_MASKED if m is not None
                 else 0, 0, 0))
         if soft is not None:
-            rec = np.zeros(n, dtype=np.dtype([
-                ("t", "<i4", (s + 1,)), ("i", "<i4", (s * k,)),
-                ("p", "<f4", (s * k,)), ("r", "<f4", (s,))]))
-            rec["t"], rec["i"] = a, ids.reshape(n, s * k)
-            rec["p"], rec["r"] = probs.reshape(n, s * k), rest
-            f.write(_flat_bytes(rec))
+            f.write(_soft_record_bytes(a, ids, probs, rest))
         elif m is None:
             f.write(_flat_bytes(a))
         else:
