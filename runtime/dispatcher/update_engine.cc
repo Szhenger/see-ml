@@ -160,6 +160,14 @@ uint64_t UpdateEngine::fused_dispatches() const {
   return backend_->fused_dispatches();
 }
 
+uint64_t UpdateEngine::cpu_resident_executions() const {
+  return backend_->cpu_resident_executions();
+}
+
+uint64_t UpdateEngine::cpu_resident_drains() const {
+  return backend_->cpu_resident_drains();
+}
+
 const float* UpdateEngine::ReadPtr(uint64_t ref) const {
   const uint64_t offset = up::RefOffset(ref);
   if (up::IsRodataRef(ref))

@@ -83,6 +83,47 @@
         }
       }
     },
+    "kl_in_plan": {
+      "arena_bytes": 161920,
+      "sections": {
+        "eval": {
+          "attention_flops": 27648,
+          "bytes_read": 283360,
+          "bytes_written": 126004,
+          "gemm_flops": 683520,
+          "instructions": 96,
+          "rodata_bytes_read": 108480,
+          "source_bytes_read": 0
+        },
+        "merge": {
+          "attention_flops": 0,
+          "bytes_read": 14080,
+          "bytes_written": 99840,
+          "gemm_flops": 99840,
+          "instructions": 30,
+          "rodata_bytes_read": 0,
+          "source_bytes_read": 0
+        },
+        "step": {
+          "attention_flops": 0,
+          "bytes_read": 0,
+          "bytes_written": 0,
+          "gemm_flops": 0,
+          "instructions": 0,
+          "rodata_bytes_read": 0,
+          "source_bytes_read": 0
+        },
+        "train": {
+          "attention_flops": 55296,
+          "bytes_read": 542692,
+          "bytes_written": 257400,
+          "gemm_flops": 1103616,
+          "instructions": 224,
+          "rodata_bytes_read": 151872,
+          "source_bytes_read": 0
+        }
+      }
+    },
     "xent": {
       "arena_bytes": 153984,
       "sections": {

@@ -29,6 +29,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(REPO, "tool"))
@@ -457,6 +458,22 @@ class CostRelationTest(Fixtures):
         self.assertLess(ledger["xent_tiled"]["arena_bytes"],
                         ledger["xent"]["arena_bytes"])
 
+    def test_an_in_plan_teacher_costs_a_forward_and_an_offline_one_none(self):
+        """Why context distillation's teacher runs before the compile: the
+        dense KL's teacher is in the plan and every step pays its forward
+        (more instructions, more FLOPs, more traffic, here a third); the
+        ctx-kl plan's GEMM and attention work is the cross-entropy plan's
+        to the FLOP."""
+        hard = self.totals("xent", "train")
+        dense = self.totals("kl_in_plan", "train")
+        sparse = self.totals("ctx_kl", "train")
+        for key in ("instructions", "gemm_flops", "attention_flops",
+                    "bytes_read", "bytes_written"):
+            self.assertGreater(dense[key], hard[key], key)
+        self.assertGreater(dense["gemm_flops"], 1.3 * hard["gemm_flops"])
+        for key in ("instructions", "gemm_flops", "attention_flops"):
+            self.assertEqual(sparse[key], hard[key], key)
+
     def test_narrow_storage_reads_fewer_frozen_bytes(self):
         f32 = self.totals("xent", "train")["rodata_bytes_read"]
         bf16 = self.totals("xent_bf16", "train")["rodata_bytes_read"]
@@ -466,6 +483,95 @@ class CostRelationTest(Fixtures):
         for name in ("xent_bf16", "xent_q8"):
             self.assertEqual(self.totals(name, "train")["gemm_flops"],
                              self.totals("xent", "train")["gemm_flops"])
+
+
+@unittest.skipIf(np is None, "NumPy not installed")
+@unittest.skipUnless(HAVE_CPP, f"no built seeml tools under {BUILD}")
+class ResidencyTest(Fixtures):
+    """What the cost cannot see, counted: the instructions a GPU backend
+    runs on its CPU sub-backend and the waits they force (seeml-plan-probe
+    --time's cpu_resident and cpu_drains; runtime/executor/backend.h)."""
+
+    def counters(self, fixture, backend, source=None):
+        """(cpu_resident, cpu_drains) of two timed executions of the
+        fixture's train program on `backend`, or None where the probe has
+        no such backend (no Metal device). `source`: the model file an
+        adapter-only plan reads its frozen weights from."""
+        import frontier_exec as fx
+        parsed = fx.Plan.load(self.plans[fixture])
+        corpus = fx.corpus_for_plan(
+            np, parsed, os.path.join(self.dir, tool.FIXTURES[fixture][0]),
+            default=0.0)[0]
+        ex = fx.Executor(parsed, fx.make_backend("numpy"), source)
+        ex.stage(corpus.batch(parsed))
+        probe = fx.Probe(PROBE, self.plans[fixture], backend, source=source)
+        self.addCleanup(probe.close)
+        try:
+            line = probe.time("train", ex.mem.export(), ex.step_scalars(1), 2)
+        except fx.PlanError:
+            return None
+        return line["cpu_resident"], line["cpu_drains"]
+
+    def test_the_cpu_backend_defers_nothing(self):
+        for fixture in ("xent", "ctx_kl"):
+            self.assertEqual(self.counters(fixture, "cpu"), (0, 0), fixture)
+
+    def test_context_distillation_drains_the_gpu_no_more_than_xent(self):
+        """The clock-free form of "the ctx-kl step costs what the
+        cross-entropy step costs" on a GPU: the two plans do the same work
+        (the relation above) and hand the CPU the same instructions, so
+        neither waits where the other does not. With the loss CPU-resident
+        (as it was before its Metal kernels) the ctx-kl plan ran two more
+        and waited once more, every step."""
+        xent = self.counters("xent", "metal")
+        if xent is None:
+            self.skipTest("no Metal device")
+        soft = self.counters("ctx_kl", "metal")
+        self.assertEqual(soft, xent)
+        # The counts are the plan's: the same on another run.
+        self.assertEqual(self.counters("ctx_kl", "metal"), soft)
+
+    def test_a_cpu_resident_loss_is_counted_with_its_wait(self):
+        """The dense KL stays on the CPU sub-backend (IsGpuOpcode): its two
+        instructions an execution over the cross-entropy plan's count, and
+        a wait for each — the forward reads logits the GPU has not
+        finished, and the backward the seed a GPU fill has just been
+        encoded to write. Two timed executions. (This is what the ctx-kl
+        pair cost a step before it had Metal kernels.)"""
+        xent = self.counters("xent", "metal")
+        if xent is None:
+            self.skipTest("no Metal device")
+        resident, drains = self.counters("kl_in_plan", "metal")
+        self.assertEqual(resident - xent[0], 2 * 2)
+        self.assertEqual(drains - xent[1], 2 * 2)
+
+    def test_a_range_on_the_cpu_is_resident_and_waits_for_nothing(self):
+        """The two counters are different things. Where the GPU cannot hold
+        the source model beside the arena (here a working set squeezed by
+        SEEML_METAL_WORKING_SET to a page above the arena and rodata), a
+        program that reads it — every program of an adapter-only plan —
+        runs on the CPU sub-backend whole: each instruction is CPU-resident,
+        and none waits, because nothing was encoded for it to wait on."""
+        import frontier_exec as fx
+        source = os.path.join(self.dir, "decoder.smf")
+        if self.counters("xent_adapter_only", "metal", source) is None:
+            self.skipTest("no Metal device")
+        parsed = fx.Plan.load(self.plans["xent_adapter_only"])
+        page = 16384
+
+        def pages(n):
+            return (n + page - 1) // page * page
+        limit = pages(parsed.arena_size) + pages(parsed.rodata_size) + page
+        self.assertGreater(pages(os.path.getsize(source)), page)
+        squeezed = dict(os.environ, SEEML_METAL_WORKING_SET=str(limit))
+        with unittest.mock.patch.dict(os.environ, squeezed):
+            resident, drains = self.counters("xent_adapter_only", "metal",
+                                             source)
+        self.assertEqual(resident, 2 * len(parsed.sections["train"]))
+        self.assertEqual(drains, 0)
+        # With room for the source model the same plan is the GPU's.
+        self.assertEqual(self.counters("xent_adapter_only", "metal", source),
+                         (0, 0))
 
 
 @unittest.skipIf(np is None, "NumPy not installed")

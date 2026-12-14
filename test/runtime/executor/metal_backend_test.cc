@@ -62,6 +62,8 @@ struct Run {
   std::string device;
   uint64_t relaxed_executions = 0;
   uint64_t relaxed_declined = 0;
+  uint64_t cpu_resident = 0;  // instructions the GPU backend ran on the CPU
+  uint64_t cpu_drains = 0;    // and the waits for the GPU they forced
 };
 
 using DataMaker = std::expected<Dataset, std::string> (*)(uint64_t seed);
@@ -94,6 +96,8 @@ std::expected<Run, std::string> TrainOn(BackendKind kind,
   run.device = engine.backend_device();
   run.relaxed_executions = engine.relaxed_executions();
   run.relaxed_declined = engine.relaxed_declined();
+  run.cpu_resident = engine.cpu_resident_executions();
+  run.cpu_drains = engine.cpu_resident_drains();
   return run;
 }
 
@@ -1817,6 +1821,15 @@ std::expected<Dataset, std::string> CtxKlData(uint64_t seed) {
   return Dataset::FromTokens(std::move(tokens), kRecords, kCtxSeq, {}, 0,
                              std::move(soft));
 }
+/// The same records with no teacher, for the cross-entropy plan a ctx-kl
+/// plan is counted against (a soft corpus is fed to a ctx-kl plan alone).
+std::expected<Dataset, std::string> CtxTokenData(uint64_t seed) {
+  constexpr uint64_t kRecords = 32;
+  std::mt19937_64 rng(seed);
+  std::vector<int32_t> tokens(kRecords * (kCtxSeq + 1));
+  for (int32_t& t : tokens) t = static_cast<int32_t>(rng() % kCtxVocab);
+  return Dataset::FromTokens(std::move(tokens), kRecords, kCtxSeq);
+}
 
 TEST(MetalBackend, ACtxKlPlanTrainsAndEvaluatesWithItsLossOnTheGpu) {
   if (Skip()) return;
@@ -1869,6 +1882,23 @@ TEST(MetalBackend, ACtxKlPlanTrainsAndEvaluatesWithItsLossOnTheGpu) {
     EXPECT_FALSE(cpu_resident);
     if (cpu_resident || table.find("k_ctx_kl_bwd") == std::string::npos)
       std::printf("%s", table.c_str());
+    // The same statement without a clock or a profile (backend.h): over
+    // the same steps and evaluation the plan hands the CPU sub-backend not
+    // one instruction more, and drains the GPU not once more, than the
+    // cross-entropy plan of the same model does — and the count is the
+    // plan's, the same on every run. The CPU backend defers nothing.
+    UpdateConfig x = BaseConfig(16);
+    x.optimizer.kind = OptimizerKind::kAdamW;
+    auto xent = UpdateCompiler(x).Compile(m);
+    ASSERT_OK(xent);
+    auto hard = TrainOn(BackendKind::kMetal, xent->plan, CtxTokenData, 8);
+    ASSERT_OK(hard);
+    EXPECT_EQ(gpu->cpu_resident, hard->cpu_resident);
+    EXPECT_EQ(gpu->cpu_drains, hard->cpu_drains);
+    EXPECT_EQ(gpu->cpu_resident, again->cpu_resident);
+    EXPECT_EQ(gpu->cpu_drains, again->cpu_drains);
+    EXPECT_EQ(cpu->cpu_resident, 0u);
+    EXPECT_EQ(cpu->cpu_drains, 0u);
   }
 }
 
@@ -1895,6 +1925,7 @@ TEST(MetalBackend, ACtxKlPlanPastTheKernelBoundStepsWithItsCpuResidentLoss) {
     tokens[i] = static_cast<int32_t>((5 * i + 3) % 16);
   struct Steps {
     std::vector<float> curve, persistent;
+    uint64_t cpu_resident = 0, cpu_drains = 0;
   };
   const auto run = [&](BackendKind kind) -> std::expected<Steps, std::string> {
     UpdateEngine engine;
@@ -1913,6 +1944,8 @@ TEST(MetalBackend, ACtxKlPlanPastTheKernelBoundStepsWithItsCpuResidentLoss) {
     out.persistent.resize(engine.header().persistent_size / sizeof(float));
     std::memcpy(out.persistent.data(), engine.arena(),
                 out.persistent.size() * sizeof(float));
+    out.cpu_resident = engine.cpu_resident_executions();
+    out.cpu_drains = engine.cpu_resident_drains();
     return out;
   };
   auto cpu = run(BackendKind::kCpu);
@@ -1928,6 +1961,18 @@ TEST(MetalBackend, ACtxKlPlanPastTheKernelBoundStepsWithItsCpuResidentLoss) {
   EXPECT_STR_CONTAINS(table, "cpu opcode 59");
   EXPECT_STR_CONTAINS(table, "cpu opcode 60");
   EXPECT_TRUE(table.find("k_ctx_kl") == std::string::npos);
+  // And the counters say what it costs (backend.h): both halves of the pair
+  // on the CPU every step, and at least one wait a step — the forward
+  // reads logits the GPU has not finished. (A profiled backend flushes
+  // after every instruction, so nothing is pending when the pair runs and
+  // it counts no drain: the unprofiled run is the one that waits.)
+  auto plain = run(BackendKind::kMetal);
+  ASSERT_OK(plain);
+  EXPECT_GE(plain->cpu_resident, 16u);
+  EXPECT_GE(plain->cpu_drains, 8u);
+  EXPECT_GE(gpu->cpu_resident, 16u);
+  EXPECT_EQ(cpu->cpu_resident, 0u);
+  EXPECT_EQ(cpu->cpu_drains, 0u);
 }
 
 TEST(MetalBackend, ActivationsStayFiniteAtLargeMagnitude) {

@@ -47,7 +47,10 @@
 // EndRange over the whole program): the Metal backend fuses an adapter's
 // low-rank product into its base GEMM (F7 #138 step 4), and a range that
 // reads the source model off the device runs on its CPU sub-backend. The
-// line's fused_dispatches counts the fused pairs over the N runs. Until
+// line's fused_dispatches counts the fused pairs over the N runs, and its
+// cpu_resident and cpu_drains the instructions a GPU backend ran on its CPU
+// sub-backend and the waits for pending GPU work they forced (both decided
+// by the plan and the device, not the clock: backend.h). Until
 // 2026-12-11 the probe priced the unfused stream: on SmolLM-135M's exact
 // Metal plan 3 % slower than the runner (181 pairs a step fuse); a relaxed
 // plan's base GEMMs take the tensor-op path, which the fold declines, and
@@ -570,6 +573,7 @@ std::string TimeProgram(rt::ExecutorBackend& backend, const Program& program,
   using Clock = std::chrono::steady_clock;
   std::vector<double> ms;
   uint64_t relaxed_after_warmup = 0, fused_after_warmup = 0;
+  uint64_t resident_after_warmup = 0, drains_after_warmup = 0;
   const std::span<const up::UpdateInstruction> all(program.instructions);
   for (uint64_t run = 0; run <= timed; ++run) {  // run 0 is the warm-up
     const auto t0 = Clock::now();
@@ -588,6 +592,8 @@ std::string TimeProgram(rt::ExecutorBackend& backend, const Program& program,
     } else {
       relaxed_after_warmup = backend.relaxed_executions();
       fused_after_warmup = backend.fused_dispatches();
+      resident_after_warmup = backend.cpu_resident_executions();
+      drains_after_warmup = backend.cpu_resident_drains();
     }
   }
   std::sort(ms.begin(), ms.end());
@@ -598,11 +604,14 @@ std::string TimeProgram(rt::ExecutorBackend& backend, const Program& program,
       "\"ms_min\": %.4f, \"ms_max\": %.4f, "
       "\"relaxed_executions\": %" PRIu64
       ", "
-      "\"fused_dispatches\": %" PRIu64 "}\n",
+      "\"fused_dispatches\": %" PRIu64 ", \"cpu_resident\": %" PRIu64
+      ", \"cpu_drains\": %" PRIu64 "}\n",
       backend.name(), section.c_str(), n,
       n % 2 ? ms[n / 2] : 0.5 * (ms[n / 2 - 1] + ms[n / 2]), ms.front(),
       ms.back(), backend.relaxed_executions() - relaxed_after_warmup,
-      backend.fused_dispatches() - fused_after_warmup);
+      backend.fused_dispatches() - fused_after_warmup,
+      backend.cpu_resident_executions() - resident_after_warmup,
+      backend.cpu_resident_drains() - drains_after_warmup);
   return {};
 }
 

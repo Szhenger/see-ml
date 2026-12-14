@@ -256,6 +256,11 @@ class UpdateEngine {
   /// Instruction pairs the backend ran as one dispatch — the Metal
   /// backend's low-rank epilogue fold (F7 #138 step 4); zero elsewhere.
   uint64_t fused_dispatches() const;
+  /// Instructions a GPU backend ran on its CPU sub-backend, and the waits
+  /// for pending GPU work they forced — ExecutorBackend's counters: what a
+  /// step costs that FLOPs and traffic do not show, counted, not clocked.
+  uint64_t cpu_resident_executions() const;
+  uint64_t cpu_resident_drains() const;
   /// The CPU GEMM tile geometry the loaded plan's header selects (v11;
   /// the runtime defaults for zero fields or a pre-v11 plan). A
   /// throughput knob the compiler decided; no result bit depends on it.

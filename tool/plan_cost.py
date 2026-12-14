@@ -15,7 +15,7 @@ against another — a ratio between two plans means what their cost
 difference says it means, and nothing narrower.
 
 `ledger` is the compiler's performance held as a test. It compiles a fixed
-set of fixture plans (FIXTURES: one model, every compile path that changes
+set of fixture plans (FIXTURES: one model, the compile paths that change
 what a step costs) and compares each plan's cost with the committed ledger
 (test/tool/plan_cost_ledger.json; test/tool/plan_cost_test.py runs the
 check). A compiler change that adds an instruction, a FLOP or a byte of
@@ -85,6 +85,12 @@ FIXTURES = {
     "xent_ctx_kl": ("decoder_soft.sds",
                     ["--attention", "cached", "--segment-mask", "off",
                      "--loss", "xent+ctx-kl", "--distill-weight", "0.5"]),
+    # The dense KL against a teacher that runs IN the plan (the decoder as
+    # its own teacher): what a step pays for a teacher forward, beside the
+    # ctx-kl fixtures, whose teacher ran before the compile and costs none.
+    "kl_in_plan": ("decoder_corpus.sds",
+                   ["--attention", "cached", "--segment-mask", "off",
+                    "--loss", "kl", "--teacher", "@decoder.smf"]),
 }
 
 
@@ -119,6 +125,9 @@ def compile_fixture(compiler, out_dir, name):
     """Compiles FIXTURES[name] under `out_dir`; returns the plan's path."""
     corpus, flags = FIXTURES[name]
     out = os.path.join(out_dir, name)
+    # "@name" among the flags is a file of the fixture directory.
+    flags = [os.path.join(out_dir, f[1:]) if f.startswith("@") else f
+             for f in flags]
     cmd = [compiler, "--source", os.path.join(out_dir, "decoder.smf"),
            "--out", out, "--data-batch", str(BATCH), "--lora-rank", "4",
            "--no-embed"] + flags

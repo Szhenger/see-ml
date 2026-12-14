@@ -419,6 +419,8 @@ class MetalBackend final : public ExecutorBackend {
     return relaxed_executions_ + (cpu_ ? cpu_->relaxed_executions() : 0);
   }
   uint64_t fused_dispatches() const override { return lowrank_fused_; }
+  uint64_t cpu_resident_executions() const override { return cpu_resident_; }
+  uint64_t cpu_resident_drains() const override { return cpu_drains_; }
 
  private:
   const InstructionExtents* ExtentsOf(const up::UpdateInstruction& ins);
@@ -487,6 +489,9 @@ class MetalBackend final : public ExecutorBackend {
   // GEMMs EncodeRelaxedGemm took (F42) and tiled attention instructions
   // dispatched on the matrix-tile kernels (v20).
   uint64_t relaxed_executions_ = 0;
+  // Instructions Execute handed the CPU sub-backend, and the Flushes they
+  // forced on pending GPU work (cpu_resident_executions / _drains).
+  uint64_t cpu_resident_ = 0, cpu_drains_ = 0;
   id<MTLBuffer> bf16_scratch_ = nil;
   uint64_t bf16_scratch_bytes_ = 0;
   bool EncodeRelaxedGemm(up::OpCode op, const up::UpdateInstruction& ins,
@@ -2613,9 +2618,14 @@ std::expected<void, std::string> MetalBackend::Execute(
         !WithinKernelLimits(op, ins) || reads_source) {
       if (role >= 0)
         return std::unexpected("a fused low-rank pair fell to the CPU path");
-      // CPU-resident: wait for any pending GPU work it depends on.
-      if (ex && HazardWithPending(*ex))
+      // CPU-resident: wait for any pending GPU work it depends on. Both are
+      // counted (backend.h): what a step costs here is a drain of the
+      // pipeline, which no FLOP or byte count shows.
+      ++cpu_resident_;
+      if (ex && HazardWithPending(*ex)) {
+        ++cpu_drains_;
         if (auto r = Flush(); !r) return r;
+      }
       if (!profile_) return cpu_->Execute(ins, params);
       const auto t0 = std::chrono::steady_clock::now();
       auto r = cpu_->Execute(ins, params);
