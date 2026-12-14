@@ -192,26 +192,53 @@ struct InstructionProof {
   // "absent" (scale 1.0) and any written scale must be a finite positive
   // float — Execute() multiplies by it blindly, and a zero or NaN scale
   // would train on nothing, silently.
-  [[nodiscard]] std::expected<void, std::string> KlWordOk(uint64_t word) const {
+  // The ctx-kl pair (v28) carries the same word in out[1], under its name,
+  // and with no "absent": the compiler always writes T^2, so a v28 pair
+  // states its scale (`scale_required`) and a zero high word is refused,
+  // not read as 1.0 — the convenience stays the KL pair's (15 / 16).
+  [[nodiscard]] std::expected<void, std::string> KlWordOk(
+      uint64_t word, const char* family = "kl_distill",
+      bool scale_required = false) const {
     const float t = std::bit_cast<float>(static_cast<uint32_t>(word));
     if (!std::isfinite(t) || t < up::kKlTemperatureMin ||
         t > up::kKlTemperatureMax)
-      return diag::validating::Error(
-          std::string("kl_distill temperature must be a finite float in ") +
-          up::kKlTemperatureRangeText);
+      return diag::validating::Error(std::string(family) +
+                                     " temperature must be a finite float in " +
+                                     up::kKlTemperatureRangeText);
     const uint64_t hi = up::HighWord(word);
     if (plan_version < up::kSeeuKlScaleVersion) {
       if (hi != 0)
         return diag::validating::Error(
-            "kl_distill carries a loss scale in a pre-v" +
+            std::string(family) + " carries a loss scale in a pre-v" +
             std::to_string(up::kSeeuKlScaleVersion) + " plan");
       return {};
     }
-    if (hi == 0) return {};
+    if (hi == 0) {
+      if (!scale_required) return {};
+      return diag::validating::Error(
+          std::string(family) +
+          " carries no loss scale: the high word must state it (opcode " +
+          std::to_string(ins.opcode) + ")");
+    }
     const float scale = std::bit_cast<float>(static_cast<uint32_t>(hi));
     if (!std::isfinite(scale) || scale <= 0.0f)
+      return diag::validating::Error(std::string(family) +
+                                     " loss scale must be a finite positive "
+                                     "float");
+    return {};
+  }
+  // The ctx-kl top-k (v28, out[2]): a whole word in [1, kCtxKlMaxK] — the
+  // kernels' per-row scratch holds kCtxKlMaxK ids — and at most the class
+  // count, as distinct ids of C classes are. The soft block it sizes is
+  // N * (2 + 2k) four-byte words, the label slot's extent.
+  [[nodiscard]] std::expected<void, std::string> CtxKlTopKOk(
+      uint64_t k, uint64_t classes) const {
+    if (up::HighWord(k) != 0 || k == 0 || k > up::kCtxKlMaxK || k > classes)
       return diag::validating::Error(
-          "kl_distill loss scale must be a finite positive float");
+          "ctx_kl top-k " + std::to_string(k) + " is not in [1, " +
+          std::to_string(up::kCtxKlMaxK) + "] and at most the " +
+          std::to_string(classes) + " classes (opcode " +
+          std::to_string(ins.opcode) + ")");
     return {};
   }
   // A clip threshold as f32 bits in a word's low half: finite and positive,
@@ -409,6 +436,12 @@ std::expected<void, std::string> InstructionProof::VersionOk() const {
     return diag::validating::Error(
         "8-bit moment opcode " + std::to_string(ins.opcode) + " in a pre-v" +
         std::to_string(up::kSeeuInt8MomentsVersion) + " plan");
+  if ((ins.opcode == static_cast<uint16_t>(up::OpCode::kCtxKlFwd) ||
+       ins.opcode == static_cast<uint16_t>(up::OpCode::kCtxKlBwd)) &&
+      plan_version < up::kSeeuCtxKlVersion)
+    return diag::validating::Error(
+        "context distillation opcode " + std::to_string(ins.opcode) +
+        " in a pre-v" + std::to_string(up::kSeeuCtxKlVersion) + " plan");
   if (ins.opcode == static_cast<uint16_t>(up::OpCode::kAccumulate) &&
       plan_version < up::kSeeuGradAccumVersion)
     return diag::validating::Error("accumulate opcode in a pre-v" +
@@ -634,6 +667,26 @@ std::expected<void, std::string> InstructionProof::Loss() {
         return Fail();
       if (auto r = KlWordOk(d1); !r) return r;
       return Disjoint();
+    case up::OpCode::kCtxKlFwd:
+    case up::OpCode::kCtxKlBwd: {
+      // v28: [N, C] logits (fwd) or q (bwd) read; the soft block — the
+      // label slot, N * (8 + 8k) bytes — read; the loss written (fwd) or
+      // the seed read (bwd); q (fwd) or dlogits (bwd) written at [N, C].
+      const bool fwd =
+          ins.opcode == static_cast<uint16_t>(up::OpCode::kCtxKlFwd);
+      uint64_t soft = 0;
+      if (!MulOk(up::HighWord(d0), up::LowWord(d0), &nc)) return Fail();
+      if (auto r = CtxKlTopKOk(d2, up::LowWord(d0)); !r) return r;
+      if (auto r = KlWordOk(d1, "ctx_kl", /*scale_required=*/true); !r)
+        return r;
+      if (!MulOk(up::HighWord(d0), up::CtxKlSoftWords(d2), &soft))
+        return Fail();
+      if (!RefOk(ins.in[0], nc, false) ||
+          !RefOkW(ins.in[1], soft, false, sizeof(int32_t)) ||
+          !RefOk(ins.in[2], 1, fwd) || !RefOk(ins.in[3], nc, true))
+        return Fail();
+      return Disjoint();
+    }
     default:
       break;
   }
@@ -950,6 +1003,9 @@ std::expected<void, std::string> InstructionProof::Run() {
     case up::OpCode::kKLDistillFwd:
       return Loss();
     case up::OpCode::kKLDistillBwd:
+      return Loss();
+    case up::OpCode::kCtxKlFwd:
+    case up::OpCode::kCtxKlBwd:
       return Loss();
     case up::OpCode::kSgdStep:
       return OptimizerStep();

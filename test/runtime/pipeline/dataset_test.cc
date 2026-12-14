@@ -1,13 +1,17 @@
 // =============================================================================
 // SDS dataset tests: in-memory construction, batch feeding with wraparound,
-// class-label validation, file round-trips, and rejection of malformed files.
+// class-label validation, file round-trips, and rejection of malformed files
+// — and SDS v4's soft labels: their rules, their round trip, the block
+// FillBatch stages, and the copiers that carry it.
 // =============================================================================
 
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <optional>
 #include <string>
 #include <vector>
@@ -652,6 +656,537 @@ TEST(Dataset, TheLabelEntropyIsAnInputBlindPredictorsLoss) {
   ASSERT_OK_AND_ASSIGN(Dataset dense,
                        Dataset::FromMemory({1, 2}, {}, 2, 1, 0, 0));
   EXPECT_FALSE(dense.LabelEntropyNats().has_value());
+}
+
+// =============================================================================
+// SDS v4: a teacher's soft labels (context distillation)
+// =============================================================================
+
+using seeml::update_rt::SoftLabels;
+
+constexpr uint32_t kTwoBits = 0x40000000u;  // 2.0f: the teacher's temperature
+
+// The soft fixture, value by value: record r's ids are r*10 + j; position
+// s's teacher ids 100r + 10s + j; its probabilities 1/2, then x/128,
+// x/256, ... (x = r*seq + s + 1), and the rest what they leave — dyadic,
+// so each position sums to exactly 1, and non-increasing, as writers emit.
+int32_t TokenAt(uint64_t r, uint64_t j) {
+  return static_cast<int32_t>(r * 10 + j);
+}
+int32_t TeacherId(uint64_t r, uint64_t s, uint64_t j) {
+  return static_cast<int32_t>(100 * r + 10 * s + j);
+}
+float TeacherProb(uint64_t r, uint64_t s, uint64_t j, uint64_t seq) {
+  if (j == 0) return 0.5f;
+  return std::ldexp(static_cast<float>(r * seq + s + 1),
+                    -6 - static_cast<int>(j));
+}
+
+std::vector<int32_t> SoftTokens(uint64_t records, uint64_t seq) {
+  std::vector<int32_t> tokens;
+  for (uint64_t r = 0; r < records; ++r)
+    for (uint64_t j = 0; j <= seq; ++j) tokens.push_back(TokenAt(r, j));
+  return tokens;
+}
+
+SoftLabels SoftFixture(uint64_t records, uint64_t seq, uint32_t k) {
+  SoftLabels soft;
+  soft.k = k;
+  soft.temperature_bits = kTwoBits;
+  for (uint64_t r = 0; r < records; ++r)
+    for (uint64_t s = 0; s < seq; ++s) {
+      float left = 1.0f;
+      for (uint64_t j = 0; j < k; ++j) {
+        soft.ids.push_back(TeacherId(r, s, j));
+        soft.probs.push_back(TeacherProb(r, s, j, seq));
+        left -= soft.probs.back();
+      }
+      soft.rest.push_back(left);
+    }
+  return soft;
+}
+
+std::expected<Dataset, std::string> SoftCorpus(uint64_t records, uint64_t seq,
+                                               uint32_t k,
+                                               uint64_t tokenizer_hash = 0) {
+  return Dataset::FromTokens(SoftTokens(records, seq), records, seq, {},
+                             tokenizer_hash, SoftFixture(records, seq, k));
+}
+
+/// `soft` over SoftTokens, written as given by the format's one writer —
+/// which validates nothing, so a fault survives to the reader.
+std::vector<uint8_t> SoftFileBytes(uint64_t records, uint64_t seq,
+                                   const SoftLabels& soft) {
+  const std::vector<int32_t> tokens = SoftTokens(records, seq);
+  std::vector<uint8_t> out;
+  seeml::update::WriteSdsTokenCorpus(
+      [&](const void* p, size_t n) {
+    const auto* b = static_cast<const uint8_t*>(p);
+    out.insert(out.end(), b, b + n);
+  }, records, seq, /*tokenizer_hash=*/0, /*masked=*/false, tokens.data(),
+      nullptr,
+      {soft.k, soft.temperature_bits, soft.ids.data(), soft.probs.data(),
+       soft.rest.data()});
+  return out;
+}
+
+std::vector<uint8_t> ReadFile(const std::string& path) {
+  std::ifstream f(path, std::ios::binary);
+  return {std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>()};
+}
+
+template <typename T>
+T ValueAt(const std::vector<uint8_t>& bytes, uint64_t at) {
+  T v;
+  std::memcpy(&v, bytes.data() + at, sizeof(v));
+  return v;
+}
+
+template <typename T>
+void PokeAt(std::vector<uint8_t>& bytes, uint64_t at, T v) {
+  std::memcpy(bytes.data() + at, &v, sizeof(v));
+}
+
+TEST(DatasetSoft, AV4CorpusRoundTripsByteForByte) {
+  // Write -> load -> save: the same bytes. The header is v4 with the
+  // soft-label flag, k and the temperature's bits in the tail's two words;
+  // each record is its ids, then the teacher's ids, probabilities and rest,
+  // position-major.
+  constexpr uint64_t kRecords = 3, kSeq = 3;
+  constexpr uint32_t kK = 2;
+  ASSERT_OK_AND_ASSIGN(Dataset d, SoftCorpus(kRecords, kSeq, kK, 0xC0FFEE));
+  EXPECT_TRUE(d.soft_labels());
+  EXPECT_EQ(d.soft_k(), kK);
+  EXPECT_EQ(d.soft_temperature_bits(), kTwoBits);
+  EXPECT_FALSE(d.masked());
+  ScopedTempDir dir;
+  const std::string path = dir.File("soft.sds");
+  ASSERT_OK(d.SaveToFile(path));
+  const std::vector<uint8_t> written = ReadFile(path);
+  const uint64_t record =
+      4 * (kSeq + 1) + seeml::update::SdsSoftBytes(kSeq, kK);
+  ASSERT_EQ(written.size(), 64 + kRecords * record);
+  EXPECT_EQ(ValueAt<uint32_t>(written, 4), 4u);
+  EXPECT_EQ(ValueAt<uint64_t>(written, 40), uint64_t{0xC0FFEE});
+  EXPECT_EQ(ValueAt<uint32_t>(written, 48),
+            seeml::update_rt::kSdsFlagSoftLabels);
+  EXPECT_EQ(ValueAt<uint32_t>(written, 52), kK);
+  EXPECT_EQ(ValueAt<uint64_t>(written, 56), uint64_t{kTwoBits});
+  for (uint64_t r = 0; r < kRecords; ++r) {
+    const uint64_t at = 64 + r * record, block = at + 4 * (kSeq + 1);
+    for (uint64_t j = 0; j <= kSeq; ++j)
+      EXPECT_EQ(ValueAt<int32_t>(written, at + 4 * j), TokenAt(r, j));
+    for (uint64_t s = 0; s < kSeq; ++s) {
+      float left = 1.0f;
+      for (uint64_t j = 0; j < kK; ++j) {
+        const uint64_t slot = 4 * (s * kK + j);
+        EXPECT_EQ(ValueAt<int32_t>(written, block + slot), TeacherId(r, s, j));
+        EXPECT_EQ(ValueAt<float>(written, block + 4 * kSeq * kK + slot),
+                  TeacherProb(r, s, j, kSeq));
+        left -= TeacherProb(r, s, j, kSeq);
+      }
+      EXPECT_EQ(ValueAt<float>(written, block + 8 * kSeq * kK + 4 * s), left);
+    }
+  }
+  ASSERT_OK_AND_ASSIGN(Dataset loaded, Dataset::LoadFromFile(path));
+  EXPECT_EQ(loaded.soft_k(), kK);
+  EXPECT_EQ(loaded.soft_temperature_bits(), kTwoBits);
+  EXPECT_EQ(loaded.tokenizer_hash(), uint64_t{0xC0FFEE});
+  EXPECT_EQ(loaded.content_hash(),
+            seeml::update::ContentHash64(written.data(), written.size()));
+  const std::string again = dir.File("again.sds");
+  ASSERT_OK(loaded.SaveToFile(again));
+  EXPECT_TRUE(ReadFile(again) == written);
+}
+
+TEST(DatasetSoft, FillBatchStagesTheTeacherBlockAsStructureOfArrays) {
+  // A label slot of N * (8 + 8k) bytes (label_kind 3) receives, over the
+  // batch's N rows: i32 labels[N], i32 ids[N*k], f32 probs[N*k], f32
+  // rest[N]. Two records of three positions: row n = r*3 + s.
+  constexpr uint64_t kSeq = 3, kN = 2 * kSeq;
+  constexpr uint32_t kK = 2;
+  ASSERT_OK_AND_ASSIGN(Dataset d, SoftCorpus(3, kSeq, kK));
+  std::vector<int32_t> in(kN);
+  std::vector<uint8_t> slot(kN * (8 + 8 * kK), 0xAB);
+  auto check = [&](uint64_t row0, uint64_t r) {
+    for (uint64_t s = 0; s < kSeq; ++s) {
+      const uint64_t n = row0 + s;
+      EXPECT_EQ(in[n], TokenAt(r, s));
+      EXPECT_EQ(ValueAt<int32_t>(slot, 4 * n), TokenAt(r, s + 1));
+      float left = 1.0f;
+      for (uint64_t j = 0; j < kK; ++j) {
+        const uint64_t nj = n * kK + j;
+        EXPECT_EQ(ValueAt<int32_t>(slot, 4 * kN + 4 * nj), TeacherId(r, s, j));
+        EXPECT_EQ(ValueAt<float>(slot, 4 * kN + 4 * kN * kK + 4 * nj),
+                  TeacherProb(r, s, j, kSeq));
+        left -= TeacherProb(r, s, j, kSeq);
+      }
+      EXPECT_EQ(ValueAt<float>(slot, 4 * kN + 8 * kN * kK + 4 * n), left);
+    }
+  };
+  d.FillBatch(kN, reinterpret_cast<float*>(in.data()), slot.data(),
+              slot.size());
+  check(0, 0);
+  check(kSeq, 1);
+  // The next batch wraps: record 2, then record 0 again.
+  d.FillBatch(kN, reinterpret_cast<float*>(in.data()), slot.data(),
+              slot.size());
+  check(0, 2);
+  check(kSeq, 0);
+  // Shuffled serving moves each record's block with its ids.
+  d.EnableShuffle(3);
+  for (int batch = 0; batch < 3; ++batch) {
+    d.FillBatch(kN, reinterpret_cast<float*>(in.data()), slot.data(),
+                slot.size());
+    check(0, static_cast<uint64_t>(in[0] / 10));
+    check(kSeq, static_cast<uint64_t>(in[kSeq] / 10));
+  }
+  // A slot of any other size receives the labels alone, as before: the
+  // bytes after them are not touched.
+  d.Rewind();
+  std::vector<uint8_t> plain(kN * 4 + 8, 0xCD);
+  d.FillBatch(kN, reinterpret_cast<float*>(in.data()), plain.data(), kN * 4);
+  for (uint64_t n = 0; n < kN; ++n)
+    EXPECT_EQ(ValueAt<int32_t>(plain, 4 * n), in[n] + 1);
+  for (uint64_t b = kN * 4; b < plain.size(); ++b) EXPECT_EQ(plain[b], 0xCD);
+  d.FillBatch(kN, reinterpret_cast<float*>(in.data()), plain.data());
+  for (uint64_t b = kN * 4; b < plain.size(); ++b) EXPECT_EQ(plain[b], 0xCD);
+}
+
+TEST(DatasetSoft, EveryValueRuleIsRefusedByRecordAndPosition) {
+  // SDS v4's per-position rules, refused in memory (FromTokens) and on
+  // disk (LoadFromFile) with one message naming record and position. Each
+  // fixture breaks one rule: the needle is that rule's own words.
+  constexpr uint64_t kRecords = 3, kSeq = 3;
+  constexpr uint32_t kK = 2;
+  ScopedTempDir dir;
+  const std::string path = dir.File("fault.sds");
+  auto refused = [&](const std::string& needle, auto&& fault) {
+    SoftLabels soft = SoftFixture(kRecords, kSeq, kK);
+    fault(soft);
+    WriteBytes(path, SoftFileBytes(kRecords, kSeq, soft));
+    EXPECT_ERROR_CONTAINS(Dataset::LoadFromFile(path), needle);
+    EXPECT_ERROR_CONTAINS(
+        Dataset::FromTokens(SoftTokens(kRecords, kSeq), kRecords, kSeq, {}, 0,
+                            std::move(soft)),
+        needle);
+  };
+  auto at = [&](uint64_t r, uint64_t s, uint64_t j = 0) {
+    return static_cast<size_t>((r * kSeq + s) * kK + j);
+  };
+  refused("record 1, position 2: teacher id -3 is negative",
+          [&](SoftLabels& s) { s.ids[at(1, 2, 1)] = -3; });
+  refused("record 1, position 0: teacher id 100 appears twice",
+          [&](SoftLabels& s) { s.ids[at(1, 0, 1)] = s.ids[at(1, 0, 0)]; });
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  const float inf = std::numeric_limits<float>::infinity();
+  refused("record 2, position 1: teacher probability nan (slot 0)",
+          [&](SoftLabels& s) { s.probs[at(2, 1, 0)] = nan; });
+  refused("record 0, position 0: teacher probability inf (slot 1)",
+          [&](SoftLabels& s) { s.probs[at(0, 0, 1)] = inf; });
+  refused("record 0, position 2: teacher probability 1.5 (slot 0)",
+          [&](SoftLabels& s) { s.probs[at(0, 2, 0)] = 1.5f; });
+  refused("record 2, position 2: teacher probability -0.25 (slot 1)",
+          [&](SoftLabels& s) { s.probs[at(2, 2, 1)] = -0.25f; });
+  refused("record 1, position 1: rest mass nan is not in [0, 1]",
+          [&](SoftLabels& s) { s.rest[1 * kSeq + 1] = nan; });
+  refused("record 0, position 0: rest mass -0.125 is not in [0, 1]",
+          [&](SoftLabels& s) { s.rest[0] = -0.125f; });
+  refused("record 2, position 0: rest mass 1.5 is not in [0, 1]",
+          [&](SoftLabels& s) { s.rest[2 * kSeq] = 1.5f; });
+  // The sum: within (k + 2) * 2^-22 = 2^-20 of 1 (k = 2). The rest at
+  // record 0, position 1 is 62/128; one more 2^-25 past the bound fails.
+  const float rest01 = 62.0f / 128.0f;
+  refused(
+      "record 0, position 1: the teacher's probabilities and rest mass "
+      "sum to 1.0000009834766388, not 1",
+      [&](SoftLabels& s) {
+    s.rest[1] = rest01 + std::ldexp(1.0f, -20) + std::ldexp(1.0f, -25);
+  });
+  refused(
+      "record 0, position 1: the teacher's probabilities and rest mass "
+      "sum to 0.99999901652336121, not 1",
+      [&](SoftLabels& s) {
+    s.rest[1] = rest01 - std::ldexp(1.0f, -20) - std::ldexp(1.0f, -25);
+  });
+}
+
+TEST(DatasetSoft, TheSumToleranceIsInclusiveAndTheFixtureIsWhole) {
+  // The other side of the rules above: the fixture loads on both paths,
+  // and a sum exactly (k + 2) * 2^-22 from 1, either way, is accepted.
+  constexpr uint64_t kRecords = 3, kSeq = 3;
+  ScopedTempDir dir;
+  const std::string path = dir.File("edge.sds");
+  for (const float off :
+       {0.0f, std::ldexp(1.0f, -20), -std::ldexp(1.0f, -20)}) {
+    SoftLabels soft = SoftFixture(kRecords, kSeq, 2);
+    ASSERT_EQ(soft.rest[1], 62.0f / 128.0f);
+    soft.rest[1] += off;
+    WriteBytes(path, SoftFileBytes(kRecords, kSeq, soft));
+    EXPECT_OK(Dataset::LoadFromFile(path));
+    EXPECT_OK(Dataset::FromTokens(SoftTokens(kRecords, kSeq), kRecords, kSeq,
+                                  {}, 0, std::move(soft)));
+  }
+}
+
+TEST(DatasetSoft, EveryHeaderRuleIsRefused) {
+  // The v4 tail and the corpus kind: k in [1, 256], the temperature's bits
+  // finite and in [1e-3, 1e3] with the word's high half zero, the
+  // soft-label flag required and never beside the mask, soft labels on
+  // token records alone; v3 keeps the words zero and the flag unknown; the
+  // records fill the file exactly. Poked into a whole file's bytes.
+  constexpr uint64_t kRecords = 3, kSeq = 3;
+  ScopedTempDir dir;
+  const std::string path = dir.File("header.sds");
+  const std::vector<uint8_t> whole =
+      SoftFileBytes(kRecords, kSeq, SoftFixture(kRecords, kSeq, 2));
+  WriteBytes(path, whole);
+  ASSERT_OK(Dataset::LoadFromFile(path));
+  auto refused = [&](const std::string& needle, auto&& poke) {
+    std::vector<uint8_t> bytes = whole;
+    poke(bytes);
+    WriteBytes(path, bytes);
+    EXPECT_ERROR_CONTAINS(Dataset::LoadFromFile(path), needle);
+  };
+  const auto bits = [](float t) { return std::bit_cast<uint32_t>(t); };
+  for (const uint32_t k : {0u, 257u})
+    refused("soft_k is outside [1, 256]",
+            [&](auto& b) { PokeAt<uint32_t>(b, 52, k); });
+  for (const float t :
+       {0.0f, 9e-4f, 1001.0f, -2.0f, std::numeric_limits<float>::infinity(),
+        std::numeric_limits<float>::quiet_NaN()})
+    refused("temperature is not a finite value in [1e-3, 1e3]",
+            [&](auto& b) { PokeAt<uint64_t>(b, 56, bits(t)); });
+  refused("high half of the soft temperature word", [&](auto& b) {
+    PokeAt<uint64_t>(b, 56, (uint64_t{1} << 32) | kTwoBits);
+  });
+  refused("must carry the soft-label flag",
+          [&](auto& b) { PokeAt<uint32_t>(b, 48, 0); });
+  refused("unknown SDS flags",
+          [&](auto& b) { PokeAt<uint32_t>(b, 48, (1u << 1) | (1u << 2)); });
+  refused("a soft-labelled corpus carries no loss mask (not yet)",
+          [&](auto& b) { PokeAt<uint32_t>(b, 48, 3); });
+  refused("soft labels need token records",
+          [&](auto& b) { PokeAt<uint32_t>(b, 28, 0); });
+  // v3 knows neither the flag nor a meaning for the words.
+  refused("unknown SDS flags", [&](auto& b) {
+    PokeAt<uint32_t>(b, 4, 3);
+    PokeAt<uint32_t>(b, 52, 0);
+    PokeAt<uint64_t>(b, 56, 0);
+  });
+  refused("reserved SDS header words are not zero", [&](auto& b) {
+    PokeAt<uint32_t>(b, 4, 3);
+    PokeAt<uint32_t>(b, 48, 0);
+  });
+  // The exact fill: a trailing byte, a missing one.
+  refused("1 trailing byte(s)", [&](auto& b) { b.push_back(0); });
+  refused("sample section exceeds file size", [&](auto& b) { b.pop_back(); });
+  // The temperature's range is inclusive at both ends.
+  for (const float t : {1e-3f, 1e3f}) {
+    std::vector<uint8_t> edge = whole;
+    PokeAt<uint64_t>(edge, 56, bits(t));
+    WriteBytes(path, edge);
+    EXPECT_OK(Dataset::LoadFromFile(path));
+  }
+  // In memory: the same header rules, the size, the mask, a stray block.
+  auto from = [&](SoftLabels soft, std::vector<uint8_t> mask = {}) {
+    return Dataset::FromTokens(SoftTokens(kRecords, kSeq), kRecords, kSeq,
+                               std::move(mask), 0, std::move(soft));
+  };
+  SoftLabels soft = SoftFixture(kRecords, kSeq, 2);
+  soft.k = 257;
+  EXPECT_ERROR_CONTAINS(from(soft), "soft_k is outside [1, 256]");
+  soft = SoftFixture(kRecords, kSeq, 2);
+  soft.temperature_bits = bits(0.0f);
+  EXPECT_ERROR_CONTAINS(from(soft), "temperature is not a finite value");
+  // One extra element in each array: a reader that skipped a size check
+  // would read only what it expects, so the refusal is all that can fail.
+  soft = SoftFixture(kRecords, kSeq, 2);
+  soft.ids.push_back(7);
+  EXPECT_ERROR_CONTAINS(from(soft), "soft label buffer size mismatch");
+  soft = SoftFixture(kRecords, kSeq, 2);
+  soft.probs.push_back(0.0f);
+  EXPECT_ERROR_CONTAINS(from(soft), "soft label buffer size mismatch");
+  soft = SoftFixture(kRecords, kSeq, 2);
+  soft.rest.push_back(0.0f);
+  EXPECT_ERROR_CONTAINS(from(soft), "soft label buffer size mismatch");
+  EXPECT_ERROR_CONTAINS(
+      from(SoftFixture(kRecords, kSeq, 2), std::vector<uint8_t>(9, 1)),
+      "a soft-labelled corpus carries no loss mask (not yet)");
+  soft = SoftFixture(kRecords, kSeq, 2);
+  soft.k = 0;
+  EXPECT_ERROR_CONTAINS(from(soft), "soft label arrays without a soft_k");
+}
+
+TEST(DatasetSoft, KsRangeIsInclusiveAtBothEnds) {
+  // k = 1 and k = kSdsSoftKMax (256) are corpora, in memory and on disk:
+  // one record of one position, every id distinct, the mass split evenly
+  // and nothing left over.
+  ScopedTempDir dir;
+  const std::string path = dir.File("k.sds");
+  for (const uint32_t k : {1u, seeml::update_rt::kSdsSoftKMax}) {
+    SoftLabels soft;
+    soft.k = k;
+    soft.temperature_bits = kTwoBits;
+    for (uint32_t j = 0; j < k; ++j) {
+      soft.ids.push_back(static_cast<int32_t>(j));
+      soft.probs.push_back(1.0f / static_cast<float>(k));  // 2^-8 at 256
+    }
+    soft.rest.push_back(0.0f);
+    WriteBytes(path, SoftFileBytes(1, 1, soft));
+    auto loaded = Dataset::LoadFromFile(path);
+    ASSERT_OK(loaded);
+    EXPECT_EQ(loaded->soft_k(), k);
+    auto built = Dataset::FromTokens(SoftTokens(1, 1), 1, 1, {}, 0, soft);
+    ASSERT_OK(built);
+    EXPECT_EQ(built->soft_k(), k);
+  }
+}
+
+TEST(DatasetSoft, TheCopiersCarryTheBlock) {
+  // Both splits move each record's teacher block with its ids; either half
+  // saves as v4 again. Twins compare the ids alone (a teacher block is a
+  // function of them).
+  constexpr uint64_t kSeq = 3;
+  constexpr uint32_t kK = 2;
+  const uint64_t slot_bytes = kSeq * (8 + 8 * kK);
+  auto served = [&](Dataset& d, uint64_t r) {
+    // One record's rows, checked against record r of the fixture.
+    std::vector<int32_t> in(kSeq);
+    std::vector<uint8_t> slot(slot_bytes);
+    d.FillBatch(kSeq, reinterpret_cast<float*>(in.data()), slot.data(),
+                slot.size());
+    for (uint64_t s = 0; s < kSeq; ++s) {
+      EXPECT_EQ(in[s], TokenAt(r, s));
+      for (uint64_t j = 0; j < kK; ++j) {
+        const uint64_t sj = s * kK + j;
+        EXPECT_EQ(ValueAt<int32_t>(slot, 4 * kSeq + 4 * sj),
+                  TeacherId(r, s, j));
+        EXPECT_EQ(ValueAt<float>(slot, 4 * kSeq + 4 * kSeq * kK + 4 * sj),
+                  TeacherProb(r, s, j, kSeq));
+      }
+    }
+  };
+  ASSERT_OK_AND_ASSIGN(Dataset tail_split, SoftCorpus(3, kSeq, kK));
+  ASSERT_OK_AND_ASSIGN(Dataset tail, tail_split.SplitValidation(0.34));
+  EXPECT_EQ(tail.num_samples(), 1u);
+  EXPECT_EQ(tail.soft_k(), kK);
+  EXPECT_EQ(tail.soft_temperature_bits(), kTwoBits);
+  served(tail, 2);
+  served(tail_split, 0);
+  served(tail_split, 1);
+
+  ASSERT_OK_AND_ASSIGN(Dataset named_split, SoftCorpus(4, kSeq, kK));
+  ASSERT_OK_AND_ASSIGN(Dataset held, named_split.SplitHeldOut({0, 2}, 0x5));
+  EXPECT_EQ(held.soft_k(), kK);
+  EXPECT_EQ(held.soft_temperature_bits(), kTwoBits);
+  served(held, 0);
+  served(held, 2);
+  served(named_split, 1);
+  served(named_split, 3);
+  ScopedTempDir dir;
+  const std::string path = dir.File("held.sds");
+  ASSERT_OK(held.SaveToFile(path));
+  ASSERT_OK_AND_ASSIGN(Dataset reloaded, Dataset::LoadFromFile(path));
+  EXPECT_EQ(reloaded.soft_k(), kK);
+  served(reloaded, 0);
+  served(reloaded, 2);
+
+  // Records 0 and 2 share their ids, not their teacher blocks: twins.
+  std::vector<int32_t> tokens = SoftTokens(3, kSeq);
+  for (uint64_t j = 0; j <= kSeq; ++j)
+    tokens[2 * (kSeq + 1) + j] = TokenAt(0, j);
+  ASSERT_OK_AND_ASSIGN(
+      Dataset twins,
+      Dataset::FromTokens(tokens, 3, kSeq, {}, 0, SoftFixture(3, kSeq, kK)));
+  EXPECT_EQ(twins.HeldOutTwins({2}), 1u);
+  EXPECT_EQ(twins.HeldOutTwins({1}), 0u);
+}
+
+TEST(DatasetSoft, ValidateSoftLabelsBoundsTheIdsAndTheRestExactly) {
+  // The feeder contract's value half (VerifyFeederContract): every teacher
+  // id below the bound, and with rest_is_zero every rest exactly 0. The
+  // verdict is cached, and re-proven after a split.
+  ASSERT_OK_AND_ASSIGN(Dataset d, SoftCorpus(3, 3, 2));  // ids up to 221
+  EXPECT_OK(d.ValidateSoftLabels(222, false));
+  EXPECT_OK(d.ValidateSoftLabels(0, false));  // no bound
+  EXPECT_ERROR_CONTAINS(
+      d.ValidateSoftLabels(221, false),
+      "teacher id 221 at record 2, position 2 outside [0, 221)");
+  EXPECT_ERROR_CONTAINS(
+      d.ValidateSoftLabels(100, false),
+      "teacher id 100 at record 1, position 0 outside [0, 100)");
+  EXPECT_ERROR_CONTAINS(
+      d.ValidateSoftLabels(0, true),
+      "the teacher kept all 2 classes, which leaves no rest mass, but record "
+      "0, position 0 carries 0.4921875");
+  ASSERT_OK_AND_ASSIGN(Dataset tail, d.SplitValidation(0.34));  // record 2
+  EXPECT_OK(d.ValidateSoftLabels(200, false));
+  EXPECT_ERROR_CONTAINS(tail.ValidateSoftLabels(200, false), "teacher id 200");
+  // A teacher that kept every class leaves exactly 0.
+  SoftLabels all = SoftFixture(1, 2, 2);
+  for (uint64_t s = 0; s < 2; ++s) {
+    all.probs[s * 2 + 1] = 0.5f;
+    all.rest[s] = 0.0f;
+  }
+  ASSERT_OK_AND_ASSIGN(Dataset full,
+                       Dataset::FromTokens(SoftTokens(1, 2), 1, 2, {}, 0, all));
+  EXPECT_OK(full.ValidateSoftLabels(0, true));
+  // Without soft labels there is nothing to bound.
+  ASSERT_OK_AND_ASSIGN(Dataset plain,
+                       Dataset::FromTokens(SoftTokens(1, 2), 1, 2));
+  EXPECT_OK(plain.ValidateSoftLabels(1, true));
+  EXPECT_FALSE(plain.soft_labels());
+  EXPECT_EQ(plain.soft_k(), 0u);
+  EXPECT_EQ(plain.soft_temperature_bits(), 0u);
+}
+
+TEST(DatasetFormats, EarlierVersionsLoadAndSaveByteIdentical) {
+  // v1 (class and dense feature rows), v2 (token records), v3 (a masked
+  // corpus) and v4: the fuzz seeds, written by test/fuzz/make_seeds.py from
+  // integers — another writer than this one — load and save back to the
+  // very bytes. And v3's two other forms written here: an unmasked token
+  // corpus naming its tokenizer, and feature rows naming one.
+  ScopedTempDir dir;
+  const std::string in = dir.File("in.sds"), out = dir.File("out.sds");
+  auto round_trip = [&](const std::vector<uint8_t>& bytes, const char* what) {
+    WriteBytes(in, bytes);
+    auto loaded = Dataset::LoadFromFile(in);
+    if (!loaded) {
+      ADD_FAILURE(std::string(what) + ": " + loaded.error());
+      return;
+    }
+    if (auto ok = loaded->SaveToFile(out); !ok) {
+      ADD_FAILURE(std::string(what) + ": " + ok.error());
+      return;
+    }
+    if (ReadFile(out) != bytes)
+      ADD_FAILURE(std::string(what) + ": bytes moved");
+  };
+  const std::string seeds = seeml::testing::RepoRoot() + "/test/fuzz/seeds/";
+  for (const char* seed : {"sds-class", "sds-dense", "sds-tokens", "sds-masked",
+                           "sds-segments", "sds-soft"}) {
+    std::vector<uint8_t> bytes = ReadFile(seeds + seed);
+    ASSERT_GT(bytes.size(), size_t{40});
+    bytes.erase(bytes.begin());  // the fuzz harness's arm selector
+    round_trip(bytes, seed);
+  }
+  EXPECT_EQ(ValueAt<uint32_t>(ReadFile(seeds + "sds-class"), 5), 1u);
+  EXPECT_EQ(ValueAt<uint32_t>(ReadFile(seeds + "sds-tokens"), 5), 2u);
+  EXPECT_EQ(ValueAt<uint32_t>(ReadFile(seeds + "sds-masked"), 5), 3u);
+  EXPECT_EQ(ValueAt<uint32_t>(ReadFile(seeds + "sds-soft"), 5), 4u);
+  ASSERT_OK_AND_ASSIGN(Dataset named,
+                       Dataset::FromTokens(SoftTokens(2, 3), 2, 3, {}, 0xFEED));
+  ASSERT_OK(named.SaveToFile(out));
+  const std::vector<uint8_t> named_bytes = ReadFile(out);
+  EXPECT_EQ(ValueAt<uint32_t>(named_bytes, 4), 3u);
+  round_trip(named_bytes, "v3 tokens with a tokenizer");
+  ASSERT_OK_AND_ASSIGN(Dataset rows, TinyClassDataset());
+  rows.set_tokenizer_hash(0xBEEF);
+  ASSERT_OK(rows.SaveToFile(out));
+  const std::vector<uint8_t> rows_bytes = ReadFile(out);
+  EXPECT_EQ(ValueAt<uint32_t>(rows_bytes, 4), 3u);
+  round_trip(rows_bytes, "v3 feature rows with a tokenizer");
 }
 
 }  // namespace

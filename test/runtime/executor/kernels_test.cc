@@ -557,6 +557,393 @@ TEST(KLDistill, ScaledGradientMatchesFiniteDifferences) {
   }
 }
 
+// --- Context distillation: the bucket KL (plan v28) ---------------------------------
+
+// The kernel's operands over a block: the label slot it reads, as staged.
+struct CtxKlCase {
+  seeml::testing::SoftTeacherBlock block;
+  std::vector<uint8_t> slot;
+  std::vector<float> logits;
+  k::SoftTeacher soft() const {
+    return k::SoftTeacherAt(slot.data(), block.rows, block.k);
+  }
+};
+CtxKlCase MakeCtxKlCase(uint64_t N, uint64_t C, uint64_t k, uint64_t seed,
+                        float spread = 2.0f) {
+  CtxKlCase c{seeml::testing::MakeSoftTeacher(N, C, k, seed, spread), {}, {}};
+  c.slot = c.block.Slot();
+  c.logits = RandnVector(N * C, seed + 1000, 1.5f);
+  return c;
+}
+
+// The objective (docs/compiler.md, "Context distillation") in f64, from
+// the scaled logits the kernel defines (z * (1/T),
+// rounded to f32 as RowSoftmax rounds them): the mean bracket times the
+// scale, and the gradient seed * scale * (q - p*) / (N*T).
+struct CtxKlReference {
+  double loss = 0.0;
+  std::vector<double> grad;
+};
+CtxKlReference ReferenceCtxKl(const CtxKlCase& c, float T, float scale,
+                              float seed = 1.0f) {
+  const auto& b = c.block;
+  const size_t N = b.rows, C = b.classes, K = b.k;
+  const float inv_T = 1.0f / T;
+  CtxKlReference ref;
+  ref.grad.resize(N * C);
+  double total = 0.0;
+  for (size_t n = 0; n < N; ++n) {
+    std::vector<double> x(C), q(C);
+    double max = -INFINITY;
+    for (size_t i = 0; i < C; ++i)
+      max = std::max(max,
+                     x[i] = static_cast<double>(c.logits[n * C + i] * inv_T));
+    double sum = 0.0;
+    for (size_t i = 0; i < C; ++i) sum += std::exp(x[i] - max);
+    const double lse = max + std::log(sum);
+    for (size_t i = 0; i < C; ++i) q[i] = std::exp(x[i] - lse);
+    std::vector<bool> in_k(C, false);
+    for (size_t j = 0; j < K; ++j) in_k[b.ids[n * K + j]] = true;
+    double q_rest = 0.0;
+    for (size_t i = 0; i < C; ++i)
+      if (!in_k[i]) q_rest += q[i];
+    double bracket = 0.0;
+    for (size_t j = 0; j < K; ++j) {
+      const double p = b.probs[n * K + j];
+      if (p > 0) bracket += p * (std::log(p) - (x[b.ids[n * K + j]] - lse));
+    }
+    const double r = b.rest[n];
+    if (r > 0) bracket += r * (std::log(r) - std::log(q_rest));
+    total += bracket;
+    const double g =
+        static_cast<double>(seed) * scale / (N * static_cast<double>(T));
+    for (size_t i = 0; i < C; ++i)
+      ref.grad[n * C + i] =
+          g * (q[i] - (r > 0 && !in_k[i] ? r * q[i] / q_rest : 0.0));
+    for (size_t j = 0; j < K; ++j)
+      ref.grad[n * C + b.ids[n * K + j]] =
+          g * (q[b.ids[n * K + j]] - static_cast<double>(b.probs[n * K + j]));
+  }
+  ref.loss = scale * total / static_cast<double>(N);
+  return ref;
+}
+
+TEST(CtxKl, MatchesAnF64ReferenceAcrossShapesAndTemperatures) {
+  // Random (N, C, k, T), a generic spread and a flat teacher (rest-heavy
+  // rows), k = 1 through k = C: the f32 kernels against the objective in f64,
+  // within the f32 rounding of the probabilities and the logits.
+  struct Shape {
+    size_t N, C, k;
+    float T, spread;
+  };
+  const Shape shapes[] = {{3, 7, 3, 2.0f, 2.0f},   {5, 11, 1, 1.0f, 2.0f},
+                          {4, 9, 9, 0.5f, 3.0f},   {2, 33, 4, 4.0f, 0.1f},
+                          {6, 64, 16, 1.0f, 1.0f}, {1, 5, 2, 1e-1f, 2.0f}};
+  uint64_t seed = 1;
+  for (const Shape& s : shapes) {
+    const CtxKlCase c = MakeCtxKlCase(s.N, s.C, s.k, seed++, s.spread);
+    const float scale = s.T * s.T;
+    std::vector<float> q(s.N * s.C), d(s.N * s.C);
+    float loss = 0.0f;
+    k::CtxKlFwd(c.logits.data(), c.soft(), &loss, q.data(), s.N, s.C, s.k, s.T,
+                scale);
+    const float seed_v = 0.75f;
+    k::CtxKlBwd(q.data(), c.soft(), &seed_v, d.data(), s.N, s.C, s.k, s.T,
+                scale);
+    const CtxKlReference ref = ReferenceCtxKl(c, s.T, scale, seed_v);
+    EXPECT_NEAR(loss, ref.loss, 1e-5 * std::max(1.0, std::fabs(ref.loss)));
+    double gmax = 0.0;
+    for (double g : ref.grad) gmax = std::max(gmax, std::fabs(g));
+    for (size_t i = 0; i < d.size(); ++i)
+      EXPECT_NEAR(d[i], ref.grad[i], 1e-6 + 1e-5 * gmax);
+    // The flat teacher's rows are rest-heavy: the rest term carries them.
+    if (s.spread < 0.5f)
+      for (float r : c.block.rest) EXPECT_GT(r, 0.5f);
+  }
+}
+
+TEST(CtxKl, WithKEqualToCAndNoRestItIsTheDenseKlPair) {
+  // With k = C the rest bucket is empty (r = 0) and the bucket KL
+  // is the dense KL of opcodes 15/16. q is RowSoftmax's, so it is
+  // KLDistillFwd's p_s bit for bit, and so is the backward; the loss reads
+  // log q off the logits rather than the rounded p_s, so it agrees within
+  // f32 rounding. The ids in class order and shuffled.
+  const size_t N = 4, C = 6;
+  for (const float T : {1.0f, 2.0f, 0.5f}) {
+    const std::vector<float> s_logits = RandnVector(N * C, 71, 2.0f);
+    const std::vector<float> t_logits = RandnVector(N * C, 72, 2.0f);
+    std::vector<float> p_s(N * C), p_t(N * C), dl_kl(N * C);
+    float kl = 0.0f;
+    const float scale = T * T, seed = 1.0f;
+    k::KLDistillFwd(s_logits.data(), t_logits.data(), &kl, p_s.data(),
+                    p_t.data(), N, C, T, scale);
+    k::KLDistillBwd(p_s.data(), p_t.data(), &seed, dl_kl.data(), N, C, T,
+                    scale);
+    for (const bool shuffled : {false, true}) {
+      seeml::testing::SoftTeacherBlock b;
+      b.rows = N;
+      b.classes = C;
+      b.k = C;
+      for (size_t n = 0; n < N; ++n) {
+        b.labels.push_back(0);
+        b.rest.push_back(0.0f);
+        for (size_t j = 0; j < C; ++j) {
+          const size_t c = shuffled ? (j * 5 + n) % C : j;  // 5 is prime to 6
+          b.ids.push_back(static_cast<int32_t>(c));
+          b.probs.push_back(p_t[n * C + c]);
+        }
+      }
+      const std::vector<uint8_t> slot = b.Slot();
+      const k::SoftTeacher soft = k::SoftTeacherAt(slot.data(), N, C);
+      std::vector<float> q(N * C), dl(N * C);
+      float loss = 0.0f;
+      k::CtxKlFwd(s_logits.data(), soft, &loss, q.data(), N, C, C, T, scale);
+      k::CtxKlBwd(q.data(), soft, &seed, dl.data(), N, C, C, T, scale);
+      EXPECT_EQ(std::memcmp(q.data(), p_s.data(), q.size() * 4), 0);
+      EXPECT_EQ(std::memcmp(dl.data(), dl_kl.data(), dl.size() * 4), 0);
+      EXPECT_NEAR(loss, kl, 2e-6 * std::max(1.0f, std::fabs(kl)));
+    }
+  }
+}
+
+TEST(CtxKl, GradientMatchesCentralDifferences) {
+  // d loss / d logit at T = 2 with the T^2 scale, central differences in
+  // double against the f32 pair — rows with rest mass, one whose teacher
+  // put no mass off its top-k (r = 0), and a top-k slot of probability 0.
+  const size_t N = 3, C = 7, K = 3;
+  CtxKlCase c = MakeCtxKlCase(N, C, K, 81);
+  c.block.probs[1 * K + 0] += c.block.rest[1];  // row 1: r = 0
+  c.block.rest[1] = 0.0f;
+  c.block.rest[2] += c.block.probs[2 * K + 2];  // row 2: a slot of p = 0
+  c.block.probs[2 * K + 2] = 0.0f;
+  c.slot = c.block.Slot();
+  const float T = 2.0f, scale = T * T, seed = 1.0f;
+  std::vector<float> q(N * C), d(N * C);
+  float loss = 0.0f;
+  k::CtxKlFwd(c.logits.data(), c.soft(), &loss, q.data(), N, C, K, T, scale);
+  k::CtxKlBwd(q.data(), c.soft(), &seed, d.data(), N, C, K, T, scale);
+  const float eps = 1e-2f;
+  for (size_t i = 0; i < N * C; ++i) {
+    const float saved = c.logits[i];
+    float plus = 0.0f, minus = 0.0f;
+    c.logits[i] = saved + eps;
+    k::CtxKlFwd(c.logits.data(), c.soft(), &plus, q.data(), N, C, K, T, scale);
+    c.logits[i] = saved - eps;
+    k::CtxKlFwd(c.logits.data(), c.soft(), &minus, q.data(), N, C, K, T, scale);
+    c.logits[i] = saved;
+    const double numeric = (static_cast<double>(plus) - minus) / (2.0 * eps);
+    EXPECT_NEAR(d[i], numeric, 2e-4);
+  }
+}
+
+TEST(CtxKl, EachRowsGradientSumsToZero) {
+  // sum_c (q_c - p*_c) = (1 - q_R) - (1 - r) + q_R - r = 0 for a valid block.
+  const size_t N = 5, C = 40, K = 6;
+  const CtxKlCase c = MakeCtxKlCase(N, C, K, 91);
+  const float T = 1.5f, scale = T * T, seed = 1.0f;
+  std::vector<float> q(N * C), d(N * C);
+  float loss = 0.0f;
+  k::CtxKlFwd(c.logits.data(), c.soft(), &loss, q.data(), N, C, K, T, scale);
+  k::CtxKlBwd(q.data(), c.soft(), &seed, d.data(), N, C, K, T, scale);
+  for (size_t n = 0; n < N; ++n) {
+    double sum = 0.0, mass = 0.0;
+    for (size_t i = 0; i < C; ++i) {
+      sum += d[n * C + i];
+      mass += std::fabs(d[n * C + i]);
+    }
+    EXPECT_GT(mass, 1e-3);
+    EXPECT_NEAR(sum, 0.0, 1e-6 * mass + 1e-7);
+  }
+}
+
+TEST(CtxKl, TheBucketKlIsNonNegativeBoundedByTheDenseKlAndZeroAtAMatch) {
+  // The objective's properties: L >= 0; L <= T^2 KL(P || Q) for the dense teacher
+  // P the block was cut from (chain rule), with equality when r = 0; L = 0
+  // (and the gradient 0) when the student's buckets are the teacher's.
+  const size_t N = 4, C = 12, K = 4;
+  const float T = 1.0f, scale = 1.0f, seed = 1.0f;
+  const CtxKlCase c = MakeCtxKlCase(N, C, K, 101);
+  std::vector<float> q(N * C), d(N * C);
+  float loss = 0.0f;
+  k::CtxKlFwd(c.logits.data(), c.soft(), &loss, q.data(), N, C, K, T, scale);
+  EXPECT_GT(loss, 0.0f);
+  double dense = 0.0;
+  for (size_t n = 0; n < N; ++n) {
+    double max = -INFINITY, sum = 0.0;
+    for (size_t i = 0; i < C; ++i)
+      max = std::max(max, static_cast<double>(c.logits[n * C + i]));
+    for (size_t i = 0; i < C; ++i)
+      sum += std::exp(static_cast<double>(c.logits[n * C + i]) - max);
+    for (size_t i = 0; i < C; ++i) {
+      const double p = c.block.dense[n * C + i];
+      const double log_q = c.logits[n * C + i] - max - std::log(sum);
+      dense += p * (std::log(p) - log_q);
+    }
+  }
+  dense /= N;
+  EXPECT_LT(loss, dense);
+  // The student as the teacher: logits whose softmax is the dense P give
+  // matching buckets — a loss and a gradient at f32 rounding.
+  std::vector<float> same(N * C);
+  for (size_t i = 0; i < N * C; ++i)
+    same[i] = static_cast<float>(std::log(c.block.dense[i]));
+  k::CtxKlFwd(same.data(), c.soft(), &loss, q.data(), N, C, K, T, scale);
+  EXPECT_NEAR(loss, 0.0f, 1e-6);
+  EXPECT_GE(loss, -1e-6f);
+  k::CtxKlBwd(q.data(), c.soft(), &seed, d.data(), N, C, K, T, scale);
+  for (float g : d) EXPECT_NEAR(g, 0.0f, 1e-7);
+}
+
+TEST(CtxKl, TheEvalTailsRowsAreTheForwards) {
+  // CtxKlRowLoss is the forward's own row helper (the eval tail's ragged
+  // batch rescores a row through it): a one-row forward's loss is
+  // float(row) * scale bit for bit, and over a whole batch the mean of the
+  // rows, scaled, is the forward's loss up to the order of the f64 sum.
+  const size_t N = 6, C = 30, K = 5;
+  const CtxKlCase c = MakeCtxKlCase(N, C, K, 111);
+  const float T = 2.0f, scale = T * T;
+  std::vector<float> q(N * C);
+  float loss = 0.0f;
+  k::CtxKlFwd(c.logits.data(), c.soft(), &loss, q.data(), N, C, K, T, scale);
+  const k::SoftTeacher soft = c.soft();
+  double sum = 0.0;
+  for (size_t n = 0; n < N; ++n) {
+    const double row = k::CtxKlRowLoss(
+        c.logits.data() + n * C, q.data() + n * C, soft.ids + n * K,
+        soft.probs + n * K, soft.rest[n], C, K, T);
+    sum += row;
+    // The row alone, through the forward: the same bits.
+    const std::vector<uint8_t> one = [&] {
+      seeml::testing::SoftTeacherBlock b = c.block;
+      b.rows = 1;
+      b.labels = {c.block.labels[n]};
+      b.ids.assign(c.block.ids.begin() + n * K,
+                   c.block.ids.begin() + (n + 1) * K);
+      b.probs.assign(c.block.probs.begin() + n * K,
+                     c.block.probs.begin() + (n + 1) * K);
+      b.rest = {c.block.rest[n]};
+      return b.Slot();
+    }();
+    std::vector<float> q1(C);
+    float alone = 0.0f;
+    k::CtxKlFwd(c.logits.data() + n * C, k::SoftTeacherAt(one.data(), 1, K),
+                &alone, q1.data(), 1, C, K, T, scale);
+    EXPECT_EQ(std::bit_cast<uint32_t>(static_cast<float>(row) * scale),
+              std::bit_cast<uint32_t>(alone));
+  }
+  EXPECT_NEAR(sum / N * scale, loss, 1e-6 * std::max(1.0f, loss));
+}
+
+TEST(CtxKl, TheEvalTailReducesItsRowsAsTheForwardDoes) {
+  // CtxKlRowsLoss is what the eval tail calls for a batch's real rows: the
+  // forward's chunks, in the forward's order. Over a whole batch its sum is
+  // the forward's own total — float(sum / N) * scale is the loss CtxKlFwd
+  // wrote, bit for bit — and over a prefix it is the sum of the rows'
+  // CtxKlRowLoss up to the order of an f64 sum. Rows of 8 classes, so the
+  // batch is many chunks (asserted) and the prefix ends inside one.
+  const size_t N = 2048, C = 8, K = 3;
+  ASSERT_GT(seeml::update::ParallelChunkCount(N, k::RowGrain(C, k::kGrainMath)),
+            1u);
+  const CtxKlCase c = MakeCtxKlCase(N, C, K, 113);
+  const float T = 1.5f, scale = T * T;
+  std::vector<float> q(N * C);
+  float loss = 0.0f;
+  k::CtxKlFwd(c.logits.data(), c.soft(), &loss, q.data(), N, C, K, T, scale);
+  const k::SoftTeacher soft = c.soft();
+  const double whole =
+      k::CtxKlRowsLoss(c.logits.data(), q.data(), soft, N, C, K, T);
+  EXPECT_EQ(std::bit_cast<uint32_t>(
+                static_cast<float>(whole / static_cast<double>(N)) * scale),
+            std::bit_cast<uint32_t>(loss));
+  for (const size_t rows : {size_t{0}, size_t{1}, size_t{777}, N - 1}) {
+    double want = 0.0;
+    for (size_t n = 0; n < rows; ++n)
+      want += k::CtxKlRowLoss(c.logits.data() + n * C, q.data() + n * C,
+                              soft.ids + n * K, soft.probs + n * K,
+                              soft.rest[n], C, K, T);
+    const double got =
+        k::CtxKlRowsLoss(c.logits.data(), q.data(), soft, rows, C, K, T);
+    EXPECT_NEAR(got, want, 1e-12 * std::max(1.0, std::fabs(want)));
+  }
+}
+
+TEST(CtxKl, ATopKIdTheStudentRuledOutKeepsItsFiniteLossInTheTail) {
+  // At T = 0.05 a peaked row's top-k id sits 200 below the
+  // max in z / T, so its f32 q is exactly 0 while the teacher gives it
+  // p = 1/4. The forward reads log q_j off the logits — a finite loss —
+  // and so must the eval tail: a rescore from log(q_j) of the stored q
+  // read +inf there. The row's argmax stays in the rest bucket, so q_R is
+  // 1 and the rest term is finite too.
+  const size_t C = 4, K = 1;
+  const float T = 0.05f, scale = T * T;
+  const std::vector<float> z = {10.0f, 0.0f, 1.0f, 2.0f};
+  seeml::testing::SoftTeacherBlock b;
+  b.rows = 1;
+  b.classes = C;
+  b.k = K;
+  b.labels = {0};
+  b.ids = {1};
+  b.probs = {0.25f};
+  b.rest = {0.75f};
+  const std::vector<uint8_t> slot = b.Slot();
+  const k::SoftTeacher soft = k::SoftTeacherAt(slot.data(), 1, K);
+  std::vector<float> q(C);
+  float loss = 0.0f;
+  k::CtxKlFwd(z.data(), soft, &loss, q.data(), 1, C, K, T, scale);
+  ASSERT_EQ(q[1], 0.0f);  // the regime: the top-k id's q underflowed
+  ASSERT_GT(b.probs[0], 0.0f);
+  ASSERT_TRUE(std::isfinite(loss));
+  const double row = k::CtxKlRowLoss(z.data(), q.data(), soft.ids, soft.probs,
+                                     soft.rest[0], C, K, T);
+  ASSERT_TRUE(std::isfinite(row));
+  EXPECT_EQ(std::bit_cast<uint32_t>(static_cast<float>(row) * scale),
+            std::bit_cast<uint32_t>(loss));
+  // The value: 1/4 (log 1/4 + 200) + 3/4 log 3/4, times T^2 — the
+  // 200 being (z_0 - z_1) / T, within f32 rounding of 1/T.
+  const double want = 0.25 * (std::log(0.25) + 200.0) + 0.75 * std::log(0.75);
+  EXPECT_NEAR(row, want, 1e-4);
+}
+
+TEST(CtxKl, ARowWithNoRestMassNeverFormsQR) {
+  // r = 0 skips the rest term whole. A row whose teacher holds all
+  // its mass in the top-k, while the student's rest has underflowed to 0,
+  // stays finite — log q_R and r * q_c / q_R (0 / 0) are never formed.
+  const size_t N = 2, C = 6, K = 2;
+  CtxKlCase c = MakeCtxKlCase(N, C, K, 131);
+  c.block.probs[0] += c.block.rest[0];
+  c.block.rest[0] = 0.0f;
+  c.slot = c.block.Slot();
+  for (size_t i = 0; i < C; ++i) c.logits[i] = -1e4f;
+  for (size_t j = 0; j < K; ++j) c.logits[c.block.ids[j]] = 0.0f;
+  std::vector<float> q(N * C), d(N * C);
+  float loss = 0.0f;
+  const float seed = 1.0f;
+  k::CtxKlFwd(c.logits.data(), c.soft(), &loss, q.data(), N, C, K, 1.0f, 1.0f);
+  k::CtxKlBwd(q.data(), c.soft(), &seed, d.data(), N, C, K, 1.0f, 1.0f);
+  EXPECT_TRUE(std::isfinite(loss));
+  for (float g : d) EXPECT_TRUE(std::isfinite(g));
+}
+
+TEST(CtxKl, NonFiniteValuesPropagate) {
+  // No clamping: a NaN logit is a NaN loss and gradient, and a
+  // row whose rest bucket underflows in the student while the teacher put
+  // mass there is an infinite loss — the gate's to refuse.
+  const size_t N = 2, C = 5, K = 2;
+  CtxKlCase c = MakeCtxKlCase(N, C, K, 121);
+  std::vector<float> q(N * C);
+  float loss = 0.0f;
+  c.logits[3] = std::numeric_limits<float>::quiet_NaN();
+  k::CtxKlFwd(c.logits.data(), c.soft(), &loss, q.data(), N, C, K, 1.0f, 1.0f);
+  EXPECT_TRUE(std::isnan(loss));
+  c = MakeCtxKlCase(N, C, K, 122);
+  for (size_t i = 0; i < C; ++i) c.logits[i] = -1e4f;  // row 0's complement ...
+  for (size_t j = 0; j < K; ++j)
+    c.logits[c.block.ids[j]] = 0.0f;  // ... far below
+  ASSERT_GT(c.block.rest[0], 0.0f);
+  k::CtxKlFwd(c.logits.data(), c.soft(), &loss, q.data(), N, C, K, 1.0f, 1.0f);
+  EXPECT_TRUE(std::isinf(loss) && loss > 0.0f);
+}
+
 // --- Optimizers -----------------------------------------------------------------------
 
 TEST(Optimizers, SgdStepWithDecoupledWeightDecay) {
@@ -1100,9 +1487,42 @@ TEST(ParallelDeterminism, LossReductionsAreThreadCountInvariant) {
     k::KLDistillFwd(logits.data(), targets.data(), out, p_s.data(), p_t.data(),
                     N, C, 2.0f, 4.0f);
   };
+  // The ctx-kl pair (v28): N rows over several chunks — the forward's f64
+  // partials combined in chunk order, the backward row-parallel — at one,
+  // three and the default width, the loss, q and dlogits.
+  const size_t ctx_k = 3;
+  ASSERT_GT(seeml::update::ParallelChunkCount(N, k::RowGrain(C, k::kGrainMath)),
+            1u);
+  const seeml::testing::SoftTeacherBlock block =
+      seeml::testing::MakeSoftTeacher(N, C, ctx_k, 25);
+  const std::vector<uint8_t> slot = block.Slot();
+  auto ctx = [&](float* out) {
+    const k::SoftTeacher soft = k::SoftTeacherAt(slot.data(), N, ctx_k);
+    const float seed = 0.5f;
+    k::CtxKlFwd(logits.data(), soft, out, out + 1, N, C, ctx_k, 2.0f, 4.0f);
+    k::CtxKlBwd(out + 1, soft, &seed, out + 1 + N * C, N, C, ctx_k, 2.0f, 4.0f);
+  };
+  const size_t ctx_out = 1 + 2 * N * C;
+  // The eval tail's sum over a batch's real rows (CtxKlRowsLoss): an f64,
+  // carried out as its two f32 halves, over a prefix that ends mid-chunk.
+  auto ctx_tail = [&](float* out) {
+    const k::SoftTeacher soft = k::SoftTeacherAt(slot.data(), N, ctx_k);
+    std::vector<float> q(N * C);
+    float loss = 0.0f;
+    k::CtxKlFwd(logits.data(), soft, &loss, q.data(), N, C, ctx_k, 2.0f, 4.0f);
+    const double sum = k::CtxKlRowsLoss(logits.data(), q.data(), soft, N - 345,
+                                        C, ctx_k, 2.0f);
+    std::memcpy(out, &sum, sizeof(sum));
+  };
+  EXPECT_BITWISE_EQ_F32(RunAtWidth(1, 2, ctx_tail), RunAtWidth(3, 2, ctx_tail));
+  EXPECT_BITWISE_EQ_F32(RunAtWidth(1, 2, ctx_tail), RunAtWidth(0, 2, ctx_tail));
   EXPECT_BITWISE_EQ_F32(RunAtWidth(1, 64, xent), RunAtWidth(8, 64, xent));
   EXPECT_BITWISE_EQ_F32(RunAtWidth(1, 1, mse), RunAtWidth(8, 1, mse));
   EXPECT_BITWISE_EQ_F32(RunAtWidth(1, 1, kl), RunAtWidth(8, 1, kl));
+  EXPECT_BITWISE_EQ_F32(RunAtWidth(1, ctx_out, ctx),
+                        RunAtWidth(3, ctx_out, ctx));
+  EXPECT_BITWISE_EQ_F32(RunAtWidth(1, ctx_out, ctx),
+                        RunAtWidth(0, ctx_out, ctx));
 }
 
 TEST(ParallelDeterminism, StatefulKernelsAreThreadCountInvariant) {

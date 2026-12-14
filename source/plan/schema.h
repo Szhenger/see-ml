@@ -169,12 +169,20 @@ inline constexpr uint32_t kSeeuMagic = 0x55454553;  // "SEEU" little-endian
 // for byte the plan the v26 compiler wrote: the compiler stamps the oldest
 // version whose vocabulary a plan uses, from this one on, so a v26 runtime
 // keeps running every plan that does not opt into the narrower state.
-inline constexpr uint32_t kSeeuVersion = 27;
+// v28 (context distillation): the ctx-kl pair (opcodes 59/60), refused
+// below v28, and label_kind 3 — the label slot holds the sparse teacher
+// block after the labels. No header field and no section changes; the
+// compiler stamps 28 only on a plan that carries the pair.
+inline constexpr uint32_t kSeeuVersion = 28;
 inline constexpr uint32_t kSeeuGlobalClipVersion = 24;
 inline constexpr uint32_t kSeeuSegmentMaskVersion = 25;
 inline constexpr uint32_t kSeeuTiledSegmentMaskVersion = 26;
 inline constexpr uint32_t kSeeuInt8MomentsVersion = 27;
 inline constexpr uint32_t kSeeuPreInt8MomentsVersion = 26;
+// v28: context distillation — the ctx-kl loss pair (opcodes 59/60) over the
+// sparse teacher block staged in the label slot (label_kind 3). A plan
+// without the pair keeps its v26/v27 stamp, byte for byte.
+inline constexpr uint32_t kSeeuCtxKlVersion = 28;
 
 // The version that grew the header with the data contract.
 inline constexpr uint32_t kSeeuDataContractVersion = 22;
@@ -332,7 +340,8 @@ struct PlanHeader {
   uint64_t input_floats = 0;  // batch * input_dim
   uint64_t label_ref = kNullRef;
   uint64_t label_bytes = 0;  // bytes copied per batch
-  uint32_t label_kind = 0;   // 0 = none, 1 = class indices (i32), 2 = dense f32
+  uint32_t label_kind = 0;  // 0 = none, 1 = class indices (i32), 2 = dense f32,
+                            // 3 = class labels + sparse teacher block (v28)
   uint32_t optimizer_kind = 1;  // OptimizerKind; any other word is refused
 
   uint64_t loss_ref = kNullRef;  // scalar loss slot (read after each step)
