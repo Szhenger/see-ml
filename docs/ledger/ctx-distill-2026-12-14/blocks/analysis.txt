@@ -1,0 +1,63 @@
+== A: ctx-kl / xent, Metal, merged runtime (pkg2)
+  quad 1: 1.0069  DROPPED (A 219.83: a process at 98 % CPU; B 221.64: a process at 97 % CPU)
+  quad 2: 0.9582  DROPPED (A 245.92: a process at 70 % CPU)
+  quad 3: 1.0042
+  quad 4: 1.0087
+  quad 5: 1.0087
+  quad 6: 1.0456  DROPPED (B 233.09: GPU state 6.67 vs the arm's median 7.37; B 236.08: GPU state 6.80 vs the arm's median 7.37)
+  => B / A: median 1.0087 of 3 kept quad(s), range 1.0042-1.0087; arm A median step 224.4 ms
+== A3: ctx-kl / xent, Metal, runtime with the eval-tail fix (pkg3)
+  quad 1: 1.0152
+  quad 2: 1.0097
+  quad 3: 1.0038
+  quad 4: 1.0232
+  => B / A: median 1.0124 of 4 kept quad(s), range 1.0038-1.0232; arm A median step 225.0 ms
+== B: ctx-kl / xent, Metal, loss CPU-resident (runtime at 412ab06)
+  quad 1: 1.0756  DROPPED (B 239.61: XprotectService at 98 % CPU)
+  quad 2: 1.1107  DROPPED (B 256.04: com.apple.WebKit.WebContent at 107 % CPU; B 255.45: com.apple.WebKit.WebContent at 60 % CPU)
+  quad 3: 1.0819
+  quad 4: 1.0806  DROPPED (A 229.02: GPU state 6.59 vs the arm's median 7.06)
+  quad 5: 1.0708
+  quad 6: 1.0619
+  quad 7: 1.0776
+  => B / A: median 1.0742 of 4 kept quad(s), range 1.0619-1.0819; arm A median step 224.8 ms
+== C: branch / main runtime on one xent plan, Metal
+  quad 1: 0.9529  DROPPED (A 245.91: GPU state 5.97 vs the arm's median 7.16)
+  quad 2: 0.9962
+  quad 3: 1.0862  DROPPED (B 239.80: GPU state 6.14 vs the arm's median 7.07; B 244.27: GPU state 5.80 vs the arm's median 7.07)
+  quad 4: 1.0011
+  quad 5: 1.0018
+  quad 6: 1.0000
+  quad 7: 1.0121  DROPPED (B 222.44: duetexpertd at 100 % CPU)
+  => B / A: median 1.0006 of 4 kept quad(s), range 0.9962-1.0018; arm A median step 222.5 ms
+== D: xent masked / xent plain, Metal
+  quad 1: 0.9835  DROPPED (B 223.74: XprotectService at 98 % CPU)
+  quad 2: 0.9798  DROPPED (A 238.79: MenuBarAgent at 71 % CPU)
+  quad 3: 0.9666  DROPPED (A 239.77: GPU state 6.28 vs the arm's median 6.99)
+  quad 4: 1.0012
+  => B / A: median 1.0012 of 1 kept quad(s), range 1.0012-1.0012  -> NOT ESTABLISHED (fewer than three kept quads); arm A median step 224.8 ms
+== E: xent+ctx-kl / xent, Metal
+  quad 1: 1.0509  DROPPED (B 230.39: XprotectService at 98 % CPU; B 242.99: GPU state 6.68 vs the arm's median 7.25)
+  quad 2: 1.0467
+  quad 3: 1.0474
+  quad 4: 1.0512  DROPPED (B 234.76: loginwindow at 72 % CPU)
+  quad 5: 1.0315  DROPPED (A 229.57: com.apple.WebKit.WebContent at 138 % CPU)
+  quad 6: 1.0194  DROPPED (A 236.70: GPU state 6.46 vs the arm's median 7.24)
+  => B / A: median 1.0470 of 2 kept quad(s), range 1.0467-1.0474  -> NOT ESTABLISHED (fewer than three kept quads); arm A median step 222.5 ms
+== F: ctx-kl / xent, CPU
+  quad 1: 0.9801
+  quad 2: 1.0026
+  quad 3: 1.0057
+  quad 4: 0.9951
+  => B / A: median 0.9989 of 4 kept quad(s), range 0.9801-1.0057; arm A median step 1573.6 ms
+== G: branch / main runtime on one xent plan, CPU
+  quad 1: 1.0010
+  quad 2: 0.9974
+  quad 3: 1.0276
+  quad 4: 0.9244
+  => B / A: median 0.9992 of 4 kept quad(s), range 0.9244-1.0276; arm A median step 1571.1 ms
+== H: xent+ctx-kl / xent, CPU
+  quad 1: 1.0142
+  quad 2: 1.0188
+  quad 3: 1.0131
+  => B / A: median 1.0142 of 3 kept quad(s), range 1.0131-1.0188; arm A median step 1571.7 ms

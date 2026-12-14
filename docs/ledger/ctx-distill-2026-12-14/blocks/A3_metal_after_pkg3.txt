@@ -1,0 +1,4 @@
+quad 1 | A 223.08 g7.00 l7.3:WindowServer | B 226.61 g6.97 l8.0:WindowServer | B 226.63 g6.98 l25.4:WindowServer | A 223.39 g7.05 l23.5:WindowServer
+quad 2 | A 225.66 g7.00 l19.4:WindowServer | B 226.57 g7.08 l28.5:WindowServer | B 227.77 g7.06 l18.3:WindowServer | A 224.33 g7.11 l7.3:WindowServer
+quad 3 | A 225.97 g6.93 l4.3:Terminal | B 228.85 g6.97 l5.1:Terminal | B 224.90 g7.19 l4.5:Terminal | A 226.07 g7.06 l4.0:Terminal
+quad 4 | A 223.19 g7.17 l4.3:Terminal | B 227.30 g7.01 l12.8:WindowServer | B 232.71 g6.60 l46.3:WindowServer | A 226.38 g6.92 l3.9:Terminal
