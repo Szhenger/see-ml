@@ -236,6 +236,134 @@ class ReaderTest(unittest.TestCase):
         self.assertEqual(bytes(short.initial_arena()[:17]),
                          b"\7" * 8 + bytes(9))
 
+    def test_refuses_the_ctx_kl_words_the_device_refuses(self):
+        """Context distillation (v28): the pair's words as the validator
+        holds them — T finite in [1e-3, 1e3], the scale finite and
+        positive, 1 <= k <= min(256, C) — and the loader's scan: every
+        59/60 names one class count and one temperature."""
+        bits, nan = fx.f32_bits, float("nan")
+
+        def ctx(op, t=1.5, scale=2.25, k=2, c=4, rows=1, **header):
+            word = bits(scale) << 32 | bits(t)
+            return (op, 0, (0, 16, 32, 48), (rows << 32 | c, word, k))
+
+        def plan(*ops, **header):
+            # The executor contract (SoftTeacherBlockIsStaged, below): the
+            # pair's soft operand is the staged label slot, sized for its
+            # k, and the eval program scores on the block too.
+            fields, programs = {}, None
+            if ops:
+                rows, k = ops[0][3][0] >> 32, ops[0][3][2] & 0xFFFFFFFF
+                fields = dict(label_kind=fx.LABEL_KIND_SOFT_TEACHER,
+                              label_ref=16, label_bytes=rows * (8 + 8 * k),
+                              batch=rows)
+                programs = {"eval": [(59,) + ops[0][1:]]}
+            fields.update(header)
+            # 4096 bytes: room for the widest block here (k = 256).
+            return fx.Plan(assemble(4096, train=list(ops), programs=programs,
+                                    **fields))
+        for op in (59, 60):
+            for ok in ({}, {"t": 1e-3}, {"t": 1e3}, {"k": 4}, {"k": 1},
+                       {"k": 256, "c": 300}):
+                plan(ctx(op, **ok))
+            for bad, says in (
+                    ({"t": 0.0}, "temperature"), ({"t": nan}, "temperature"),
+                    ({"t": 1e4}, "temperature"), ({"t": -1.5}, "temperature"),
+                    # bits(0.0) == 0: the zero high word, no explicit
+                    # scale — refused, never read as 1.0 (pre-v8 KL).
+                    ({"scale": 0.0}, "loss scale"),
+                    ({"scale": -0.0}, "loss scale"),
+                    ({"scale": nan}, "loss scale"),
+                    ({"scale": float("inf")}, "loss scale"),
+                    ({"scale": -2.25}, "loss scale"),
+                    ({"k": 0}, "top-k"), ({"k": 5}, "top-k"),
+                    ({"k": 257, "c": 300}, "top-k"),
+                    ({"k": 1 << 32 | 2}, "top-k")):
+                with self.subTest(op=op, **bad), \
+                        self.assertRaisesRegex(fx.PlanError, says):
+                    plan(ctx(op, **bad))
+            with self.assertRaisesRegex(fx.PlanError, "pre-v28"):
+                plan(ctx(op), version=27)
+        both = plan(ctx(59), ctx(60))
+        self.assertEqual((both.soft_classes, both.soft_temperature_bits),
+                         (4, bits(1.5)))
+        self.assertEqual((plan().soft_classes, plan().soft_temperature_bits),
+                         (0, 0))
+        with self.assertRaisesRegex(fx.PlanError, "class count"):
+            plan(ctx(59), ctx(60, c=5))
+        with self.assertRaisesRegex(fx.PlanError, "temperature"):
+            plan(ctx(59), ctx(60, t=2.0))
+        # The executor contract's rules for the pair (contract.cc,
+        # SoftTeacherBlockIsStaged; review 2026-12-14): a plan the device
+        # refuses at load is refused here, in every program — the oracle
+        # had run each of these, the wrong-k one reading the teacher's ids
+        # as its probabilities.
+        staged = dict(label_kind=fx.LABEL_KIND_SOFT_TEACHER, label_ref=16,
+                      label_bytes=8 + 8 * 2, batch=1)
+        ok = ctx(59)
+        for fields, ops, says in (
+                (dict(staged, label_kind=1), [ok],
+                 "without the soft teacher block"),
+                (dict(staged, label_kind=0), [ok],
+                 "without the soft teacher block"),
+                (dict(staged, label_ref=20), [ok],
+                 "not the plan's staged label slot"),
+                (dict(staged, batch=2, label_bytes=2 * 24), [ok],
+                 "row count disagrees with the plan batch"),
+                (dict(staged, label_bytes=8 + 8 * 3), [ok],
+                 "does not hold the soft teacher block of ctx_kl's top-k 2"),
+                (staged, [], "do not both carry a ctx_kl")):
+            for program in ("train", "eval"):
+                other = "eval" if program == "train" else "train"
+                programs = {program: ops, other: [ok]}
+                with self.subTest(says=says, program=program), \
+                        self.assertRaisesRegex(fx.PlanError, says):
+                    fx.Plan(assemble(256, train=programs["train"],
+                                     programs={"eval": programs["eval"]},
+                                     **fields))
+        # A step or merge program's pair is held to the same slot.
+        with self.assertRaisesRegex(fx.PlanError, "merge #0: the soft "
+                                    "teacher block is not the plan's staged"):
+            fx.Plan(assemble(256, train=[ok], programs={
+                "eval": [ok], "merge": [(60, 0, (0, 48, 32, 64), ok[3])]},
+                **staged))
+        fx.Plan(assemble(256, train=[ok], programs={"eval": [ok]}, **staged))
+
+    def test_the_staged_slots_are_apart(self):
+        """The input, label and loss slots are pairwise disjoint (review
+        2026-12-14): each is trusted for what the feeder proved about the
+        values it stages there, and the feeder writes the inputs, then the
+        labels — so an input slot laid over a soft teacher block would hold
+        probability bits where the embedding gather reads token ids. In
+        bounds one by one was not enough."""
+        def plan(**fields):
+            base = dict(input_ref=0, input_floats=4, label_kind=1,
+                        label_ref=16, label_bytes=16, loss_ref=32)
+            base.update(fields)
+            return fx.Plan(assemble(64, **base))
+        plan()  # [0, 16) | [16, 32) | [32, 36): apart
+        for fields, says in (
+                (dict(input_ref=8), "input and label slots overlap"),
+                (dict(input_ref=28), "input and label slots overlap"),
+                (dict(label_ref=12), "input and label slots overlap"),
+                (dict(input_ref=16), "input and label slots overlap"),
+                (dict(loss_ref=12), "input and loss slots overlap"),
+                (dict(loss_ref=0), "input and loss slots overlap"),
+                (dict(loss_ref=16), "label and loss slots overlap"),
+                (dict(loss_ref=28), "label and loss slots overlap")):
+            with self.subTest(**fields), \
+                    self.assertRaisesRegex(fx.PlanError, says):
+                plan(**fields)
+        # A plan that stages no labels has no label slot to keep apart, and
+        # slots that only touch are apart.
+        plan(label_kind=0, label_ref=0, label_bytes=16)
+        plan(input_ref=0, label_ref=16, loss_ref=36)
+        # The soft teacher block: an input slot over its probabilities.
+        with self.assertRaisesRegex(fx.PlanError,
+                                    "input and label slots overlap"):
+            plan(label_kind=fx.LABEL_KIND_SOFT_TEACHER, label_ref=16,
+                 label_bytes=24, input_ref=28, input_floats=1, loss_ref=44)
+
     def test_refuses_the_immediates_the_device_refuses(self):
         """CR1 #142's validator and load-contract rules, held by the reader
         too: a plan the device refuses neither trains nor diffs here."""
@@ -399,8 +527,15 @@ class ReaderTest(unittest.TestCase):
 class InterpreterSelfCheck(unittest.TestCase):
     """Backward opcodes against finite differences of forward opcodes."""
 
-    def run_ops(self, arena_floats, instructions, values):
-        plan = fx.Plan(assemble(4 * arena_floats, train=instructions))
+    def run_ops(self, arena_floats, instructions, values, header=None):
+        # A plan that stages the soft teacher block (`header`) scores on it
+        # too: its eval program carries the train program's first ctx_kl.
+        programs = None
+        if header:
+            programs = {"eval": [next(i for i in instructions
+                                      if i[0] in (59, 60))]}
+        plan = fx.Plan(assemble(4 * arena_floats, train=instructions,
+                                programs=programs, **(header or {})))
         ex = fx.Executor(plan, fx.NumpyBackend("float64"))
         for off, array in values.items():
             ex.mem.stage(4 * off, np.asarray(array, "<f4").tobytes())
@@ -408,7 +543,7 @@ class InterpreterSelfCheck(unittest.TestCase):
         return np.frombuffer(ex.mem.export(), "<f4").astype(np.float64)
 
     def check_vjp(self, n_in, n_out, fwd, bwd, x0, extra=None, eps=1e-2,
-                  tol=2e-3):
+                  tol=2e-3, header=None):
         """fwd(x_off, y_off) / bwd(dy_off, x_off, dx_off) build instructions;
         asserts dx == J^T dy with J from central differences in f32-safe
         steps. Layout: x | y | dy | dx | scratch."""
@@ -422,10 +557,11 @@ class InterpreterSelfCheck(unittest.TestCase):
         def forward(x):
             vals = dict(base)
             vals[x_off] = x
-            return self.run_ops(size, fwd(x_off, y_off), vals)[
+            return self.run_ops(size, fwd(x_off, y_off), vals, header)[
                 y_off:y_off + n_out]
         out = self.run_ops(size, fwd(x_off, y_off) + bwd(dy_off, x_off,
-                                                         dx_off, y_off), base)
+                                                         dx_off, y_off), base,
+                           header)
         dx = out[dx_off:dx_off + n_in]
         numeric = np.zeros(n_in)
         for i in range(n_in):
@@ -566,6 +702,25 @@ class InterpreterSelfCheck(unittest.TestCase):
             lambda dy, x, dx, y: [(16, 0, (4 * (sc + 32), 4 * (sc + 64),
                                            4 * dy, 4 * dx), (nc, word, 0))],
             rng.standard_normal(n), target, tol=5e-3)
+        # Context distillation (v28): the sparse teacher staged as the
+        # label block — labels, ids, probs, rest — with a zero slot.
+        soft, k = sc + 96, 2
+        probs = np.array([[0.5, 0.2], [0.6, 0.0], [0.3, 0.3]], "<f4")
+        block = np.concatenate([
+            labels, np.array([[1, 4], [0, 2], [3, 1]], "<i4").view("<f4")
+            .ravel(), probs.ravel(),
+            (1.0 - probs.astype(np.float64).sum(1)).astype("<f4")])
+        word = fx.f32_bits(2.25) << 32 | fx.f32_bits(1.5)  # T = 1.5
+        self.check_vjp(          # ctx-kl against the staged sparse teacher
+            n, 1,
+            scalar(59, lambda x, y: (4 * x, 4 * soft, 4 * y, 4 * (sc + 32)),
+                   (nc, word, k)),
+            lambda dy, x, dx, y: [(60, 0, (4 * (sc + 32), 4 * soft, 4 * dy,
+                                           4 * dx), (nc, word, k))],
+            rng.standard_normal(n), {soft: block}, tol=5e-3,
+            header=dict(label_kind=fx.LABEL_KIND_SOFT_TEACHER,
+                        label_ref=4 * soft, label_bytes=rows * (8 + 8 * k),
+                        batch=rows))
 
     def test_a_confidently_wrong_row_reports_its_own_loss(self):
         # Review 2026-11-25: the loss family read -log(max(p, 1e-12)), so a
@@ -590,6 +745,117 @@ class InterpreterSelfCheck(unittest.TestCase):
                        (4 * (sc + 32), 1 << 32 | 2, word))],
             {0: [100.0, 0.0], 8: [0.0, 100.0]})
         self.assertAlmostEqual(out[16], 100.0, places=3)
+
+    def ctx_kl_eval(self, logits, ids, probs, rest, t, after=()):
+        """An Executor whose eval program is one ctx-kl forward (N rows of
+        C logits at 0, q after them, the label_kind 3 block after q, the
+        loss slot the header's), run on the given batch; then `after`."""
+        n, c = logits.shape
+        k = ids.shape[1]
+        q_at, soft_at = 4 * n * c, 8 * n * c
+        label_bytes = n * (8 + 8 * k)
+        loss_at = soft_at + label_bytes + 4  # assemble's loss slot
+        word = fx.f32_bits(t * t) << 32 | fx.f32_bits(t)
+        fwd = (59, 0, (0, soft_at, loss_at, q_at), (n << 32 | c, word, k))
+        plan = fx.Plan(assemble(
+            soft_at + label_bytes, train=[fwd],
+            programs={"eval": [fwd, *after]},
+            label_kind=fx.LABEL_KIND_SOFT_TEACHER, label_ref=soft_at,
+            label_bytes=label_bytes, batch=n))
+        ex = fx.Executor(plan, fx.NumpyBackend("float64"))
+        ex.mem.stage(0, np.asarray(logits, "<f4").tobytes())
+        ex.stage((bytes(4), bytes(4 * n), (
+            np.asarray(ids, "<i4"), np.asarray(probs, "<f4"),
+            np.asarray(rest, "<f4"))))
+        ex.execute("eval")
+        return ex
+
+    def test_the_last_loss_instruction_names_the_tail(self):
+        """The loader's scan (ScanEvalTail) looks at every eval instruction,
+        and the last one that writes the loss slot names the tail: an
+        earlier match is overwritten, and a ctx-kl forward that is not the
+        program's last instruction leaves the set weighted unless a later
+        loss names it. (The oracle returned at the first match.)"""
+        n, c, k = 2, 6, 2
+        q_at, soft_at = 4 * n * c, 8 * n * c
+        label_bytes = n * (8 + 8 * k)
+        loss_at = soft_at + label_bytes + 4  # assemble's loss slot
+        word = fx.f32_bits(1.0) << 32 | fx.f32_bits(1.0)
+        fwd = (59, 0, (0, soft_at, loss_at, q_at), (n << 32 | c, word, k))
+        xent = (11, 0, (0, soft_at, loss_at, q_at), (n, c, 0))
+        nop = (0, 0, (N, N, N, N), (0, 0, 0))
+
+        def tail(*ops):
+            plan = fx.Plan(assemble(
+                soft_at + label_bytes, train=[fwd],
+                programs={"eval": list(ops)},
+                label_kind=fx.LABEL_KIND_SOFT_TEACHER, label_ref=soft_at,
+                label_bytes=label_bytes, batch=n))
+            return fx.Executor(plan, fx.NumpyBackend("float64"))._eval_tail()
+        self.assertEqual(tail(xent, fwd)[0], "ctx_kl")
+        self.assertEqual(tail(fwd, xent)[0], "xent")
+        self.assertEqual(tail(fwd, nop), ("weighted",))
+        self.assertEqual(tail(nop, fwd)[0], "ctx_kl")
+        # The softmax's logits are named only when it is last.
+        self.assertEqual(tail(fwd, xent)[4], 0)
+        self.assertIsNone(tail(fwd, xent, nop)[4])
+
+    def test_the_ctx_kl_tail_scores_a_row_from_its_logits(self):
+        """RealRowLoss's kCtxKl rule (the integration fix): a ragged batch's
+        real rows are scored as the forward scores them — log q_j from the
+        logits in float64, q_R over the stored q's complement, times the
+        plan's f32 scale. At T = 0.05 row 0's kept id 2 sits 120 nats
+        below the top: its stored f32 q is 0 (the log of it, +inf loss),
+        while the forward's loss is finite. Row 2, a wrapped duplicate, is
+        left out."""
+        t = 0.05
+        logits = np.array([[0.0, 0.0, -6.0, -0.025, -0.05, -0.075],
+                           [0.3, -0.2, 0.1, 0.4, -0.1, 0.0],
+                           [9.0, -9.0, 0.0, 0.0, 0.0, 0.0]], np.float32)
+        ids = np.array([[0, 2], [3, 1], [1, 4]])
+        probs = np.array([[0.5, 0.3], [0.6, 0.1], [0.7, 0.3]])
+        rest = np.array([0.2, 0.3, 0.0])
+        ex = self.ctx_kl_eval(logits, ids, probs, rest, t)
+        tail = ex._eval_tail()
+        self.assertEqual(tail[0], "ctx_kl")
+        self.assertEqual(tail[4], 0)  # the logits are named
+        q = np.frombuffer(ex.mem.export(), "<f4", 18, 72).reshape(3, 6)
+        self.assertEqual(q[0, 2], 0.0)
+        self.assertTrue(math.isfinite(ex.mem.loss()))
+        got, counted = ex._real_row_loss(tail, 2)
+        self.assertEqual(counted, 2)
+        # The rows by hand: z / T in float64, its log-sum-exp, q_R the
+        # float64 sum of the stored q off the kept ids; times the plan's
+        # scale word, f32(T^2).
+        brackets = 0.0
+        for r in range(2):
+            z = logits[r].astype(np.float64) / fx.f32(t)
+            lse = z.max() + math.log(np.exp(z - z.max()).sum())
+            p = probs[r].astype(np.float32).astype(np.float64)
+            bracket = float((p * (np.log(p) - (z[ids[r]] - lse))).sum())
+            others = np.setdiff1d(np.arange(6), ids[r])
+            r32 = float(np.float32(rest[r]))
+            bracket += r32 * (math.log(r32) - math.log(
+                q[r, others].astype(np.float64).sum()))
+            brackets += bracket
+        self.assertGreater(brackets, 30.0)  # row 0's top-k term: ~36 nats
+        want = fx.f32(t * t) * brackets
+        self.assertTrue(math.isfinite(got))
+        self.assertLess(abs(got - want) / want, 1e-12)
+
+    def test_the_ctx_kl_tail_is_named_only_on_the_last_instruction(self):
+        """ScanEvalTail names kCtxKl only when the forward closes the eval
+        program — the rows are rescored from its logits and its q, which a
+        later instruction may have reused. Otherwise the batch's mean
+        stands for its rows (weighted)."""
+        logits = np.zeros((2, 3), np.float32)
+        args = (np.array([[0], [1]]), np.array([[0.5], [0.5]]),
+                np.array([0.5, 0.5]), 1.0)
+        self.assertEqual(self.ctx_kl_eval(logits, *args)._eval_tail()[0],
+                         "ctx_kl")
+        later = (19, 0, (0, fx.f32_bits(1.0), N, N), (6, 0, 0))
+        self.assertEqual(self.ctx_kl_eval(logits, *args, after=[later])
+                         ._eval_tail(), ("weighted",))
 
     def test_adamw_matches_the_textbook_recurrence(self):
         g = [0.5, -2.0, 0.0, 1e-9]
@@ -1037,6 +1303,8 @@ def _write_models(out_dir):
         mask[:, -1] = 1
         em.export_token_sds(ids, os.path.join(out_dir, "decoder_masked.sds"),
                             mask=mask)
+        _soft_decoder_corpus(os.path.join(out_dir, "decoder_corpus.sds"),
+                             os.path.join(out_dir, "decoder_soft.sds"))
         # The segment mask (#191, plan v25): the decoder's geometry with a
         # head-only tokenizer section (vocabulary 40, EOS id 7) and a corpus
         # whose windows hold EOS ids, so documents start mid-window.
@@ -1068,6 +1336,29 @@ def _write_models(out_dir):
         em._demo_decoder(os.path.join(out_dir, "eps6"), vocab=40, dim=24,
                          heads=4, seq=6, blocks_n=2, samples=48, seed=1,
                          norm_eps=1e-6)
+
+
+def _soft_decoder_corpus(src, path, k=5, temperature=1.25, seed=13):
+    """Context distillation (SDS v4): a sparse teacher over the decoder
+    corpus's own records (vocabulary 40) — k distinct random ids a
+    position, Dirichlet weights over the k + 1 buckets — at T = 1.25, so a
+    wrong T, 1/T or T^2 cannot hide behind T = 1 (nor the backward's scale
+    T / N behind a power of two). Every branch of the pair's kernels is
+    staged: a position with no rest mass (the rest term skipped), a zero
+    slot (0 log 0), and a tied pair."""
+    import export_model as em
+    tokens = fx.Corpus(np, src).tokens
+    n, s = tokens.shape[0], tokens.shape[1] - 1
+    rng = np.random.default_rng(seed)
+    ids = np.argsort(rng.random((n * s, 40)), axis=1)[:, :k]
+    w = rng.dirichlet(np.ones(k + 1), n * s)
+    w[::7, k] = 0.0           # no rest mass
+    w[1::5, 2] = 0.0          # a zero slot
+    w[2::3, 1] = w[2::3, 0]   # a tied pair
+    w /= w.sum(axis=1, keepdims=True)
+    em.export_token_sds(tokens, path, soft=(
+        ids.reshape(n, s, k), w[:, :k].reshape(n, s, k),
+        w[:, k].reshape(n, s), temperature))
 
 
 # (name, model, corpus, data batch, compiler flags)
@@ -1150,6 +1441,14 @@ MATRIX = [
     ("mlp_adapter_only", "mlp.smf", "class.sds", 8, ["--adapter-only"]),
     ("dec_adapter_only_accum", "decoder.smf", "decoder_corpus.sds", 12,
      ["--adapter-only", "--grad-accum", "2", "--lora-rank", "4"]),
+    # Context distillation (plan v28): the KL against a sparse teacher
+    # (ctx_kl.fwd / .bwd), its k and T taken from the soft corpus by
+    # --data; alone, and mixed with the cross-entropy under accumulation.
+    ("dec_ctx_kl", "decoder.smf", "decoder_soft.sds", 12,
+     ["--loss", "ctx-kl", "--data", "decoder_soft.sds", "--lora-rank", "4"]),
+    ("dec_xent_ctx_kl_accum", "decoder.smf", "decoder_soft.sds", 12,
+     ["--loss", "xent+ctx-kl", "--data", "decoder_soft.sds",
+      "--distill-weight", "0.4", "--grad-accum", "2", "--lora-rank", "4"]),
 ]
 # Opcodes no seeml-update-compile invocation produces today: kNop is a
 # placeholder, kCopy a utility no pass selects, and kReduceRows the bias
@@ -1360,6 +1659,38 @@ class DifferentialSuite(unittest.TestCase):
                       for line in report["failures"]}
             self.assertEqual(blamed, {fx.OPCODES[opcode]})
 
+    def test_the_oracle_has_teeth_on_the_sparse_teacher(self):
+        """Context distillation (v28): the ctx-kl rows judge opcodes 59 and
+        60 themselves: a forward that drops the rest bucket's term, and a
+        backward that leaves the rest bucket's classes uncompleted (p* = 0
+        off the top-k), are each caught and blamed on their own opcode."""
+        def restless(m, x, ins, step):
+            n, c, t, scale, k = fx.ctx_kl_words(ins)
+            ids, probs, rest = fx.soft_block(m, ins.src[1], n, k)
+            loss, q, _ = fx.ctx_kl_forward(x, m.read(ins.src[0], (n, c)), ids,
+                                           probs, 0.0 * rest, t, scale)
+            m.write(ins.src[3], q)
+            m.write(ins.src[2], loss)
+
+        def uncompleted(m, x, ins, step):
+            n, c, t, scale, k = fx.ctx_kl_words(ins)
+            ids, probs, rest = fx.soft_block(m, ins.src[1], n, k)
+            m.write(ins.src[3], fx.ctx_kl_backward(
+                x, m.read(ins.src[0], (n, c)), ids, probs, 0.0 * rest, t,
+                scale, m.read(ins.src[2], (1,))))
+        for opcode, broken in ((59, restless), (60, uncompleted)):
+            original = fx.INTERPRETER[opcode]
+            fx.INTERPRETER[opcode] = broken
+            try:
+                status, report, _ = self.diff("dec_ctx_kl")
+            finally:
+                fx.INTERPRETER[opcode] = original
+            with self.subTest(opcode=opcode):
+                self.assertEqual(status, 1)
+                blamed = {re.search(r"#\d+ (\S+)", line).group(1)
+                          for line in report["failures"]}
+                self.assertEqual(blamed, {fx.OPCODES[opcode]})
+
     def test_the_oracle_has_teeth_on_an_integer_output(self):
         """A document-start table is integers: a wrong start is a
         disagreement at any tolerance, blamed on the opcode that wrote it.
@@ -1389,7 +1720,8 @@ class DifferentialSuite(unittest.TestCase):
         the device — so it names the tail as the loader does."""
         for name, kind in (("mlp_xent_adamw", "xent"),
                            ("dec_masked", "xent_masked"),
-                           ("mlp_mse_sgd", "mse")):
+                           ("mlp_mse_sgd", "mse"),
+                           ("dec_ctx_kl", "ctx_kl")):
             with self.subTest(plan=name):
                 plan = fx.Plan.load(self.plans[name][0])
                 ex = fx.Executor(plan, fx.NumpyBackend("float64"))
@@ -1399,9 +1731,10 @@ class DifferentialSuite(unittest.TestCase):
                     self.assertIsNotNone(tail[4])  # the logits are named
                 program = plan.sections["eval"]
                 at = max(i for i, ins in enumerate(program)
-                         if ins.opcode in (11, 13, 51))
+                         if ins.opcode in (11, 13, 51, 59))
                 loss = program[at]
-                for slot in (0, 1):  # logits / labels, or pred / target
+                # logits / labels, pred / target, or logits / soft block
+                for slot in (0, 1):
                     src = list(loss.src)
                     src[slot] = fx.SOURCE_BIT | 64
                     program[at] = fx.Instruction(loss.opcode, loss.flags,
