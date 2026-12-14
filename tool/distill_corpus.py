@@ -14,9 +14,10 @@ probabilities and the rest (export_model.export_token_sds(..., soft=)).
 
 The context is global and the same for every record, so its keys and
 values are computed once and reused: each batch starts from a copy of the
-context's KV cache. The reuse is verified, not assumed — a sample of
-records also runs uncached over [context ; record], and the largest
-logit difference is reported and held to --cache-tolerance.
+context's KV cache. The reuse is verified, not assumed — the first
+--verify-records records, and the last batch's, also run uncached over
+[context ; record], and the largest logit difference is reported and
+held to --cache-tolerance.
 
 Usage:
     distill_corpus.py --teacher MODEL_DIR --context CONTEXT.txt
@@ -100,11 +101,18 @@ def text_records(model_dir, tok_path, text, seq_len, vocab):
                                                       vocab)
     except ValueError as e:
         raise DistillError(str(e)) from e
+    return records, teacher_tokenizer_hash(model_dir)
+
+
+def teacher_tokenizer_hash(model_dir):
+    """The identity of the teacher's tokenizer as an SMF section would
+    carry it (the hash an exported corpus names), or 0 where no section
+    can be built for it."""
     try:
         section = tokenizer_section.build_section(model_dir)
     except tokenizer_section.UnsupportedTokenizer:
-        return records, 0
-    return records, content_hash.content_hash64(section)
+        return 0
+    return content_hash.content_hash64(section)
 
 
 def sds_records(np, path):
@@ -274,6 +282,15 @@ def distill(args):
             args.teacher, tok_path, args.text, args.seq_len, vocab)
     else:
         records, tokenizer_hash = sds_records(np, args.sds)
+        # A corpus that names its tokenizer is the teacher's own, or its
+        # ids mean other strings to this teacher (one that names none is
+        # taken on its ids' range, below).
+        own = teacher_tokenizer_hash(args.teacher)
+        if tokenizer_hash and own and tokenizer_hash != own:
+            raise DistillError(
+                f"{args.sds} names another tokenizer ({tokenizer_hash:016x}) "
+                f"than the teacher's ({own:016x}): its ids would mean other "
+                "strings")
     n, seq_len = records.shape[0], records.shape[1] - 1
     if records.max() >= vocab:
         raise DistillError(f"a record id of {int(records.max())} lies outside "
@@ -291,25 +308,33 @@ def distill(args):
     context = torch.tensor([context_ids], device=device)
     with torch.no_grad():
         cache = model(input_ids=context, use_cache=True).past_key_values
-    check = {"delta": 0.0, "records": 0}
+    check = {"delta": 0.0, "records": 0, "head": 0}
+    last_lo = (n - 1) // args.batch * args.batch  # the last batch's start
     rest_stats = {"min": float("inf"), "max": float("-inf"), "sum": 0.0}
     mixed = args.distill_weight < 1.0
 
     def blocks():
         """The teacher batch by batch, written as it comes: nothing
         corpus-sized is held (export_token_sds_soft_blocks). The cache
-        check runs on the first records; a refusal raises here, inside the
-        writer, which then leaves no file."""
+        check runs on the first --verify-records records and again on the
+        last batch's — a cache copy that stopped isolating one batch from
+        the next would pass a check that only ever saw the first; a
+        refusal raises here, inside the writer, which then leaves no
+        file."""
         for lo in range(0, n, args.batch):
             hi = min(n, lo + args.batch)
             inputs = torch.tensor(records[lo:hi, :seq_len], device=device)
             logits = cached_logits(torch, model, cache, len(context_ids),
                                    inputs)
-            if check["records"] < args.verify_records:
-                sample = min(args.verify_records - check["records"], hi - lo)
+            head = check["head"] < args.verify_records
+            if head or lo == last_lo:
+                sample = min(args.verify_records - check["head"] if head
+                             else args.verify_records, hi - lo)
                 plain = uncached_logits(torch, model, context, inputs[:sample])
                 cache_check(check, plain, logits[:sample],
                             args.cache_tolerance)
+                if head:
+                    check["head"] += sample
             flat = logits.reshape(-1, logits.shape[-1]).numpy()
             # --distill-weight: each position's label is its next token,
             # the class the student's cross-entropy would be scored on.

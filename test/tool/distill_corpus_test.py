@@ -286,12 +286,16 @@ class TeacherPass(unittest.TestCase):
         sds = os.path.join(self.tmp, "tokens.sds")
         records, _ = em.text_corpus_records(
             os.path.join(self.model, "tokenizer.json"), self.text, S, 320)
+        # The corpus names the teacher's own tokenizer (another's is
+        # refused, below) — or, where no section can be built for this
+        # tokenizer, any name, which the pass cannot hold it to.
+        named = dc.teacher_tokenizer_hash(self.model) or 0xABC
         with contextlib.redirect_stdout(io.StringIO()):
-            em.export_token_sds(records, sds, tokenizer_hash=0xABC)
+            em.export_token_sds(records, sds, tokenizer_hash=named)
         out, _ = self.run_pass(source=["--sds", sds], out="from_sds.sds")
         again, _ = self.run_pass(out="from_text.sds")
         a, b = fx.Corpus(np, out), fx.Corpus(np, again)
-        self.assertEqual(a.tokenizer_hash, 0xABC)
+        self.assertEqual(a.tokenizer_hash, named)
         np.testing.assert_array_equal(a.tokens, b.tokens)
         np.testing.assert_array_equal(a.soft_ids, b.soft_ids)
         np.testing.assert_array_equal(a.soft_probs, b.soft_probs)
@@ -389,6 +393,70 @@ class TeacherPass(unittest.TestCase):
             self.assertIn(says, err)
             self.assertFalse(os.path.exists(out))
             self.assertFalse(os.path.exists(out + ".distill.json"))
+
+    def test_a_cache_that_goes_wrong_after_the_first_batch_is_refused(self):
+        """The check samples the last batch too: a cache copy that stopped
+        isolating one batch from the next (here, every batch after the
+        first shifted) moved no logit the first batch's sample could see."""
+        real, calls = dc.cached_logits, []
+
+        def later_batches_shifted(*args):
+            calls.append(1)
+            return real(*args) + (1e-2 if len(calls) > 1 else 0.0)
+        dc.cached_logits = later_batches_shifted
+        try:
+            out, err = self.run_pass("--verify-records", "1",
+                                     out="late.sds", code=1)
+        finally:
+            dc.cached_logits = real
+        self.assertGreater(len(calls), 2)  # several batches ran
+        self.assertIn("moved the logits by 0.01", err)
+        self.assertFalse(os.path.exists(out))
+        # And the sidecar counts both samples.
+        out, _ = self.run_pass("--verify-records", "1", out="both.sds")
+        with open(out + ".distill.json", encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["cache_check"]["records"], 2)
+
+    def test_logits_that_are_not_finite_are_refused_by_the_pass_itself(self):
+        """A NaN the cache check does not sample (a middle batch) is the
+        teacher pass's own refusal, by name — not the writer's ValueError
+        over the probabilities it would have made."""
+        real, calls = dc.cached_logits, []
+
+        def middle_batch_poisoned(*args):
+            calls.append(1)
+            logits = real(*args)
+            if len(calls) == 2:
+                logits[0, 1, 2] = float("nan")
+            return logits
+        dc.cached_logits = middle_batch_poisoned
+        try:
+            out, err = self.run_pass("--verify-records", "1",
+                                     out="nan-middle.sds", code=1)
+        finally:
+            dc.cached_logits = real
+        self.assertEqual(len(calls), 2)  # refused at the batch it is in
+        self.assertIn("the teacher's logits are not finite", err)
+        self.assertNotIn("cache check", err)
+        self.assertFalse(os.path.exists(out))
+
+    def test_a_corpus_of_another_tokenizer_is_refused(self):
+        """--sds: a corpus that names its tokenizer names the teacher's."""
+        own = dc.teacher_tokenizer_hash(self.model)
+        records, _ = em.text_corpus_records(
+            os.path.join(self.model, "tokenizer.json"), self.text, S, 320)
+        named = os.path.join(self.tmp, "named.sds")
+        with contextlib.redirect_stdout(io.StringIO()):
+            em.export_token_sds(records, named, tokenizer_hash=own ^ 0x5A5A)
+        _, err = self.run_pass(source=["--sds", named], out="other.sds",
+                               code=1 if own else 0)
+        if own:
+            self.assertIn("names another tokenizer", err)
+        # One that names the teacher's, or none, is taken.
+        for good in (own, 0):
+            with contextlib.redirect_stdout(io.StringIO()):
+                em.export_token_sds(records, named, tokenizer_hash=good)
+            self.run_pass(source=["--sds", named], out="same.sds")
 
     def test_a_nan_on_the_uncached_path_is_refused(self):
         # The cache check compares the uncached pass with the cached one,
