@@ -126,6 +126,38 @@ class SplitTest(unittest.TestCase):
 
 
 class RecordsTest(unittest.TestCase):
+    @unittest.skipIf(np is None, "needs NumPy")
+    def test_the_corpus_digest_is_over_the_token_ids_alone(self):
+        # A SeeML row proves its records by sds_records_digest; the frameworks
+        # by records_digest of the ids they tokenized. A masked corpus (v3) and
+        # a distilled one (v4, context distillation) carry more than the ids
+        # per record, and the digest still reads the ids alone.
+        import export_model as em
+        rng = np.random.default_rng(3)
+        n, s, k = 5, 6, 3
+        records = rng.integers(0, 50, (n, s + 1)).astype("<i4")
+        probs = np.full((n, s, k), 0.25)
+        soft = (np.tile(np.arange(k), (n, s, 1)), probs, np.full((n, s), 0.25),
+                2.0)
+        want = fr.records_digest(records)
+        with tempfile.TemporaryDirectory() as d, \
+                contextlib.redirect_stdout(io.StringIO()):
+            for name, extra in (("v2", {}), ("v3", {"tokenizer_hash": 9}),
+                                ("masked", {"mask": np.ones((n, s))}),
+                                ("soft", {"soft": soft}),
+                                ("soft_named", {"soft": soft,
+                                                "tokenizer_hash": 9})):
+                path = os.path.join(d, name + ".sds")
+                em.export_token_sds(records, path, **extra)
+                with self.subTest(corpus=name):
+                    self.assertEqual(fr.sds_records_digest(path), want)
+            # ... and a different record is a different digest.
+            other = records.copy()
+            other[2, 3] += 1
+            path = os.path.join(d, "other.sds")
+            em.export_token_sds(other, path, soft=soft)
+            self.assertNotEqual(fr.sds_records_digest(path), want)
+
     def test_records_match_the_exporters_rule(self):
         try:
             from tokenizers import Tokenizer, models, pre_tokenizers

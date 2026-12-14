@@ -407,8 +407,10 @@ def energy_fields(reading, tokens, j_per_step=None, steps=None, compute="gpu"):
 
 def sds_records_digest(path):
     """The same digest over a token corpus (SDS v2, i32 records) — how a
-    SeeML row proves it trained on the frameworks' records. Standard
-    library only."""
+    SeeML row proves it trained on the frameworks' records. Over the token
+    ids alone: a masked record's mask (v3) and a soft record's teacher
+    block (v4) are not what the frameworks tokenize, so a corpus and its
+    distilled twin share one digest. Standard library only."""
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from seeml import formats
     with open(path, "rb") as f:
@@ -416,16 +418,19 @@ def sds_records_digest(path):
         h = dict(zip(formats.SDS_HEADER.names, formats.SDS_HEADER.unpack_from(head, 0)))
         if h["magic"] != formats.SDS_MAGIC or h["input_kind"] != 1:
             return None
-        masked = False
+        extra = 0  # the bytes after a record's ids
         if h["version"] >= 3:
             tail = f.read(formats.SDS_HEADER_V3_TAIL.size)
             t = dict(zip(formats.SDS_HEADER_V3_TAIL.names,
                          formats.SDS_HEADER_V3_TAIL.unpack_from(tail, 0)))
-            masked = bool(t["flags"] & formats.SDS_FLAG_MASKED)
+            if t["flags"] & formats.SDS_FLAG_MASKED:
+                extra = formats.sds_mask_bytes(h["input_dim"])
+            if h["version"] >= 4 and t["flags"] & formats.SDS_FLAG_SOFT_LABELS:
+                extra = formats.sds_soft_bytes(h["input_dim"], t["reserved0"])
         ids = (h["input_dim"] + 1) * 4
-        rec = ids + (formats.sds_mask_bytes(h["input_dim"]) if masked else 0)
+        rec = ids + extra
         body = f.read(h["num_samples"] * rec)
-        if masked:  # the digest is over the ids alone, as the frameworks see them
+        if extra:  # the digest is over the ids alone, as the frameworks see them
             body = b"".join(body[i * rec:i * rec + ids]
                             for i in range(h["num_samples"]))
     return hashlib.sha256(body).hexdigest()[:16]
