@@ -528,8 +528,10 @@ class Plan:
 
     def _check_ctx_kl(self, ins, where, positive):
         """The ctx-kl pair's words (v28): T finite in [1e-3, 1e3], the loss
-        scale (written as T^2) finite and positive, k in [1, 256] and at
-        most C."""
+        scale (written as T^2) explicit, finite and positive — a zero high
+        word is refused, not read as 1.0 (the pre-v8 KL family's
+        convention; a v28 opcode has no pre-scale past) — and k in
+        [1, 256] and at most C."""
         if self.version < formats.SEEU_CTX_KL_VERSION:
             raise PlanError(f"{where}: context-distillation opcode "
                             f"{ins.opcode} in a pre-v"
@@ -2833,8 +2835,9 @@ class Executor:
 
     def _eval_tail(self):
         """How the engine scores a final batch's real rows (G13): ("xent",
-        probs, labels, classes, logits) or ("mse", pred, target, per_row)
-        for a lone row-separable loss, else ("weighted",). The logits are
+        probs, labels, classes, logits), ("mse", pred, target, per_row) or
+        ("ctx_kl", q, soft, (C, k, T, scale), logits) for a lone
+        row-separable loss, else ("weighted",). The logits are
         named as the loader names them (ScanEvalTail): only when the
         softmax is the program's last instruction, so nothing after it can
         have written over them — otherwise None, and a row below the
@@ -2865,13 +2868,18 @@ class Executor:
                     p.batch and ins.out[0] % p.batch == 0:
                 return named("mse", ins.src[0], ins.src[1],
                              ins.out[0] // p.batch)
-            # kCtxKl (v28): the stored q and the staged block score each
-            # row; the words travel in one tuple (no logits slot).
+            # kCtxKl (v28): each row is rescored from the logits, the
+            # stored q (its rest bucket) and the staged block — so only
+            # when the forward is the program's last instruction, as the
+            # loader names it: nothing after it can have reused a range.
+            # The words travel in one tuple.
             if ins.opcode == 59 and ins.src[2] == p.loss_ref and \
                     ctx_kl_words(ins)[0] == p.batch:
+                if ins is not last:
+                    return ("weighted",)
                 n, c, t, scale, k = ctx_kl_words(ins)
                 return named("ctx_kl", ins.src[3], ins.src[1],
-                             (c, k, t, scale))
+                             (c, k, t, scale), ins.src[0])
         return ("weighted",)
 
     def _real_row_loss(self, tail, real):
@@ -2919,23 +2927,29 @@ class Executor:
         return self.mem.loss() * real, real
 
     def _ctx_kl_row_loss(self, tail, real):
-        """The ctx-kl rows' losses from the stored q and the staged block:
-        scale * the bracket, q_R summed over each row's rest classes in
-        float64 (log of the stored q: an f32 q that underflowed with p > 0
-        scores +inf here, as RealRowLoss reads it)."""
+        """The ctx-kl rows' losses, each scored as the forward scores it:
+        log q_j = z_j / T - lse from the row's LOGITS in float64 (not the
+        log of the stored f32 q, which underflows to 0 at a small T while
+        p_j > 0 and the forward's loss is finite), q_R the float64 sum of
+        the stored q over the row's rest classes, the bracket times the
+        plan's f32 scale word."""
         np = self.mem.np
-        _, q_ref, soft_ref, (c, k, t, scale) = tail
+        _, q_ref, soft_ref, (c, k, t, scale), logits_ref = tail
         n = self.plan.batch
         q = np.asarray(self.x.to_numpy(self.mem.read(q_ref, (n, c))),
                        np.float64)
+        z = np.asarray(self.x.to_numpy(self.mem.read(logits_ref, (n, c))),
+                       np.float64) / t
         ids, probs, rest = soft_block(self.mem, soft_ref, n, k)
         total = 0.0
         with np.errstate(divide="ignore", invalid="ignore"):
             for r in range(real):
+                top = float(z[r].max())
+                lse = top + math.log(float(np.exp(z[r] - top).sum()))
                 p = probs[r].astype(np.float64)
                 held = p > 0
                 bracket = float(np.sum(p[held] * (
-                    np.log(p[held]) - np.log(q[r, ids[r][held]]))))
+                    np.log(p[held]) - (z[r, ids[r][held]] - lse))))
                 if rest[r] > 0:
                     others = np.ones(c, bool)
                     others[ids[r]] = False
