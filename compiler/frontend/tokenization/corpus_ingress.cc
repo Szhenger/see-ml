@@ -179,11 +179,16 @@ std::expected<void, std::string> HoldToModel(const Dataset& ds,
     // here so that no corpus is pinned that every Train and Evaluate would
     // then refuse. (Review 2026-12-14: the bound was narrowed for label
     // kind 3 and only the class labels were held to it.)
-    if (labels.kind == kLabelKindSoftTeacher)
-      if (auto ok = ds.ValidateSoftLabels(bound, ds.soft_k() == labels.width);
-          !ok)
+    // Two questions of one scan: the ids against the bound (the refusal
+    // names what set it), then the rest mass of a teacher that kept every
+    // class (which no bound explains).
+    if (labels.kind == kLabelKindSoftTeacher) {
+      if (auto ok = ds.ValidateSoftLabels(bound, false); !ok)
         return CorpusError(ok.error() + ": the narrowest the ids index is " +
                            narrowest);
+      if (auto ok = ds.ValidateSoftLabels(0, ds.soft_k() == labels.width); !ok)
+        return CorpusError(ok.error());
+    }
     return {};
   }
   if (ds.input_kind() != 0)

@@ -256,11 +256,13 @@ TEST(EngineContract, PlanContractKeepsTheStagedSlotsApart) {
     h.loss_ref = up::MakeArenaRef(c.loss);
     EXPECT_ERROR_CONTAINS(VerifyPlanContract(h, kPlanSize), c.says);
   }
-  // Slots that only touch are apart, and a plan that stages no labels has
-  // no label slot to keep apart (its label words are not read).
-  up::PlanHeader touching = header;
-  touching.loss_ref = up::MakeArenaRef(36);
-  EXPECT_OK(VerifyPlanContract(touching, kPlanSize));
+  // Slots that only touch are apart — the header above is three of them,
+  // end to start — and so are slots with a gap between them; a plan that
+  // stages no labels has no label slot to keep apart (its label words are
+  // not read).
+  up::PlanHeader gapped = header;
+  gapped.loss_ref = up::MakeArenaRef(36);
+  EXPECT_OK(VerifyPlanContract(gapped, kPlanSize));
   up::PlanHeader unlabeled = header;
   unlabeled.label_kind = 0;
   unlabeled.label_ref = up::MakeArenaRef(0);
@@ -1400,7 +1402,7 @@ TEST(CoverageTable, NoProgramWritesTheSoftTeacherBlock) {
                 why.c_str());
     EXPECT_STR_CONTAINS(why, "staged label slot");
   }
-  EXPECT_TRUE(programs >= 2);  // train and eval at the least
+  EXPECT_EQ(programs, kPrograms);  // the fixture carries all four
 }
 
 TEST(CoverageTable, TheSoftTeacherBlockIsTheStagedLabelSlot) {

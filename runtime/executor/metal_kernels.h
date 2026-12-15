@@ -2797,8 +2797,11 @@ kernel void k_xent_masked_bwd(KSIG, device float* scratch [[buffer(3)]],
 // Slot 1 is the soft block: labels i32[N] | ids i32[N k] | probs f32[N k] |
 // rest f32[N]. p.rows = N, p.cols = C, p.k = k <= CTX_KL_MAX_K; f[0] = 1/T
 // (the CPU's f32 reciprocal), f[1] the loss scale, f[2] = T.
-#define CTX_KL_MAX_K 256u
-#define CTX_KL_STRIDE 257u  // a row's sorted ids and their sentinel
+// CTX_KL_MAX_K (the widest top-k) and CTX_KL_ROWS (the simdgroups, so the
+// rows, of a threadgroup) are defined ahead of this source from the C++
+// constants that size the same things — MetalKernelConstants,
+// metal_backend.mm — so the lists below cannot fall behind either.
+#define CTX_KL_STRIDE (CTX_KL_MAX_K + 1u)  // a row's sorted ids, a sentinel
 
 // Row r's ids, probabilities and rest mass in the soft block at `base`.
 static inline device const int* ctx_ids(device const uchar* base, uint rows,
@@ -2857,7 +2860,7 @@ kernel void k_ctx_kl_fwd(KSIG, device float* scratch [[buffer(3)]],
                          uint g [[thread_position_in_grid]],
                          uint lane [[thread_index_in_simdgroup]],
                          uint sg [[simdgroup_index_in_threadgroup]]) {
-  threadgroup uint sorted[8u * CTX_KL_STRIDE];
+  threadgroup uint sorted[CTX_KL_ROWS * CTX_KL_STRIDE];
   threadgroup uint* srt = sorted + sg * CTX_KL_STRIDE;
   const uint r = g >> 5;
   const bool live = r < p.rows;
@@ -2934,7 +2937,7 @@ kernel void k_ctx_kl_finish(KSIG, device float* scratch [[buffer(3)]],
 kernel void k_ctx_kl_bwd(KSIG, uint g [[thread_position_in_grid]],
                          uint lane [[thread_index_in_simdgroup]],
                          uint sg [[simdgroup_index_in_threadgroup]]) {
-  threadgroup uint sorted[8u * CTX_KL_STRIDE];
+  threadgroup uint sorted[CTX_KL_ROWS * CTX_KL_STRIDE];
   threadgroup uint* srt = sorted + sg * CTX_KL_STRIDE;
   const uint r = g >> 5;
   const bool live = r < p.rows;
@@ -2957,18 +2960,23 @@ kernel void k_ctx_kl_bwd(KSIG, uint g [[thread_position_in_grid]],
       if (next != c) d[c] = scale * q[c];
     }
   } else {
-    // rest / q_R cannot overflow where a stored q is 0 or at least FLT_MIN:
-    // q_R is then 0 (0 / 0 below, a NaN beside the forward's +inf) or at
-    // least 2^-126, and rest is at most 1. Apple GPUs flush a subnormal
-    // result to zero (measured: no stored q below FLT_MIN); a device that
-    // kept one could put an infinite ratio beside a finite loss, which
-    // metal_backend_test's rest-bucket ladder reports.
-    const float ratio = rest / ctx_rest_sum(q, cols, lane, srt);
+    // The completed target is rest * q_c / q_R, at most rest. An Apple GPU
+    // stores no probability below FLT_MIN (a subnormal result is flushed
+    // to zero; measured), so its q_R is 0 — 0 / 0 below, a NaN beside the
+    // forward's +inf — or at least 2^-126, and rest / q_R is at most
+    // 2^126. A q_R that some device, or a CPU-resident forward, kept
+    // subnormal would overflow that quotient beside a finite loss; there
+    // the pair is first scaled by 2^64, exactly: the quotient is at most
+    // 2^85 and q_c * 2^64 below 2^-62. From FLT_MIN up the scale is 1 and
+    // every bit is the plain expression's.
+    const float q_rest = ctx_rest_sum(q, cols, lane, srt);
+    const float up = q_rest < FLT_MIN ? 18446744073709551616.0f : 1.0f;
+    const float ratio = rest / (q_rest * up);
     for (uint c = lane; c < cols; c += 32u) {
       while (next < c) next = srt[++s];
       if (next != c) {
         const float qc = q[c];
-        d[c] = scale * (qc - qc * ratio);
+        d[c] = scale * (qc - (qc * up) * ratio);
       }
     }
   }
