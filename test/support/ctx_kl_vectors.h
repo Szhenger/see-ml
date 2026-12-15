@@ -32,8 +32,9 @@ struct CtxKlVector {
   std::vector<float> z;      // [c]
   double loss = 0.0;         // the row's bracket; a kernel's loss is T^2 x
   double q_rest = 0.0;       // the student's mass off the kept classes
-  std::vector<double> g;     // [c] q - p*; a kernel's gradient is
-                             // seed * T x (one row)
+  bool has_loss = false, has_rest = false;  // the reader's: both lines seen
+  std::vector<double> g;  // [c] q - p*; a kernel's gradient is
+                          // seed * T x (one row)
 
   /// q in f64 from the logits — for pricing a tolerance, never as the
   /// expectation (that is `g`).
@@ -46,15 +47,29 @@ struct CtxKlVector {
       q[i] = std::exp(double{z[i]} / t - m) / sum;
     return q;
   }
+  /// Where class `i` stands among the kept ids: its slot, or k when it is
+  /// one of the rest.
+  uint32_t SlotOf(uint32_t i) const {
+    for (uint32_t j = 0; j < k; ++j)
+      if (static_cast<uint32_t>(ids[j]) == i) return j;
+    return k;
+  }
   /// The most the gradient entry of class `i` may be off, for a kernel
-  /// that scales by `scale`: 1e-4 of the entry and, off the kept classes,
-  /// where the entry is scale * q_c * (1 - r / q_R) and cancels as the
-  /// student's rest share nears the teacher's, 1e-5 of the two terms.
+  /// that scales by `scale`. A kept class's entry is scale * (q_c - p_j),
+  /// each operand good to f32's rounding: 1e-4 of the entry and 2e-6 of
+  /// the two operands. Off the kept classes the entry is scale * q_c *
+  /// (1 - r / q_R), which cancels as the student's rest share nears the
+  /// teacher's and is only as good as q_R: 1e-4 of the entry and 1e-5 of
+  /// its two terms. (That second allowance was first given to every class,
+  /// which left a kept class unheld wherever r / q_R is large — the
+  /// confident-student cases; review 2026-12-15.)
   double GradientBound(const std::vector<double>& q, uint32_t i,
                        double scale) const {
+    const double entry = 1e-4 * std::fabs(scale * g[i]) + 1e-30;
+    const uint32_t j = SlotOf(i);
+    if (j < k) return entry + 2e-6 * scale * (q[i] + double{probs[j]});
     const double ratio = rest > 0.0f ? double{rest} / q_rest : 0.0;
-    return 1e-4 * std::fabs(scale * g[i]) +
-           1e-5 * scale * q[i] * (1.0 + ratio) + 1e-30;
+    return entry + 1e-5 * scale * q[i] * (1.0 + ratio);
   }
 };
 
@@ -81,17 +96,29 @@ inline std::vector<CtxKlVector> ReadCtxKlVectors(const std::string& path,
     words >> key;
     std::vector<std::string> rest;
     for (std::string w; words >> w;) rest.push_back(w);
-    const auto number = [](const std::string& w) {
-      return std::strtod(w.c_str(), nullptr);  // reads a hex float
+    // A token that is not wholly a number is an error, not a 0.
+    bool bad = false;
+    const auto number = [&bad](const std::string& w) {
+      char* end = nullptr;
+      const double value = std::strtod(w.c_str(), &end);  // a hex float
+      bad |= end == w.c_str() || *end != '\0';
+      return value;
+    };
+    const auto integer = [&bad](const std::string& w) {
+      char* end = nullptr;
+      const long value = std::strtol(w.c_str(), &end, 10);
+      bad |= end == w.c_str() || *end != '\0' || value < 0;
+      return value;
     };
     if (key == "case") {
       if (rest.size() != 5) return fail("a case line of another shape");
       CtxKlVector v;
       v.name = rest[0];
-      v.c = static_cast<uint32_t>(std::strtoul(rest[1].c_str(), nullptr, 10));
-      v.k = static_cast<uint32_t>(std::strtoul(rest[2].c_str(), nullptr, 10));
+      v.c = static_cast<uint32_t>(integer(rest[1]));
+      v.k = static_cast<uint32_t>(integer(rest[2]));
       v.t = static_cast<float>(number(rest[3]));
       v.rest = static_cast<float>(number(rest[4]));
+      if (bad) return fail(v.name + ": a case line that is not numbers");
       out.push_back(std::move(v));
       continue;
     }
@@ -99,8 +126,7 @@ inline std::vector<CtxKlVector> ReadCtxKlVectors(const std::string& path,
     CtxKlVector& v = out.back();
     if (key == "ids") {
       for (const std::string& w : rest)
-        v.ids.push_back(
-            static_cast<int32_t>(std::strtol(w.c_str(), nullptr, 10)));
+        v.ids.push_back(static_cast<int32_t>(integer(w)));
       if (v.ids.size() != v.k) return fail(v.name + ": ids are not k");
     } else if (key == "probs") {
       for (const std::string& w : rest)
@@ -112,17 +138,21 @@ inline std::vector<CtxKlVector> ReadCtxKlVectors(const std::string& path,
       if (v.z.size() != v.c) return fail(v.name + ": logits are not C");
     } else if (key == "loss" && rest.size() == 1) {
       v.loss = number(rest[0]);
+      v.has_loss = true;
     } else if (key == "rest" && rest.size() == 1) {
       v.q_rest = number(rest[0]);
+      v.has_rest = true;
     } else if (key == "g") {
       for (const std::string& w : rest) v.g.push_back(number(w));
       if (v.g.size() != v.c) return fail(v.name + ": the gradient is not C");
     } else {
       return fail(v.name + ": an unknown line '" + key + "'");
     }
+    if (bad) return fail(v.name + ": a '" + key + "' token is not a number");
   }
   for (const CtxKlVector& v : out)
-    if (v.ids.size() != v.k || v.z.size() != v.c || v.g.size() != v.c)
+    if (v.ids.size() != v.k || v.probs.size() != v.k || v.z.size() != v.c ||
+        v.g.size() != v.c || !v.has_loss || !v.has_rest)
       return fail(v.name + ": a case is missing lines");
   if (out.empty()) return fail("no case");
   return out;

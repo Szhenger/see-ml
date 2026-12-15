@@ -670,7 +670,9 @@ TEST(CtxKl, MatchesTheCommittedConformanceVectors) {
   // where the reference above is this suite's own. The CPU kernels sum in
   // f64, so they are held closer than the file's general bound: the loss to
   // 2e-6 (and 2e-7 T^2 where the teacher is the student's own and the KL is
-  // 0), the gradient to a tenth of the bound.
+  // 0), the gradient to a quarter of the bound (a kept class's entry is two
+  // f32 roundings of q from the bound's floor; another libm's exp is a
+  // third).
   std::string error;
   const std::vector<seeml::testing::CtxKlVector> vectors =
       seeml::testing::ReadCtxKlVectors(
@@ -699,7 +701,7 @@ TEST(CtxKl, MatchesTheCommittedConformanceVectors) {
     size_t off = 0;
     for (uint32_t i = 0; i < v.c; ++i) {
       const double excess = std::fabs(d[i] - gscale * v.g[i]) /
-                            (0.1 * v.GradientBound(probs, i, gscale));
+                            (0.25 * v.GradientBound(probs, i, gscale));
       worst_grad = std::max(worst_grad, excess);
       off += !(excess <= 1.0);
     }

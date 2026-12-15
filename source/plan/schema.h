@@ -355,7 +355,8 @@ struct PlanHeader {
   uint64_t rodata_size = 0;
   // The initial image the loader copies to the arena's first bytes (the
   // rest starts zeroed). The compiler writes persistent_size bytes; the
-  // loader requires only that the image lie in the plan and fit the arena.
+  // load contract holds the image inside the plan and no larger than the
+  // persistent segment, so no byte of it reaches a staged slot.
   uint64_t persist_init_offset = 0;
   uint64_t persist_init_size = 0;
   uint64_t emit_table_offset = 0;  // EmitEntry[emit_count]

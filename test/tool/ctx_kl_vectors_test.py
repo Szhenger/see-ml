@@ -147,8 +147,14 @@ class TheOracle(unittest.TestCase):
                 ratio = (case["rest"] / case["q_rest"]
                          if case["rest"] > 0.0 else 0.0)
                 exact = scale * np.asarray(case["g"])
-                bound = (1e-4 * np.abs(exact) +
-                         1e-5 * scale * q * (1.0 + ratio) + 1e-30)
+                kept = np.zeros(case["c"], bool)
+                kept[case["ids"]] = True
+                teacher = np.zeros(case["c"])
+                teacher[case["ids"]] = case["probs"]
+                entry = 1e-4 * np.abs(exact) + 1e-30
+                bound = np.where(kept,
+                                 entry + 2e-6 * scale * (q + teacher),
+                                 entry + 1e-5 * scale * q * (1.0 + ratio))
                 self.assertTrue(np.all(np.abs(grad - exact) <= bound),
                                 f"{np.max(np.abs(grad - exact) / bound):.3f} "
                                 "of the bound")

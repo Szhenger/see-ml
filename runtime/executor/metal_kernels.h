@@ -2964,11 +2964,16 @@ kernel void k_ctx_kl_bwd(KSIG, uint g [[thread_position_in_grid]],
     // stores no probability below FLT_MIN (a subnormal result is flushed
     // to zero; measured), so its q_R is 0 — 0 / 0 below, a NaN beside the
     // forward's +inf — or at least 2^-126, and rest / q_R is at most
-    // 2^126. A q_R that some device, or a CPU-resident forward, kept
-    // subnormal would overflow that quotient beside a finite loss; there
-    // the pair is first scaled by 2^64, exactly: the quotient is at most
-    // 2^85 and q_c * 2^64 below 2^-62. From FLT_MIN up the scale is 1 and
-    // every bit is the plain expression's.
+    // 2^126. A q_R that a device kept subnormal would overflow that
+    // quotient beside a finite loss; there the pair is first scaled by
+    // 2^64, exactly: the quotient is at most 2^85 and q_c * 2^64 below
+    // 2^-62. From FLT_MIN up the scale is 1 and every bit is the plain
+    // expression's. (What this does not reach: subnormal q written by a
+    // CPU-resident forward and summed here by a GPU that flushes — its
+    // q_R is 0 and the rest gradients are not finite beside the CPU's
+    // finite loss, in the band between the two backends' edges; the next
+    // loss stops the update. It needs a range boundary between the pair,
+    // which only the step-timing builds' phase split puts there.)
     const float q_rest = ctx_rest_sum(q, cols, lane, srt);
     const float up = q_rest < FLT_MIN ? 18446744073709551616.0f : 1.0f;
     const float ratio = rest / (q_rest * up);

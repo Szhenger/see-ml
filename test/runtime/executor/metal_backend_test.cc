@@ -1847,7 +1847,7 @@ TEST(MetalBackend, CtxKlLosesTheRestBucketOnlyWhereItsStoredMassIsZero) {
     for (int which = 0; which < 2; ++which) {
       const std::vector<float>& side = which == 0 ? twin->cpu : twin->gpu;
       const std::string who = label + (which == 0 ? " cpu" : " metal");
-      size_t rest_nans = 0, top_bad = 0, rest_bad = 0, off = 0;
+      size_t rest_nans = 0, top_bad = 0, rest_bad = 0, off = 0, top_off = 0;
       for (uint32_t c = 0; c < f.c; ++c) {
         const float d = side[f.d_at + c];
         const bool member = f.Member(0, c);
@@ -1863,10 +1863,18 @@ TEST(MetalBackend, CtxKlLosesTheRestBucketOnlyWhereItsStoredMassIsZero) {
         // band, the kernels' 1e-4 everywhere else.
         const double want = exact.d[c];
         const double tol = (band && !member ? 2e-3 : 1e-4) * std::fabs(want);
-        off += std::isfinite(d) && !(std::fabs(d - want) <= tol + 1e-12);
+        const bool wrong =
+            std::isfinite(d) && !(std::fabs(d - want) <= tol + 1e-12);
+        off += wrong;
+        top_off += member && wrong;
       }
       const float loss = side[f.loss_at];
       if (top_bad != 0) ADD_FAILURE(who + ": a top-k gradient is not finite");
+      // A kept class's entry, scale * (q_c - p_j), does not pass through
+      // q_R: it holds its value whether the bucket is held or lost.
+      if (top_off != 0)
+        ADD_FAILURE(who + ": " + std::to_string(top_off) +
+                    " top-k gradient entries off the f64 reference");
       if (held[which]) {
         if (!std::isfinite(loss) || rest_bad != 0)
           ADD_FAILURE(who + ": holds the bucket, loss " + std::to_string(loss) +

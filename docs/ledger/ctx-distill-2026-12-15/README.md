@@ -58,8 +58,11 @@ ctx-kl kernels are compensated sums — each lane keeps its additions'
 rounding errors, and the tree that joins the lanes carries them. On the
 same rows, with a teacher cut from the student (KL = 0), Metal's KL reads
 within 5e-8 of zero and a row's probabilities sum within 8e-8 of 1, as the
-CPU's do. The cross-entropy kernel is not changed here: it moves the
-committed Metal bits of every cross-entropy run.
+CPU's do (`tail.txt` has the test cases' own lines, before and after). The
+cross-entropy forwards — `k_xent_fwd` and `k_xent_masked_fwd` — are not
+changed here: that moves the committed Metal bits of every cross-entropy
+run, and a plan with the composite objective keeps the bias in its
+cross-entropy half until then.
 
 ## The twin, before and after
 
@@ -90,25 +93,32 @@ rest mass is 0.255.
 ## What the fix costs
 
 Asked before any run (`protocol-amendment-4.md`): the step after ÷ before
-on Metal, one plan, the two runtimes re-vendored onto one package; the
-line, not above 1.005.
+on Metal, one plan, the two runtimes re-vendored onto one package, four
+quads a model; the line, not above 1.005. What was then run, in order:
 
-- **SmolLM-135M** (`blocks/Q5_smollm_metal*.txt`, eight quads A B B A, five
-  kept): median **1.0021**, range 1.0007–1.0069. Within the line.
-- **Qwen2.5-0.5B, first block** (`blocks/Q5_qwen_metal.txt`, four quads
-  A B B A, two kept — 1.0055 and 1.0106): not established, and both kept
-  quads above the line.
-- **The order was one-sided.** Those blocks gave A every first slot, and
-  the first run after the pause between quads has its quad's highest GPU
-  clock (7.12 against 6.92, 6.93, 6.90 in one SmolLM quad). Ten of the
-  twelve quads read B slower, which that bias predicts as well as a cost
-  would. `protocol-amendment-5.md` was written before the next run.
-- **Qwen2.5-0.5B, balanced block** (`blocks/Q5_qwen_metal_balanced.txt`,
-  six quads alternating A B B A and B A A B, four kept): median **0.9952**,
-  range 0.9753–1.0083. All ten Qwen quads, six kept: 1.0011. Within the
-  line; single quads spread over 3 %, and no cost shows at that resolution.
-  SmolLM's 1.0021 comes from one-sided quads and is, if anything, high.
-- **Beside it, not in place of it — the pair alone**
+| block | quads (kept) | median of the kept | by the rule |
+|---|---|---|---|
+| SmolLM-135M, the registered four (`Q5_smollm_metal.txt`) | 4 (2: 1.0049, 1.0069) | 1.0059 | not established |
+| SmolLM-135M, four more, run without an amendment (`Q5_smollm_metal_2.txt`) | 4 (3) | 1.0019 | established |
+| SmolLM-135M, the eight together | 8 (5) | **1.0021** | established |
+| Qwen2.5-0.5B, the registered four (`Q5_qwen_metal.txt`) | 4 (2: 1.0055, 1.0106) | 1.0081 | not established |
+| Qwen2.5-0.5B, six more in a balanced order (`Q5_qwen_metal_balanced.txt`; `protocol-amendment-5.md`, written first) | 6 (4) | **0.9952** | established |
+| Qwen2.5-0.5B, the ten together | 10 (6) | 1.0011 | established |
+
+- Against the line: Qwen meets it in the balanced block. SmolLM's
+  registered block did not establish a ratio; with four more quads, which no
+  amendment covered, it reads 1.0021.
+- The first three blocks ran every quad A B B A, and eleven of their twelve
+  quads read B slower. Amendment 5 put that down to A holding the first slot
+  of every quad, where it said the GPU clock is highest (and counted ten).
+  The first slot had its quad's highest GPU clock in six of those twelve
+  quads and ran 0.7 to 1.0 % faster than the other three on average; in
+  the balanced block it had the highest clock in one quad of six and ran
+  1.0 % slower. So the premise did not replicate, and whether it explains
+  the one-sided blocks is not known. What the blocks say together: no cost
+  shows, and with single quads spreading 3 % and four to six of them kept
+  a block, nothing below about a percent of a step can be resolved here.
+- Beside the step ratio, not in place of it — the pair alone
   (`blocks/pair_alone.txt`; forward, backward and flush, 512 rows, 40 pairs
   a run, A B B A twice; not part of the question asked beforehand): 7.45 →
   7.40 ms at 49,152 classes (0.993) and 22.70 → 22.78 ms at 151,936

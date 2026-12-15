@@ -1522,9 +1522,12 @@ TEST(CoverageTable, NoByteOfAPlanOrCheckpointPreloadsAStagedSlot) {
     OpenPlan open(soft);
     open.h.persistent_size =
         up::RefOffset(open.h.label_ref) + open.h.label_bytes;
+    // The compiler lays the input slot below the labels, so a segment that
+    // reaches the labels has passed the input slot: the input rule answers
+    // (the label rule alone is held by the hand-built header above).
     const std::string why = LoadError(open);
     std::printf("  segment over the slots: %s\n", why.c_str());
-    EXPECT_STR_CONTAINS(why, "slot lies in the persistent segment");
+    EXPECT_STR_CONTAINS(why, "plan input slot lies in the persistent segment");
   }
 }
 
