@@ -1830,6 +1830,84 @@ TEST(MetalBackend, CtxKlLosesTheRestBucketOnlyWhereItsStoredMassIsZero) {
   }
 }
 
+/// `f` over a language model's logits: a bulk of N(0, 3) and one class 20
+/// above it a row, so tens of thousands of the row's exponentials lie below
+/// 2^-25 of its largest. That class is the row's first teacher id when
+/// `kept`, and a class of the rest bucket otherwise.
+CtxKl WithALanguageModelTail(CtxKl f, uint64_t seed, bool kept) {
+  std::mt19937_64 rng(seed);
+  std::normal_distribution<float> bulk(0.0f, 3.0f);
+  for (uint32_t row = 0; row < f.n; ++row) {
+    float* z = f.logits.data() + size_t{row} * f.c;
+    for (uint32_t c = 0; c < f.c; ++c) z[c] = bulk(rng);
+    uint32_t top = static_cast<uint32_t>(f.ids[size_t{row} * f.k]);
+    if (!kept) {
+      top = static_cast<uint32_t>(rng() % f.c);
+      while (f.Member(row, top)) top = (top + 1) % f.c;
+    }
+    z[top] = 20.0f;
+  }
+  return f;
+}
+
+TEST(MetalBackend, CtxKlSumsALanguageModelTailToF32sLastBits) {
+  if (Skip()) return;
+  // A running f32 sum near 2^k drops every term below 2^(k-25). A lane's
+  // plain accumulation of a head's exponentials therefore lost the tail
+  // behind the row's largest one: on these rows the softmax denominator
+  // read low by about 4e-6 at 49,152 classes and 1e-5 to 2e-5 at 151,936,
+  // every stored probability high by that fraction and the loss low by it
+  // — the twin against PyTorch sat one-signed below it for 120 steps
+  // (2026-12-15). The teacher here is cut from the student, so the bucket
+  // KL is 0 and the bias is the whole reading. Two layouts, because the
+  // two sums fail apart: a plain denominator reads the KL at -1.6e-6 to
+  // -9.5e-6 in either, and a plain rest sum beside a compensated
+  // denominator reads +2.3e-6 and +5.6e-6 only where the largest class is
+  // in the rest bucket. Both sums hold f32's last bits now — the floor of
+  // the main twin case, 1e-6, with the readings near 5e-8 — as the CPU's
+  // f64 sums always did.
+  for (const uint32_t c : {49152u, 151936u})
+    for (const bool kept : {true, false}) {
+      const std::string label = "C=" + std::to_string(c) +
+                                (kept ? " largest class kept" : " in the rest");
+      const CtxKl f = Converged(WithALanguageModelTail(
+          MakeCtxKl(6, c, 32, 1.0f, 77), 1234 + c, kept));
+      const CtxKlExact exact = CtxKlReference(f);
+      auto twin = RunTwin({f.Op(OpCode::kCtxKlFwd), f.Op(OpCode::kCtxKlBwd)},
+                          f.Arena(), {});
+      ASSERT_OK(twin);
+      double mass[2] = {0.0, 0.0};
+      for (int which = 0; which < 2; ++which) {
+        const std::vector<float>& side = which == 0 ? twin->cpu : twin->gpu;
+        const std::string who = label + (which == 0 ? " cpu" : " metal");
+        for (uint32_t row = 0; row < f.n; ++row) {
+          double sum = 0.0;
+          for (uint32_t i = 0; i < c; ++i)
+            sum += side[f.q_at + size_t{row} * c + i];
+          mass[which] = std::max(mass[which], std::fabs(sum - 1.0));
+        }
+        if (!(mass[which] <= 1e-6))
+          ADD_FAILURE(who + ": a row's probabilities sum " +
+                      std::to_string(mass[which] * 1e6) + "e-6 from 1");
+        if (!(std::fabs(side[f.loss_at]) <= 1e-6))
+          ADD_FAILURE(who + ": the matched teacher's KL reads " +
+                      std::to_string(side[f.loss_at] * 1e6) + "e-6");
+      }
+      const double excess =
+          std::max(CtxKlGradExcessVsCpu(f, *twin),
+                   CtxKlGradExcess(f, twin->gpu.data() + f.d_at, exact.d.data(),
+                                   exact.q.data()));
+      if (!(excess <= 1.0))
+        ADD_FAILURE(label + ": dlogits " + std::to_string(excess) +
+                    "x the bound");
+      std::printf(
+          "  %s: KL cpu %+.1e metal %+.1e; worst |sum q - 1| cpu %.1e "
+          "metal %.1e\n",
+          label.c_str(), static_cast<double>(twin->cpu[f.loss_at]),
+          static_cast<double>(twin->gpu[f.loss_at]), mass[0], mass[1]);
+    }
+}
+
 TEST(MetalBackend, ACtxKlRowPastTheKernelBoundRunsOnTheCpuKernels) {
   if (Skip()) return;
   // The static rule (WithinKernelLimits): a row of more than 2^19 classes

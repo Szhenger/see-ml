@@ -1297,6 +1297,40 @@ static inline float simd_sum_tree(float v) {
   v += simd_shuffle_xor(v, 1u);
   return v;
 }
+// A sum that keeps what f32 drops. A running f32 sum near 2^k loses every
+// term below 2^(k-25), and a language-model head's tail is tens of
+// thousands of them: the lane that held a row's largest exponential lost
+// the rest of its tail, so the row's sum read low — about 4e-6 at 49,152
+// classes and 1e-5 to 2e-5 at 151,936 (measured 2026-12-15), every
+// probability high by that fraction and the loss low by it, where the CPU
+// sums in f64.
+// comp_add keeps each addition's rounding error beside the sum (Neumaier's
+// form, exact whichever operand is the larger; the terms are never
+// negative), and simd_sum_tree_comp carries the errors through the shuffle
+// tree with a TwoSum a level — exact for either order of its operands, so
+// both lanes of a pair hold the same two values. The library compiles with
+// precise math: none of it is simplified away.
+struct comp_sum {
+  float s;
+  float c;
+};
+static inline comp_sum comp_add(comp_sum a, float e) {
+  const float t = a.s + e;
+  a.c += (a.s >= e) ? (a.s - t) + e : (e - t) + a.s;
+  a.s = t;
+  return a;
+}
+static inline float simd_sum_tree_comp(comp_sum a) {
+  for (ushort mask = 16; mask != 0; mask >>= 1) {
+    const float o = simd_shuffle_xor(a.s, mask);
+    const float t = a.s + o;
+    const float v = t - a.s;
+    const float err = (a.s - (t - v)) + (o - v);
+    a.c = (a.c + simd_shuffle_xor(a.c, mask)) + err;
+    a.s = t;
+  }
+  return a.s + a.c;
+}
 kernel void k_layernorm_fwd(KSIG, uint g [[thread_position_in_grid]],
                             uint lane [[thread_index_in_simdgroup]]) {
   const uint r = g >> 5;
@@ -2744,8 +2778,10 @@ kernel void k_xent_masked_bwd(KSIG, device float* scratch [[buffer(3)]],
 // --- Context distillation (opcodes 59 / 60, plan v28) -----------------------
 // The KL over k + 1 buckets against a teacher's stored top-k
 // (docs/compiler.md, "Context distillation"): one
-// simdgroup per row as k_xent_fwd, the max and the sums by the fixed
-// shuffle trees. "Is class c one of the row's k ids?" is answered exactly
+// simdgroup per row as k_xent_fwd, the max by the fixed shuffle tree and
+// the two sums over the classes — the softmax's and the rest mass —
+// compensated (comp_add, simd_sum_tree_comp), so a 150,000-class tail is
+// summed to f32's last bits. "Is class c one of the row's k ids?" is answered exactly
 // for any ids: the lanes sort a copy of the ids into threadgroup memory by
 // rank (stable, so even a duplicate the feeder refuses gets a slot of its
 // own), and each lane walks that list beside its classes — lane L sees
@@ -2793,16 +2829,17 @@ static inline void ctx_sort_ids(device const int* ids, uint k, uint lane,
   if (lane == 0u) out[k] = 0xFFFFFFFFu;
 }
 // q_R: the stored q summed over the classes not among the sorted ids, each
-// lane in class order, then the fixed tree.
+// lane in class order, then the fixed tree — compensated (comp_add): a rest
+// bucket that holds the row's likeliest class has the same tail to lose.
 static inline float ctx_rest_sum(device const float* q, uint cols, uint lane,
                                  threadgroup const uint* srt) {
-  float acc = 0.0f;
+  comp_sum acc = {0.0f, 0.0f};
   uint s = 0u, next = srt[0];
   for (uint c = lane; c < cols; c += 32u) {
     while (next < c) next = srt[++s];
-    if (next != c) acc += q[c];
+    if (next != c) acc = comp_add(acc, q[c]);
   }
-  return simd_sum_tree(acc);
+  return simd_sum_tree_comp(acc);
 }
 // Forward: q = softmax(x / T) to slot 3, the row's bracket
 //   sum_j p_j (log p_j - log q_j) + r (log r - log q_R)
@@ -2843,13 +2880,13 @@ kernel void k_ctx_kl_fwd(KSIG, device float* scratch [[buffer(3)]],
   m = max(m, simd_shuffle_xor(m, 4u));
   m = max(m, simd_shuffle_xor(m, 2u));
   m = max(m, simd_shuffle_xor(m, 1u));
-  float sum = 0.0f;
+  comp_sum lane_sum = {0.0f, 0.0f};
   for (uint c = lane; c < cols; c += 32u) {
     const float e = exp(x[c] * inv_t - m);
     q[c] = e;
-    sum += e;
+    lane_sum = comp_add(lane_sum, e);
   }
-  sum = simd_sum_tree(sum);
+  const float sum = simd_sum_tree_comp(lane_sum);
   const float inv = 1.0f / sum;
   for (uint c = lane; c < cols; c += 32u) q[c] *= inv;
   // The rest bucket is skipped whole when the teacher put no mass there
