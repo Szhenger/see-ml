@@ -1,0 +1,4 @@
+quad 1 | A 673.06 g5.63 l6.1:WindowServer | B 677.18 g5.55 l33.1:com.apple.WebKit.WebContent | B 667.13 g5.74 l8.4:com.apple.WebKit.WebContent | A 657.11 g5.86 l23.5:WindowServer
+quad 2 | A 662.32 g5.88 l22.5:WindowServer | B 679.24 g5.45 l38.1:WindowServer | B 660.72 g5.83 l36.6:WindowServer | A 670.31 g5.77 l11.7:WindowServer
+quad 3 | A 668.24 g5.76 l8.1:com.apple.WebKit.WebContent | B 666.06 g5.72 l32.8:WindowServer | B 666.27 g5.78 l60.6:claude | A 661.06 g5.82 l26.8:com.apple.WebKit.WebContent
+quad 4 | A 655.15 g5.93 l14.7:cloudd | B 683.00 g5.52 l91.1:duetexpertd | B 703.50 g5.37 l18.8:WindowServer | A 668.18 g5.76 l31.9:com.apple.WebKit.WebContent

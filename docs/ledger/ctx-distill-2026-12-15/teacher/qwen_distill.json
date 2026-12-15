@@ -1,0 +1,62 @@
+{
+ "batch": 16,
+ "cache_check": {
+  "max_abs_delta": 0.0,
+  "records": 4,
+  "tolerance": 0.001
+ },
+ "context": {
+  "path": "~/SeeAI/see-ai/.claude/worktrees/ctx-distill/out/ctx/data/context.txt",
+  "sha256": "ff87dfa17636e13f946447b64e72d35793a0b4d08671c82917c8a895a76e8c3e",
+  "tokens": 1626
+ },
+ "corpus": {
+  "bytes": 33863656,
+  "path": "~/SeeAI/see-ai/.claude/worktrees/ctx-distill/out/ctx/data/qwen_ctx.sds",
+  "sha256": "f477b6c7904696639e23ab83b9714425b2cf89ea1803125ad583cdc27e42a344"
+ },
+ "device": "mps",
+ "distill_weight": 1.0,
+ "k": 32,
+ "records": {
+  "count": 1002,
+  "digest": "4a5931001e6270ea",
+  "path": "~/SeeAI/see-ai/.claude/worktrees/bench-2026-12-10/out/bench-2026-12-10/materials/corpus.txt",
+  "positions": 128256,
+  "seq_len": 128,
+  "source": "text",
+  "tokenizer_hash": "0000000000000000"
+ },
+ "rest": {
+  "max": 0.863638840115609,
+  "mean": 0.255103987205592,
+  "min": 4.403503682919803e-08
+ },
+ "schema": 1,
+ "teacher": {
+  "attention": "sdpa",
+  "config_sha256": "479dcf0c5286339e41ad3992cd08ae88a467c4187587936248e2b7c96283484b",
+  "dir": "~/.cache/huggingface/hub/models--Qwen--Qwen2.5-0.5B/snapshots/060db6499f32faf8b98477b0a26969ef7d8b9987",
+  "max_positions": 32768,
+  "run_dtypes": [
+   "float32"
+  ],
+  "stored_dtype": "bfloat16",
+  "tokenizer_sha256": "c0382117ea329cdf097041132f6d735924b697924d6f6fc3945713e96ce87539",
+  "vocab": 151936,
+  "weights_sha256": {
+   "model.safetensors": "88c142557820ccad55bb59756bfcfcf891de9cc6202816bd346445188a0ed342"
+  }
+ },
+ "temperature": 1.0,
+ "temperature_bits": 1065353216,
+ "tool": "tool/distill_corpus.py",
+ "versions": {
+  "numpy": "2.5.3",
+  "python": "3.14.7",
+  "tokenizers": "0.23.2",
+  "torch": "2.14.0",
+  "transformers": "5.17.0"
+ },
+ "wall_seconds": 216.957
+}

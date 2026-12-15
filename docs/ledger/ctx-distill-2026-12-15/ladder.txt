@@ -1,0 +1,43 @@
+# Where a stored probability reaches zero, per backend (2026-12-15, Apple M5; a temporary test case over
+# k_ctx_kl_fwd and the CPU's CtxKlFwd). One row a gap: `tied` top-k classes at logit 0, the other 64 - tied classes
+# `gap` below, T = 1, r = 0.5. Columns: the exact q of a rest class; what each backend stored (value, bits); the
+# rest class's gradient from the backward.
+# FLT_MIN = 1.175494e-38 (bits 0x00800000). The GPU stores no value below it: a subnormal result is flushed to 0.
+tied=8
+    gap   80.0  f64 q 2.2561e-36 | cpu q 2.256064e-36 (0x043fecba) d -2.0292e-04 | gpu q 2.256064e-36 (0x043fecbb) d -2.0292e-04
+    gap   83.0  f64 q 1.1232e-37 | cpu q 1.123228e-37 (0x0218e2cb) d -2.0292e-04 | gpu q 1.123228e-37 (0x0218e2cc) d -2.0292e-04
+    gap   84.5  f64 q 2.5063e-38 | cpu q 2.506261e-38 (0x0108742e) d -2.0292e-04 | gpu q 2.506261e-38 (0x0108742f) d -2.0292e-04
+    gap   85.0  f64 q 1.5201e-38 | cpu q 1.520124e-38 (0x00a586e0) d -2.0292e-04 | gpu q 1.520124e-38 (0x00a586e1) d -2.0292e-04
+    gap   85.2  f64 q 1.2446e-38 | cpu q 1.244576e-38 (0x008785b8) d -2.0292e-04 | gpu q 1.244576e-38 (0x008785b9) d -2.0292e-04
+    gap   85.3  f64 q 1.1261e-38 | cpu q 1.126132e-38 (0x007a9ffc) d -2.0292e-04 | gpu q 0.000000e+00 (0x00000000) d nan
+    gap   85.5  f64 q 9.2200e-39 | cpu q 9.220020e-39 (0x006465aa) d -2.0292e-04 | gpu q 0.000000e+00 (0x00000000) d nan
+    gap   86.0  f64 q 5.5922e-39 | cpu q 5.592223e-39 (0x003ce4d8) d -2.0292e-04 | gpu q 0.000000e+00 (0x00000000) d nan
+    gap   87.0  f64 q 2.0573e-39 | cpu q 2.057264e-39 (0x001666d1) d -2.0292e-04 | gpu q 0.000000e+00 (0x00000000) d nan
+    gap   87.3  f64 q 1.5241e-39 | cpu q 1.524054e-39 (0x00109871) d -2.0292e-04 | gpu q 0.000000e+00 (0x00000000) d nan
+    gap   87.4  f64 q 1.3790e-39 | cpu q 1.379023e-39 (0x000f0428) d -2.0292e-04 | gpu q 0.000000e+00 (0x00000000) d nan
+    gap   88.0  f64 q 7.5683e-40 | cpu q 7.568245e-40 (0x00083db8) d -2.0292e-04 | gpu q 0.000000e+00 (0x00000000) d nan
+    gap   90.0  f64 q 1.0243e-40 | cpu q 1.024251e-40 (0x00011d85) d -2.0292e-04 | gpu q 0.000000e+00 (0x00000000) d nan
+    gap   95.0  f64 q 6.9014e-43 | cpu q 6.894388e-43 (0x000001ec) d -2.0292e-04 | gpu q 0.000000e+00 (0x00000000) d nan
+    gap  100.0  f64 q 4.6501e-45 | cpu q 4.203895e-45 (0x00000003) d -2.0292e-04 | gpu q 0.000000e+00 (0x00000000) d nan
+    gap  101.5  f64 q 1.0376e-45 | cpu q 1.401298e-45 (0x00000001) d -2.0292e-04 | gpu q 0.000000e+00 (0x00000000) d nan
+    gap  102.0  f64 q 6.2932e-46 | cpu q 0.000000e+00 (0x00000000) d nan | gpu q 0.000000e+00 (0x00000000) d nan
+    gap  103.0  f64 q 2.3151e-46 | cpu q 0.000000e+00 (0x00000000) d nan | gpu q 0.000000e+00 (0x00000000) d nan
+    gap  104.0  f64 q 8.5169e-47 | cpu q 0.000000e+00 (0x00000000) d nan | gpu q 0.000000e+00 (0x00000000) d nan
+    gap  110.0  f64 q 2.1111e-49 | cpu q 0.000000e+00 (0x00000000) d nan | gpu q 0.000000e+00 (0x00000000) d nan
+tied=1
+    gap   80.0  f64 q 1.8049e-35 | cpu q 1.804851e-35 (0x05bfecba) d -1.8038e-04 | gpu q 1.804851e-35 (0x05bfecbb) d -1.8038e-04
+    gap   85.0  f64 q 1.2161e-37 | cpu q 1.216099e-37 (0x022586e0) d -1.8038e-04 | gpu q 1.216099e-37 (0x022586e1) d -1.8038e-04
+    gap   86.0  f64 q 4.4738e-38 | cpu q 4.473779e-38 (0x01739362) d -1.8038e-04 | gpu q 4.473779e-38 (0x01739362) d -1.8038e-04
+    gap   87.0  f64 q 1.6458e-38 | cpu q 1.645811e-38 (0x00b33687) d -1.8038e-04 | gpu q 1.645811e-38 (0x00b33687) d -1.8038e-04
+    gap   87.3  f64 q 1.2192e-38 | cpu q 1.219243e-38 (0x0084c38b) d -1.8038e-04 | gpu q 1.219243e-38 (0x0084c38b) d -1.8038e-04
+    gap   87.4  f64 q 1.1032e-38 | cpu q 1.103219e-38 (0x00782140) d -1.8038e-04 | gpu q 0.000000e+00 (0x00000000) d nan
+    gap   88.0  f64 q 6.0546e-39 | cpu q 6.054601e-39 (0x0041edc4) d -1.8038e-04 | gpu q 0.000000e+00 (0x00000000) d nan
+    gap   90.0  f64 q 8.1940e-40 | cpu q 8.194009e-40 (0x0008ec28) d -1.8038e-04 | gpu q 0.000000e+00 (0x00000000) d nan
+    gap   95.0  f64 q 5.5211e-42 | cpu q 5.521116e-42 (0x00000f64) d -1.8038e-04 | gpu q 0.000000e+00 (0x00000000) d nan
+    gap  100.0  f64 q 3.7201e-44 | cpu q 3.783506e-44 (0x0000001b) d -1.8038e-04 | gpu q 0.000000e+00 (0x00000000) d nan
+    gap  103.0  f64 q 1.8521e-45 | cpu q 1.401298e-45 (0x00000001) d -1.8038e-04 | gpu q 0.000000e+00 (0x00000000) d nan
+    gap  103.5  f64 q 1.1234e-45 | cpu q 1.401298e-45 (0x00000001) d -1.8038e-04 | gpu q 0.000000e+00 (0x00000000) d nan
+    gap  104.0  f64 q 6.8136e-46 | cpu q 0.000000e+00 (0x00000000) d nan | gpu q 0.000000e+00 (0x00000000) d nan
+    gap  110.0  f64 q 1.6889e-48 | cpu q 0.000000e+00 (0x00000000) d nan | gpu q 0.000000e+00 (0x00000000) d nan
+# (Rows of the run that add nothing to these are left out; the gradients are those of the kernels of that morning,
+# before the backward's quotient was scaled for a kept subnormal q_R — on this GPU the same values.)

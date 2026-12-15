@@ -1,0 +1,4 @@
+quad 1 | A 224.01 g7.12 l16.4:com.apple.WebKit.WebContent | B 226.02 g6.92 l9.8:WindowServer | B 226.59 g6.93 l10.9:WindowServer | A 227.65 g6.90 l21.4:com.apple.WebKit.WebContent
+quad 2 | A 227.68 g6.88 l20.1:com.apple.WebKit.WebContent | B 228.68 g6.79 l8.1:com.apple.WebKit.WebContent | B 228.52 g6.83 l26.2:com.apple.WebKit.WebContent | A 228.64 g6.74 l13.9:WindowServer
+quad 3 | A 229.78 g6.75 l10.5:WindowServer | B 226.75 g6.92 l12.1:WindowServer | B 229.67 g6.72 l22.1:com.apple.WebKit.WebContent | A 236.92 g6.34 l7.7:WindowServer
+quad 4 | A 232.90 g6.52 l40.2:com.apple.WebKit.WebContent | B 230.47 g6.69 l19.9:com.apple.WebKit.WebContent | B 230.34 g6.69 l22.7:com.apple.WebKit.WebContent | A 227.60 g6.85 l7.1:WindowServer

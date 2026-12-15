@@ -1,0 +1,15 @@
+{
+ "system": "torch eager",
+ "backend": "mps",
+ "precision": "f32",
+ "torch": "2.14.0",
+ "compile": false,
+ "records_digest": "4a5931001e6270ea",
+ "loss_curve": [
+  0.5290042161941528,
+  0.5072839856147766
+ ],
+ "objective": "ctx-kl",
+ "soft_k": 32,
+ "soft_temperature": 1.0
+}

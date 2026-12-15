@@ -484,8 +484,9 @@ within 5.2e-5 relative over all 120 steps, with no separation, and on the
 held-out loss to 6e-7 before training and 4e-7 after (0.44537941 against
 0.44537966; 0.16838062 against 0.16838024). The protocol's first-step line,
 1e-5 relative, was **missed** at 1.22e-5 (3.8e-6 absolute on a loss of
-0.31): the line was written against a loss a tenth the size of the
-cross-entropy's, and is reported as written.
+0.31). It was put down that day to the line's scale. That was wrong: the
+miss was a defect in the Metal loss kernels, found and fixed the next day
+(the next section).
 
 **Does it distill?** (`e2e/`; 120 steps, one adapter draw, the same
 records; 106 held-out records, each student scored on both objectives.)
@@ -507,9 +508,61 @@ post-processing was vectorized, 80 s after, on the same device and batch;
 the two corpora are the same bytes.
 
 **Owed.** The same table on AC power with Low Power Mode off; three clean
-quads for the two cells marked *not established*; Qwen2.5-0.5B, whose
-vocabulary is three times wider; a CPU round beside PyTorch; and more than
+quads for the two cells marked *not established*; the step table on
+Qwen2.5-0.5B (its twin is below); a CPU round beside PyTorch; and more than
 one round on Metal.
+
+## Context distillation, the twin on two models (2026-12-15)
+
+Raw records: [`docs/ledger/ctx-distill-2026-12-15/`](ledger/ctx-distill-2026-12-15/README.md).
+The same host and power state as the day before, so ratios only.
+
+**What the twin was hiding.** On Qwen2.5-0.5B, whose vocabulary is three
+times SmolLM's, the twin missed both of its lines — 2.1e-5 at the first
+step, 1.2e-4 over the first 50 — and SeeML sat *below* PyTorch on every one
+of those 50 steps, by a steady 1.1e-5. A difference that keeps its sign is
+neither rounding nor divergence. The first step on four more arithmetic
+paths placed it: PyTorch on the CPU in f64 and in f32, PyTorch on MPS and
+SeeML's CPU backend agree within 5e-7 on SmolLM (1.3e-6 on Qwen, where it
+is PyTorch's MPS path that strays); SeeML on Metal alone read 4.2e-6 and
+1.25e-5 low.
+
+The cause was the one fixed in the CPU kernels on 2026-11-30, at a
+thirty-second of its size: a running f32 sum near 2^k drops every term
+below 2^(k−25), each GPU lane summed its share of the row's exponentials
+plainly, and the lane holding the largest one lost the rest of its tail.
+The softmax denominator read low by 4e-6 at 49,152 classes and up to 2e-5
+at 151,936; every probability was high by that fraction and the loss low
+by it. The ctx-kl kernels now sum the denominator and the rest mass with
+compensated sums ([runtime.md](runtime.md)), and agree with the CPU to
+f32's last bits.
+
+| twin, 120 steps, Metal against PyTorch MPS | first step (line 1e-5) | first 50 steps, worst (line 1e-4) | all 120, worst |
+|---|---|---|---|
+| SmolLM-135M, before | 1.22e-5 | 1.31e-5 | 5.2e-5 |
+| SmolLM-135M, after | 7.3e-7 | 4.8e-6 | 5.4e-6 |
+| Qwen2.5-0.5B, before | 2.10e-5 | 1.23e-4 | 1.7e-4 |
+| Qwen2.5-0.5B, after | 1.7e-6 | 1.5e-5 | 5.0e-5 |
+
+Both lines are met on both models. What remains on Qwen is 1.5e-6 the
+other way, and belongs to PyTorch's f32 path on MPS, which sits 1.3e-6
+below the f64 reference there.
+
+**What it costs.** Asked before any run, with a line of 1.005: the step
+after ÷ before, one plan under both runtimes. SmolLM-135M: 1.0021 (five
+kept quads of eight, 1.0007–1.0069). Qwen2.5-0.5B: *not established* (two
+kept quads of four; the GPU's clock moved one binary's step by 2.8 % within
+the block). The pair alone settles what the step clock could not: 7.45 →
+7.40 ms at 49,152 classes and 22.70 → 22.78 ms at 151,936, no difference
+within ±0.4 % — and the pair is 3.3 % of a step, so the change is at most
+about 0.015 % of one.
+
+**Still plain: the cross-entropy's Metal forward.** `k_xent_fwd` sums its
+denominator the way the ctx-kl kernels did, and on rows with a language
+model's tail its loss reads 5e-6 low at 49,152 classes and 1e-5 at 151,936.
+The repair is the same two helpers, but it moves the committed Metal bits
+of every cross-entropy run, so it is a change of its own and is not in
+this one.
 
 ## History
 
