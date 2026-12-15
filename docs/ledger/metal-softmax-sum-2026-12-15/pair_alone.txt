@@ -1,0 +1,21 @@
+# The cross-entropy pair alone on Metal (forward + backward + flush), N = 512 rows, 40 timed pairs a run after 5 warm-up.
+# A = kernels of 178a4f8 (plain lane sums), B = the compensated sum. Order A B B A, twice. M5, battery, Low Power Mode.
+A  C=49152  median 5.890 ms, min 5.802, p90 6.038 (loss 0.0089830)
+A  C=151936 median 17.944 ms, min 17.695, p90 18.847 (loss 0.0277151)
+B  C=49152  median 6.246 ms, min 5.827, p90 7.451 (loss 0.0089852)
+B  C=151936 median 18.784 ms, min 17.764, p90 21.494 (loss 0.0277217)
+B  C=49152  median 6.057 ms, min 5.788, p90 6.822 (loss 0.0089852)
+B  C=151936 median 18.623 ms, min 17.807, p90 19.728 (loss 0.0277217)
+A  C=49152  median 6.035 ms, min 5.848, p90 6.480 (loss 0.0089830)
+A  C=151936 median 18.233 ms, min 17.576, p90 21.508 (loss 0.0277151)
+A  C=49152  median 6.026 ms, min 5.813, p90 6.312 (loss 0.0089830)
+A  C=151936 median 18.448 ms, min 17.645, p90 21.037 (loss 0.0277151)
+B  C=49152  median 5.892 ms, min 5.772, p90 6.036 (loss 0.0089852)
+B  C=151936 median 17.681 ms, min 17.445, p90 20.034 (loss 0.0277217)
+B  C=49152  median 6.130 ms, min 5.838, p90 6.674 (loss 0.0089852)
+B  C=151936 median 17.822 ms, min 17.483, p90 18.598 (loss 0.0277217)
+A  C=49152  median 6.026 ms, min 5.783, p90 6.395 (loss 0.0089830)
+A  C=151936 median 18.078 ms, min 17.649, p90 18.699 (loss 0.0277151)
+# Means of the four runs' medians: C=49152 A 5.994 B 6.081 (B/A 1.015); C=151936 A 18.176 B 18.228 (1.003).
+# Means of the four runs' minima:  C=49152 A 5.812 B 5.806 (0.999);     C=151936 A 17.641 B 17.625 (0.999).
+# The machine was less quiet than for the ctx-kl pair (p90 up to 21 ms); the minima are the steadier reading.

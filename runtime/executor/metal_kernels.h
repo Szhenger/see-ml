@@ -2616,8 +2616,11 @@ kernel void k_attn_dv_tiled_mma(KSIG, uint3 tg [[threadgroup_position_in_grid]],
 
 // --- Softmax cross-entropy (opcodes 11 / 12; F8 #139) ----------------------
 // The loss ran on the CPU until F8, draining the GPU every pass. One
-// simdgroup per row over C columns (49,152 at an LM head), max and sum by
-// the fixed shuffle trees; the row's -log p[label] lands in scratch[row]
+// simdgroup per row over C columns (49,152 at an LM head), the max by the
+// fixed shuffle tree and the sum compensated (comp_add,
+// simd_sum_tree_comp: a plain f32 lane sum dropped the tail behind the
+// row's largest exponential and read 5e-6 low at 49,152 classes, 1e-5 at
+// 151,936); the row's -log p[label] lands in scratch[row]
 // and k_xent_finish folds the rows in order (compensated f32; the CPU
 // folds its chunk partials in f64) into the loss slot. The CPU's NaN rule
 // is kept: a NaN probability propagates, and one below the floor is read
@@ -2640,14 +2643,15 @@ kernel void k_xent_fwd(KSIG, device float* scratch [[buffer(3)]],
   m = max(m, simd_shuffle_xor(m, 4u));
   m = max(m, simd_shuffle_xor(m, 2u));
   m = max(m, simd_shuffle_xor(m, 1u));
-  float sum = 0.0f, pl = 0.0f;
+  comp_sum lane_sum = {0.0f, 0.0f};
+  float pl = 0.0f;
   for (uint c = lane; c < cols; c += 32u) {
     const float e = exp(x[c] - m);
     pr[c] = e;
-    sum += e;
+    lane_sum = comp_add(lane_sum, e);
     if (c == label) pl = e;
   }
-  sum = simd_sum_tree(sum);
+  const float sum = simd_sum_tree_comp(lane_sum);
   const float inv = 1.0f / sum;
   for (uint c = lane; c < cols; c += 32u) pr[c] *= inv;
   // The label's probability as its lane computed it (e * inv, the CPU's
@@ -2709,14 +2713,15 @@ kernel void k_xent_masked_fwd(KSIG, device float* scratch [[buffer(3)]],
   m = max(m, simd_shuffle_xor(m, 4u));
   m = max(m, simd_shuffle_xor(m, 2u));
   m = max(m, simd_shuffle_xor(m, 1u));
-  float sum = 0.0f, pl = 0.0f;
+  comp_sum lane_sum = {0.0f, 0.0f};
+  float pl = 0.0f;
   for (uint c = lane; c < cols; c += 32u) {
     const float e = exp(x[c] - m);
     pr[c] = e;
-    sum += e;
+    lane_sum = comp_add(lane_sum, e);
     if (label >= 0 && c == (uint)label) pl = e;
   }
-  sum = simd_sum_tree(sum);
+  const float sum = simd_sum_tree_comp(lane_sum);
   const float inv = 1.0f / sum;
   for (uint c = lane; c < cols; c += 32u) pr[c] *= inv;
   pl = simd_sum_tree(pl * inv);
