@@ -31,9 +31,10 @@ docs/compiler.md) and rows as long as a language model's head (the
 dedicated Metal cases generate those). Every case here has one answer.
 
 Standard library only, and only operations that give the same bits on
-every platform: the stream is random.Random.random() (the one method
-Python keeps stable across versions), the arithmetic on it is IEEE
-addition, multiplication and division, and every exponential and logarithm
+every platform and every Python: the stream is random.Random.random()
+(the one method Python keeps stable across versions), the arithmetic on it
+is IEEE addition, multiplication and division in a stated order (not the
+builtin sum(), which changed in 3.12), and every exponential and logarithm
 is decimal's, which is correctly rounded. So the file is the same bytes
 wherever it is written, and the committed copy is byte-compared against a
 fresh run by test/tool/ctx_kl_vectors_test.py.
@@ -57,11 +58,20 @@ def f32(x):
     return struct.unpack("<f", struct.pack("<f", x))[0]
 
 
+def total_of(values):
+    """Floats added left to right. The builtin sum() is not this on every
+    Python: from 3.12 it compensates, and may differ in the last bit."""
+    total = 0.0
+    for v in values:
+        total += v
+    return total
+
+
 def normal(rng, sigma):
     """About N(0, sigma): twelve uniforms summed (Irwin-Hall). Only
     additions and one multiply, so the same double on every platform — a
     library log or cos may differ in its last bit from one to the next."""
-    return sigma * (sum(rng.random() for _ in range(12)) - 6.0)
+    return sigma * (total_of(rng.random() for _ in range(12)) - 6.0)
 
 
 def teacher(rng, k, rest, zeros=()):
@@ -69,7 +79,7 @@ def teacher(rng, k, rest, zeros=()):
     slots in `zeros` are 0. Sums to 1 within float32 rounding."""
     w = [0.0 if j in zeros else float(Decimal(normal(rng, 1.0)).exp())
          for j in range(k)]
-    total = sum(w)
+    total = total_of(w)
     probs = [f32((1.0 - rest) * x / total) for x in w]
     return probs, f32(rest)
 
