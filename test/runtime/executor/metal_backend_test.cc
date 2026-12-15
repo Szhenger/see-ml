@@ -27,6 +27,7 @@
 
 #include "test/framework/seetest.h"
 #include "test/support/builders.h"
+#include "test/support/ctx_kl_vectors.h"
 
 #if defined(__APPLE__)
 
@@ -1684,6 +1685,64 @@ TEST(MetalBackend, CtxKlKernelsMatchTheCpuAndTheF64ReferenceBitwiseRunToRun) {
       "  worst: loss %.2e relative (%.3f of the floor at convergence); q "
       "%.2e relative; dlogits %.3f of the bound\n",
       worst_loss, worst_floor, worst_q, worst_d);
+}
+
+TEST(MetalBackend, CtxKlMatchesTheCommittedConformanceVectors) {
+  if (Skip()) return;
+  // The committed rows (test/fixtures/golden/ctx_kl_vectors.txt; loss and
+  // gradient to 60 digits), through the instruction pair on both backends:
+  // the same file the CPU kernels' suite and the Python oracle read. Each
+  // side against the vector, not against the other — the loss within 1e-5
+  // (and 1e-6 T^2 where the KL is 0), every gradient entry within the
+  // file's bound.
+  std::string error;
+  const std::vector<seeml::testing::CtxKlVector> vectors =
+      seeml::testing::ReadCtxKlVectors(
+          seeml::testing::RepoRoot() +
+              "/test/fixtures/golden/ctx_kl_vectors.txt",
+          &error);
+  if (vectors.empty()) ADD_FAILURE(error);
+  double worst[2] = {0.0, 0.0};
+  for (const seeml::testing::CtxKlVector& v : vectors) {
+    CtxKl f;
+    f.n = 1;
+    f.c = v.c;
+    f.k = v.k;
+    f.t = v.t;
+    f.logits = v.z;
+    f.ids = v.ids;
+    f.probs = v.probs;
+    f.rest = {v.rest};
+    f.Lay();
+    auto twin = RunTwin({f.Op(OpCode::kCtxKlFwd), f.Op(OpCode::kCtxKlBwd)},
+                        f.Arena(), {});
+    ASSERT_OK(twin);
+    const double scale = double{v.t} * v.t, want = scale * v.loss;
+    const double gscale = double{f.seed} * v.t;
+    const std::vector<double> probs = v.Probabilities();
+    for (int which = 0; which < 2; ++which) {
+      const std::vector<float>& side = which == 0 ? twin->cpu : twin->gpu;
+      const std::string who = v.name + (which == 0 ? " cpu" : " metal");
+      if (!(std::fabs(side[f.loss_at] - want) <=
+            1e-5 * std::fabs(want) + 1e-6 * scale))
+        ADD_FAILURE(who + ": loss " + std::to_string(side[f.loss_at]) +
+                    ", the vector " + std::to_string(want));
+      size_t off = 0;
+      for (uint32_t i = 0; i < v.c; ++i) {
+        const double excess = std::fabs(side[f.d_at + i] - gscale * v.g[i]) /
+                              v.GradientBound(probs, i, gscale);
+        worst[which] = std::max(worst[which], excess);
+        off += !(excess <= 1.0);
+      }
+      if (off != 0)
+        ADD_FAILURE(who + ": " + std::to_string(off) +
+                    " gradient entries off the vector");
+    }
+  }
+  std::printf(
+      "  %zu vectors; worst gradient, of its bound: cpu %.3f metal "
+      "%.3f\n",
+      vectors.size(), worst[0], worst[1]);
 }
 
 TEST(MetalBackend, CtxKlPropagatesNonFiniteValuesAsTheCpuDoes) {
