@@ -1988,6 +1988,80 @@ TEST(MetalBackend, CtxKlSumsALanguageModelTailToF32sLastBits) {
     }
 }
 
+TEST(MetalBackend, CrossEntropySumsALanguageModelTailToF32sLastBits) {
+  if (Skip()) return;
+  // The cross-entropy forwards over the rows of the ctx-kl case above (a
+  // bulk of N(0, 3) and one class 20 above it), each row's label that
+  // largest class, so the row's loss is the log of its denominator and
+  // nothing else. A lane's plain f32 sum dropped the tail behind the
+  // largest exponential: on these rows the loss read 1.6e-6 low at 49,152
+  // classes and 8.0e-6 at 151,936, a row's probabilities summing 3.9e-6
+  // and 1.9e-5 above 1 (with a label in the bulk, 5.3e-6 and 1.0e-5 low),
+  // where the CPU's f64 sum is exact to f32's last bits. Compensated, the
+  // two agree to 5e-8: the plain forward and the masked one (one row
+  // ignored).
+  for (const uint32_t c : {49152u, 151936u})
+    for (const bool masked : {false, true}) {
+      const std::string label =
+          "C=" + std::to_string(c) + (masked ? " masked" : " plain");
+      const uint32_t n = 6;
+      const CtxKl rows =
+          WithALanguageModelTail(MakeCtxKl(n, c, 32, 1.0f, 77), 1234 + c, true);
+      const size_t nc = size_t{n} * c;
+      const size_t labels_at = nc, loss_at = nc + 16, probs_at = nc + 32;
+      std::vector<float> arena(probs_at + nc, 0.0f);
+      std::copy(rows.logits.begin(), rows.logits.end(), arena.begin());
+      double want = 0.0;
+      uint32_t counted = 0;
+      for (uint32_t row = 0; row < n; ++row) {
+        const float* z = rows.logits.data() + size_t{row} * c;
+        const int32_t top = rows.ids[size_t{row} * rows.k];
+        const bool ignored = masked && row == 2;
+        arena[labels_at + row] = std::bit_cast<float>(ignored ? -1 : top);
+        if (ignored) continue;
+        double m = -INFINITY, sum = 0.0;
+        for (uint32_t i = 0; i < c; ++i) m = std::max(m, double{z[i]});
+        for (uint32_t i = 0; i < c; ++i) sum += std::exp(double{z[i]} - m);
+        want += m + std::log(sum) - double{z[top]};
+        ++counted;
+      }
+      want /= counted;
+      UpdateInstruction ins;
+      ins.opcode = static_cast<uint16_t>(masked ? OpCode::kSoftmaxXEntMaskedFwd
+                                                : OpCode::kSoftmaxXEntFwd);
+      ins.in[0] = MakeArenaRef(0);
+      ins.in[1] = MakeArenaRef(labels_at * 4);
+      ins.in[2] = MakeArenaRef(loss_at * 4);
+      ins.in[3] = MakeArenaRef(probs_at * 4);
+      ins.out[0] = n;
+      ins.out[1] = c;
+      auto twin = RunTwin({ins}, arena, {});
+      ASSERT_OK(twin);
+      double mass[2] = {0.0, 0.0};
+      for (int which = 0; which < 2; ++which) {
+        const std::vector<float>& side = which == 0 ? twin->cpu : twin->gpu;
+        const std::string who = label + (which == 0 ? " cpu" : " metal");
+        for (uint32_t row = 0; row < n; ++row) {
+          double sum = 0.0;
+          for (uint32_t i = 0; i < c; ++i)
+            sum += side[probs_at + size_t{row} * c + i];
+          mass[which] = std::max(mass[which], std::fabs(sum - 1.0));
+        }
+        if (!(mass[which] <= 1e-6))
+          ADD_FAILURE(who + ": a row's probabilities sum " +
+                      std::to_string(mass[which] * 1e6) + "e-6 from 1");
+        if (!(std::fabs(side[loss_at] - want) <= 1e-6))
+          ADD_FAILURE(who + ": loss " + std::to_string(side[loss_at]) +
+                      " f64 " + std::to_string(want));
+      }
+      std::printf(
+          "  %s: loss f64 %.7f, cpu %+.1e metal %+.1e; worst |sum p - "
+          "1| cpu %.1e metal %.1e\n",
+          label.c_str(), want, twin->cpu[loss_at] - want,
+          twin->gpu[loss_at] - want, mass[0], mass[1]);
+    }
+}
+
 TEST(MetalBackend, CtxKlTakesATeacherMassBelowFltMinAsTheCpuDoes) {
   if (Skip()) return;
   // The corpus reader admits a teacher probability or a rest mass anywhere

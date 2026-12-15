@@ -564,14 +564,16 @@ beforehand:
 the pair alone takes 7.45 → 7.40 ms at 49,152 classes and 22.70 → 22.78 ms
 at 151,936, and is 3.3 % of a step.
 
-**Still plain: the cross-entropy's Metal forwards.** `k_xent_fwd` and
-`k_xent_masked_fwd` sum their denominator the way the ctx-kl kernels did,
-and on rows with a language model's tail the loss reads 5e-6 low at 49,152
-classes and 1e-5 at 151,936 — in a plan with the composite objective, in
-its cross-entropy half.
-The repair is the same two helpers, but it moves the committed Metal bits
-of every cross-entropy run, so it is a change of its own and is not in
-this one.
+**The cross-entropy's Metal forwards** (`k_xent_fwd`, `k_xent_masked_fwd`)
+summed their denominator the way the ctx-kl kernels did, and are repaired
+the same way ([ledger](ledger/metal-softmax-sum-2026-12-15/README.md)). On
+rows with a language model's tail the loss read 5e-6 low at 49,152 classes
+and 1e-5 at 151,936; on the first training step of real data it sat 5.0e-6
+(SmolLM-135M) and 1.4e-5 (Qwen2.5-0.5B) below the CPU backend's, and now
+1.0e-6 and 0 — the loss log's last digit. The pair alone, minima of four
+runs a side: 0.999 at both vocabulary sizes (the medians, in a noisy hour,
+1.015 and 1.003); no step-level timing was taken. Every committed Metal
+cross-entropy bit moves with it; the CPU's, and every plan's bytes, do not.
 
 ## History
 
