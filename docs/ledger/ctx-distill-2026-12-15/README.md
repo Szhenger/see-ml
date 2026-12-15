@@ -93,17 +93,26 @@ Asked before any run (`protocol-amendment-4.md`): the step after ÷ before
 on Metal, one plan, the two runtimes re-vendored onto one package; the
 line, not above 1.005.
 
-- **SmolLM-135M** (`blocks/Q5_smollm_metal*.txt`, eight quads, five kept):
-  median **1.0021**, range 1.0007–1.0069. Within the line.
-- **Qwen2.5-0.5B** (`blocks/Q5_qwen_metal.txt`, four quads, two kept —
-  1.0055 and 1.0106): **not established**. The GPU's clock moved the same
-  binary's step by 2.8 % between runs of that block.
-- **The pair alone** (`blocks/pair_alone.txt`: forward, backward and flush,
-  512 rows, 40 pairs a run, A B B A twice), which the step clock could not
-  resolve on Qwen: 7.45 → 7.40 ms at 49,152 classes (0.993) and 22.70 →
-  22.78 ms at 151,936 (1.004). No difference within ±0.4 % of the pair —
-  and the pair is 3.3 % of a SmolLM step and 3.4 % of a Qwen step, so the
-  change is at most about 0.015 % of a step.
+- **SmolLM-135M** (`blocks/Q5_smollm_metal*.txt`, eight quads A B B A, five
+  kept): median **1.0021**, range 1.0007–1.0069. Within the line.
+- **Qwen2.5-0.5B, first block** (`blocks/Q5_qwen_metal.txt`, four quads
+  A B B A, two kept — 1.0055 and 1.0106): not established, and both kept
+  quads above the line.
+- **The order was one-sided.** Those blocks gave A every first slot, and
+  the first run after the pause between quads has its quad's highest GPU
+  clock (7.12 against 6.92, 6.93, 6.90 in one SmolLM quad). Ten of the
+  twelve quads read B slower, which that bias predicts as well as a cost
+  would. `protocol-amendment-5.md` was written before the next run.
+- **Qwen2.5-0.5B, balanced block** (`blocks/Q5_qwen_metal_balanced.txt`,
+  six quads alternating A B B A and B A A B, four kept): median **0.9952**,
+  range 0.9753–1.0083. All ten Qwen quads, six kept: 1.0011. Within the
+  line; single quads spread over 3 %, and no cost shows at that resolution.
+  SmolLM's 1.0021 comes from one-sided quads and is, if anything, high.
+- **Beside it, not in place of it — the pair alone**
+  (`blocks/pair_alone.txt`; forward, backward and flush, 512 rows, 40 pairs
+  a run, A B B A twice; not part of the question asked beforehand): 7.45 →
+  7.40 ms at 49,152 classes (0.993) and 22.70 → 22.78 ms at 151,936
+  (1.004). The pair is 3.3 % of a SmolLM step and 3.4 % of a Qwen step.
 
 Reduced with the 2026-12-14 ledger's `blocks/analyze.py` and its rules.
 

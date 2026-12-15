@@ -550,12 +550,15 @@ below the f64 reference there.
 
 **What it costs.** Asked before any run, with a line of 1.005: the step
 after ÷ before, one plan under both runtimes. SmolLM-135M: 1.0021 (five
-kept quads of eight, 1.0007–1.0069). Qwen2.5-0.5B: *not established* (two
-kept quads of four; the GPU's clock moved one binary's step by 2.8 % within
-the block). The pair alone settles what the step clock could not: 7.45 →
-7.40 ms at 49,152 classes and 22.70 → 22.78 ms at 151,936, no difference
-within ±0.4 % — and the pair is 3.3 % of a step, so the change is at most
-about 0.015 % of one.
+kept quads of eight, 1.0007–1.0069). Qwen2.5-0.5B: the first block was not
+established (two kept quads of four, both above the line), and its order
+was one-sided — the earlier runtime held every quad's first slot, where the
+GPU clock is highest. A balanced block, alternating the order, reads 0.9952
+(four kept quads of six, 0.9753–1.0083), and all ten quads together 1.0011.
+No cost shows at the step clock's resolution, which is about 3 % a quad on
+this host. Beside that, and outside the question asked beforehand: the pair
+alone takes 7.45 → 7.40 ms at 49,152 classes and 22.70 → 22.78 ms at
+151,936, and is 3.3 % of a step.
 
 **Still plain: the cross-entropy's Metal forward.** `k_xent_fwd` sums its
 denominator the way the ctx-kl kernels did, and on rows with a language
