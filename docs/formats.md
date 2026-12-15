@@ -194,6 +194,7 @@ off  type   field                       meaning
  88  u64×2  merge_instr_offset, _count
 104  u64×2  rodata_offset, _size        frozen weights (student, and teacher)
 120  u64×2  persist_init_offset, _size  the image copied to the arena's start
+                                        (no larger than persistent_size)
 136  u64×2  emit_table_offset, emit_count
 152  f32×5  lr, beta1, beta2, eps,      each finite: lr > 0, betas in [0, 1),
             weight_decay                eps > 0, weight decay ≥ 0

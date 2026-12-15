@@ -302,7 +302,9 @@ class ReaderTest(unittest.TestCase):
                       label_bytes=8 + 8 * 2, batch=1)
         ok = ctx(59)
         for fields, ops, says in (
-                (dict(staged, label_kind=1), [ok],
+                # (class labels with their own slot width: a class-label
+                # header, refused by the pair)
+                (dict(staged, label_kind=1, label_bytes=4), [ok],
                  "without the soft teacher block"),
                 (dict(staged, label_kind=0), [ok],
                  "without the soft teacher block"),
@@ -337,7 +339,7 @@ class ReaderTest(unittest.TestCase):
         probability bits where the embedding gather reads token ids. In
         bounds one by one was not enough."""
         def plan(**fields):
-            base = dict(input_ref=0, input_floats=4, label_kind=1,
+            base = dict(input_ref=0, input_floats=4, label_kind=1, batch=4,
                         label_ref=16, label_bytes=16, loss_ref=32)
             base.update(fields)
             return fx.Plan(assemble(64, **base))
@@ -363,6 +365,51 @@ class ReaderTest(unittest.TestCase):
                                     "input and label slots overlap"):
             plan(label_kind=fx.LABEL_KIND_SOFT_TEACHER, label_ref=16,
                  label_bytes=24, input_ref=28, input_floats=1, loss_ref=44)
+
+    def test_the_staged_slots_are_the_feeders_alone(self):
+        """The merge program runs with nothing staged (review 2026-12-15),
+        so a staged slot must be reachable by the feeder only and hold
+        every row an instruction reads: the persistent image initializes
+        the persistent segment and no more, the staged slots lie above
+        that segment (a checkpoint restores it), a token plan's input slot
+        holds one id per batch row and a class label slot one label per
+        batch row. An image laid over the label slot was an out-of-bounds
+        write through the softmax backward, from a plan every range check
+        passed."""
+        def plan(**fields):
+            # persistent [0, 64) | input [64, 80) | labels [80, 96) | loss
+            base = dict(batch=4, input_kind=1, seq_len=2, input_ref=64,
+                        input_floats=4, label_kind=1, label_ref=80,
+                        label_bytes=16, loss_ref=96)
+            base.update(fields)
+            return fx.Plan(assemble(128, persistent=bytes(64), **base))
+        plan()
+        for fields, says in (
+                (dict(persistent_size=48),
+                 "persistent image exceeds the persistent segment"),
+                (dict(persistent_size=80, persist_init_size=0),
+                 "input slot lies in the persistent segment"),
+                (dict(persistent_size=68, persist_init_size=0),
+                 "input slot lies in the persistent segment"),
+                (dict(label_ref=32),
+                 "label slot lies in the persistent segment"),
+                (dict(input_floats=3),
+                 "token plan input slot does not hold one id per batch row"),
+                (dict(input_floats=5, label_ref=84, loss_ref=100),
+                 "token plan input slot does not hold one id per batch row"),
+                (dict(label_bytes=12),
+                 "label slot does not hold one class id per batch row"),
+                (dict(label_bytes=20, loss_ref=100),
+                 "label slot does not hold one class id per batch row")):
+            with self.subTest(**fields), \
+                    self.assertRaisesRegex(fx.PlanError, says):
+                plan(**fields)
+        # What the rules leave alone: a label slot nothing stages, feature
+        # rows of any width, dense labels of any width.
+        plan(label_kind=0, label_ref=32)
+        plan(input_kind=0, seq_len=0, input_floats=8, label_ref=96,
+             loss_ref=112)
+        plan(label_kind=2, label_bytes=32, loss_ref=112)
 
     def test_refuses_the_immediates_the_device_refuses(self):
         """CR1 #142's validator and load-contract rules, held by the reader
