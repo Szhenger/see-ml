@@ -1748,6 +1748,88 @@ TEST(MetalBackend, CtxKlPropagatesNonFiniteValuesAsTheCpuDoes) {
   }
 }
 
+TEST(MetalBackend, CtxKlLosesTheRestBucketOnlyWhereItsStoredMassIsZero) {
+  if (Skip()) return;
+  // One row a run (r = 0.3), its rest classes `gap` below its four top-k
+  // ids at T = 1: the rest mass falls with the gap until f32 cannot hold
+  // it. On each backend, whatever its arithmetic does below FLT_MIN, the
+  // loss is finite exactly where a stored rest q is not zero, and so is
+  // every gradient entry — never a finite loss beside a non-finite
+  // gradient, the step the finite-loss guard could not refuse. Where the
+  // bucket is lost is the backend's own: the CPU keeps subnormal
+  // probabilities and holds it to about 2^-149 (a gap near 103); a GPU that
+  // flushes them to zero — Apple silicon, measured — stops at FLT_MIN (a
+  // gap near 87). The Metal backward's rest / q_R leans on the flush: a q_R
+  // that is 0 or at least FLT_MIN cannot overflow it, and one the device
+  // kept subnormal shows here as a finite loss with an infinite gradient.
+  // The gaps stand clear of both edges, so no ulp of exp() decides a row.
+  struct Rung {
+    float gap;
+    bool cpu_holds;
+    int gpu_holds;  // 1, 0, or -1 for the device's own choice
+  };
+  for (const Rung rung : {Rung{60.0f, true, 1}, Rung{80.0f, true, 1},
+                          Rung{95.0f, true, -1}, Rung{150.0f, false, 0}}) {
+    const std::string label = "gap " + std::to_string(rung.gap);
+    CtxKl f = MakeCtxKl(1, 64, 4, 1.0f, 2028);
+    ASSERT_TRUE(f.rest[0] > 0.0f);
+    for (uint32_t c = 0; c < f.c; ++c)
+      f.logits[c] = f.Member(0, c) ? 0.0f : -rung.gap;
+    const CtxKlExact exact = CtxKlReference(f);
+    auto twin = RunTwin({f.Op(OpCode::kCtxKlFwd), f.Op(OpCode::kCtxKlBwd)},
+                        f.Arena(), {});
+    ASSERT_OK(twin);
+    bool held[2] = {false, false};
+    for (int which = 0; which < 2; ++which) {
+      const std::vector<float>& side = which == 0 ? twin->cpu : twin->gpu;
+      const std::string who = label + (which == 0 ? " cpu" : " metal");
+      size_t rest_nans = 0, top_bad = 0, rest_bad = 0;
+      for (uint32_t c = 0; c < f.c; ++c) {
+        const float d = side[f.d_at + c];
+        if (f.Member(0, c)) {
+          top_bad += !std::isfinite(d);
+          continue;
+        }
+        held[which] |= side[f.q_at + c] != 0.0f;
+        rest_nans += std::isnan(d);
+        rest_bad += !std::isfinite(d);
+      }
+      const float loss = side[f.loss_at];
+      if (top_bad != 0) ADD_FAILURE(who + ": a top-k gradient is not finite");
+      if (held[which]) {
+        if (!std::isfinite(loss) || rest_bad != 0)
+          ADD_FAILURE(who + ": holds the bucket, loss " + std::to_string(loss) +
+                      ", " + std::to_string(rest_bad) +
+                      " rest gradients not finite");
+        // Subnormal probabilities carry few bits: 1e-3 where the bucket is
+        // held below FLT_MIN, the kernels' 1e-5 above it.
+        const double rel = rung.gpu_holds == 1 ? 1e-5 : 1e-3;
+        if (!(std::fabs(loss - exact.loss) <= rel * exact.loss))
+          ADD_FAILURE(who + ": loss " + std::to_string(loss) + " f64 " +
+                      std::to_string(exact.loss));
+      } else if (!(std::isinf(loss) && loss > 0.0f) ||
+                 rest_nans != size_t{f.c - f.k}) {
+        ADD_FAILURE(who + ": lost the bucket, loss " + std::to_string(loss) +
+                    ", " + std::to_string(rest_nans) + " rest gradients NaN");
+      }
+    }
+    EXPECT_EQ(held[0], rung.cpu_holds);
+    if (rung.gpu_holds >= 0) EXPECT_EQ(held[1], rung.gpu_holds == 1);
+    if (rung.gpu_holds == 1) {
+      const double excess =
+          std::max(CtxKlGradExcessVsCpu(f, *twin),
+                   CtxKlGradExcess(f, twin->gpu.data() + f.d_at, exact.d.data(),
+                                   exact.q.data()));
+      if (!(excess <= 1.0))
+        ADD_FAILURE(label + ": dlogits " + std::to_string(excess) +
+                    "x the bound");
+    } else if (rung.gpu_holds < 0) {
+      std::printf("  %s: metal %s the rest bucket the CPU holds\n",
+                  label.c_str(), held[1] ? "holds" : "loses");
+    }
+  }
+}
+
 TEST(MetalBackend, ACtxKlRowPastTheKernelBoundRunsOnTheCpuKernels) {
   if (Skip()) return;
   // The static rule (WithinKernelLimits): a row of more than 2^19 classes

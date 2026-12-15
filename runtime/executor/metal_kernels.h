@@ -2920,6 +2920,12 @@ kernel void k_ctx_kl_bwd(KSIG, uint g [[thread_position_in_grid]],
       if (next != c) d[c] = scale * q[c];
     }
   } else {
+    // rest / q_R cannot overflow where a stored q is 0 or at least FLT_MIN:
+    // q_R is then 0 (0 / 0 below, a NaN beside the forward's +inf) or at
+    // least 2^-126, and rest is at most 1. Apple GPUs flush a subnormal
+    // result to zero (measured: no stored q below FLT_MIN); a device that
+    // kept one could put an infinite ratio beside a finite loss, which
+    // metal_backend_test's rest-bucket ladder reports.
     const float ratio = rest / ctx_rest_sum(q, cols, lane, srt);
     for (uint c = lane; c < cols; c += 32u) {
       while (next < c) next = srt[++s];

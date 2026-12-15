@@ -226,6 +226,14 @@ constexpr uint32_t kRxSlabK = 1024;
 constexpr uint64_t kRxSplitWsBytesMax = uint64_t{128} << 20;
 
 constexpr uint32_t kElementwiseGroup = 256;
+// The ctx-kl kernels keep each row's sorted ids in threadgroup memory, one
+// list per simdgroup: `sorted[8u * CTX_KL_STRIDE]` in metal_kernels.h, eight
+// lists of CTX_KL_MAX_K + 1 words. A group of more than eight simdgroups, or
+// a top-k wider than the MSL constant, would write past it — so the two
+// constants that size it on this side are held to it here.
+static_assert(kElementwiseGroup / 32 <= 8,
+              "k_ctx_kl_fwd / _bwd hold 8 rows of sorted ids a threadgroup");
+static_assert(up::kCtxKlMaxK == 256, "CTX_KL_MAX_K in metal_kernels.h is 256");
 constexpr uint32_t kGemmTile = 64;
 constexpr uint32_t kGemmThreads = 128;  // 4 simdgroups of 32
 constexpr int kGemmSmall = kPGemmNNSmall - kPGemmNN;
