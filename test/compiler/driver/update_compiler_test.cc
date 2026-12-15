@@ -3036,6 +3036,72 @@ TEST(UpdateCompiler, CtxKlTakesItsTeacherFromASoftLabelledCorpus) {
   EXPECT_NE(k3.recipe_hash, k2.recipe_hash);
 }
 
+TEST(UpdateCompiler, CtxKlHoldsTheTeachersIdsAtCompile) {
+  // Review 2026-12-14: the compile narrowed the id bound for the soft
+  // teacher block and then held only the class labels to it, so a corpus
+  // whose teacher names a class the head does not have — or keeps every
+  // class and still carries a rest mass — compiled, was pinned, and was
+  // then refused by every Train and Evaluate. The device's rule for the
+  // block (VerifySoftLabels), held at compile.
+  seeml::testing::ScopedTempDir dir;
+  const int64_t vocab = 11, seq = 4, batch = 8;
+  const SmfModel model =
+      seeml::testing::MakeTinyTokenDecoder(vocab, 8, 2, seq, 12, 57);
+  const uint64_t records = 6, rows = records * static_cast<uint64_t>(seq);
+  std::vector<int32_t> tokens(records * static_cast<uint64_t>(seq + 1));
+  for (size_t i = 0; i < tokens.size(); ++i)
+    tokens[i] = static_cast<int32_t>((7 * i + 3) % static_cast<size_t>(vocab));
+  const auto write = [&](const char* name, uint32_t k, std::vector<int32_t> ids,
+                         std::vector<float> probs,
+                         std::vector<float> rest) -> std::string {
+    seeml::update_rt::SoftLabels labels{k, std::bit_cast<uint32_t>(1.0f),
+                                        std::move(ids), std::move(probs),
+                                        std::move(rest)};
+    auto ds = seeml::update_rt::Dataset::FromTokens(
+        tokens, records, static_cast<uint64_t>(seq), {}, 0, std::move(labels));
+    if (!ds || !ds->SaveToFile(dir.File(name))) return {};
+    return dir.File(name);
+  };
+  const auto config = [&](const std::string& data) {
+    UpdateConfig c = BaseConfig(batch);
+    c.loss = LossKind::kCtxKl;
+    c.data_path = data;
+    return c;
+  };
+  // A sound teacher at k = 2: ids {0, 1}, 0.5 and 0.25, a quarter left.
+  const uint32_t k = 2;
+  std::vector<int32_t> ids(rows * k);
+  std::vector<float> probs(rows * k), rest(rows, 0.25f);
+  for (uint64_t r = 0; r < rows; ++r) {
+    ids[r * k] = 0;
+    ids[r * k + 1] = 1;
+    probs[r * k] = 0.5f;
+    probs[r * k + 1] = 0.25f;
+  }
+  const std::string sound = write("sound.sds", k, ids, probs, rest);
+  ASSERT_FALSE(sound.empty());
+  ASSERT_OK(UpdateCompiler(config(sound)).Compile(model));
+  // One teacher id at the head's width, in the last position of the corpus.
+  std::vector<int32_t> wide = ids;
+  wide[(rows - 1) * k + 1] = static_cast<int32_t>(vocab);
+  const std::string past = write("past.sds", k, wide, probs, rest);
+  ASSERT_FALSE(past.empty());
+  EXPECT_ERROR_CONTAINS(UpdateCompiler(config(past)).Compile(model),
+                        "teacher id 11");
+  // A teacher that keeps every class and still carries a rest mass.
+  const uint32_t all = static_cast<uint32_t>(vocab);
+  std::vector<int32_t> every(rows * all);
+  std::vector<float> spread(rows * all, 0.9f / static_cast<float>(vocab));
+  for (uint64_t r = 0; r < rows; ++r)
+    for (uint32_t j = 0; j < all; ++j)
+      every[r * all + j] = static_cast<int32_t>(j);
+  const std::string full =
+      write("full.sds", all, every, spread, std::vector<float>(rows, 0.1f));
+  ASSERT_FALSE(full.empty());
+  EXPECT_ERROR_CONTAINS(UpdateCompiler(config(full)).Compile(model),
+                        "leaves no rest mass");
+}
+
 TEST(UpdateCompiler, CtxKlStatesItsTeacherOnTheAnalysisScreen) {
   // The report's analysis screen carries the plan's soft_k and
   // soft_temperature — the values the plan trains against, the corpus's

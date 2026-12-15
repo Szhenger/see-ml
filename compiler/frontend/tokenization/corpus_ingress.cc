@@ -173,6 +173,17 @@ std::expected<void, std::string> HoldToModel(const Dataset& ds,
     if (auto ok = ds.ValidateClassLabels(bound); !ok)
       return CorpusError(ok.error() + ": the narrowest the ids index is " +
                          narrowest);
+    // The teacher's ids index the head as well, and a teacher that kept
+    // every class has no rest bucket to carry mass: the device's rule for
+    // the soft block (VerifySoftLabels, runtime/loader/contract.cc), held
+    // here so that no corpus is pinned that every Train and Evaluate would
+    // then refuse. (Review 2026-12-14: the bound was narrowed for label
+    // kind 3 and only the class labels were held to it.)
+    if (labels.kind == kLabelKindSoftTeacher)
+      if (auto ok = ds.ValidateSoftLabels(bound, ds.soft_k() == labels.width);
+          !ok)
+        return CorpusError(ok.error() + ": the narrowest the ids index is " +
+                           narrowest);
     return {};
   }
   if (ds.input_kind() != 0)
