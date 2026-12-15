@@ -214,6 +214,70 @@ TEST(EngineContract, PlanContractTiesTheStepSectionToAccumulation) {
                         "gradient-accumulation fields");
 }
 
+TEST(EngineContract, PlanContractKeepsTheStagedSlotsApart) {
+  // Review 2026-12-14: the input, label and loss slots were each proven in
+  // bounds and never apart. Each is trusted for what the feeder proved
+  // about the values it stages there, and the feeder writes the inputs,
+  // then the labels: an input slot laid over a soft teacher block (v28)
+  // holds probability bits where the embedding gather reads token ids — an
+  // unchecked index into the table — or token ids where the ctx-kl pair
+  // reads teacher ids. Pairwise disjoint, or refused at the header.
+  namespace up = seeml::update;
+  up::PlanHeader header{};
+  header.version = up::kSeeuVersion;
+  header.batch = 4;
+  header.arena_size = 4096;
+  header.input_floats = 4;  // [0, 16)
+  header.input_ref = up::MakeArenaRef(0);
+  header.label_kind = 1;
+  header.label_ref = up::MakeArenaRef(16);  // [16, 32)
+  header.label_bytes = 16;
+  header.loss_ref = up::MakeArenaRef(32);  // [32, 36)
+  constexpr uint64_t kPlanSize = 65536;
+  EXPECT_OK(VerifyPlanContract(header, kPlanSize));
+  struct Case {
+    uint64_t input, label, loss;
+    const char* says;
+  };
+  const Case cases[] = {
+      {8, 16, 32, "plan input and label slots overlap"},
+      {28, 16, 32, "plan input and label slots overlap"},
+      {0, 12, 32, "plan input and label slots overlap"},
+      {16, 16, 32, "plan input and label slots overlap"},
+      {0, 16, 12, "plan input and loss slots overlap"},
+      {0, 16, 0, "plan input and loss slots overlap"},
+      {0, 16, 16, "plan label and loss slots overlap"},
+      {0, 16, 28, "plan label and loss slots overlap"},
+  };
+  for (const Case& c : cases) {
+    up::PlanHeader h = header;
+    h.input_ref = up::MakeArenaRef(c.input);
+    h.label_ref = up::MakeArenaRef(c.label);
+    h.loss_ref = up::MakeArenaRef(c.loss);
+    EXPECT_ERROR_CONTAINS(VerifyPlanContract(h, kPlanSize), c.says);
+  }
+  // Slots that only touch are apart, and a plan that stages no labels has
+  // no label slot to keep apart (its label words are not read).
+  up::PlanHeader touching = header;
+  touching.loss_ref = up::MakeArenaRef(36);
+  EXPECT_OK(VerifyPlanContract(touching, kPlanSize));
+  up::PlanHeader unlabeled = header;
+  unlabeled.label_kind = 0;
+  unlabeled.label_ref = up::MakeArenaRef(0);
+  EXPECT_OK(VerifyPlanContract(unlabeled, kPlanSize));
+  // The soft teacher block, N = 4 rows at k = 2 — labels [16, 32), ids
+  // [32, 64), probabilities [64, 96), rest [96, 112) — and the review's
+  // plan: the input slot moved onto the probabilities.
+  up::PlanHeader soft = header;
+  soft.label_kind = up::kLabelKindSoftTeacher;
+  soft.label_bytes = 4 * (8 + 8 * 2);
+  soft.loss_ref = up::MakeArenaRef(112);
+  EXPECT_OK(VerifyPlanContract(soft, kPlanSize));
+  soft.input_ref = up::MakeArenaRef(64);
+  EXPECT_ERROR_CONTAINS(VerifyPlanContract(soft, kPlanSize),
+                        "plan input and label slots overlap");
+}
+
 TEST(EngineContract, PlanContractProvesTheGemmTileFields) {
   // v11: the tiles are a throughput knob the kernels accept only with the
   // K tile on the 4-wide unroll; zero is the runtime default; below v11
@@ -1274,6 +1338,22 @@ TEST(CoverageTable, ACtxKlPlanLoadsWithItsSoftBoundsAndEvalTail) {
   }
   EXPECT_EQ(d.eval_tail.temperature, kSoftT);
   EXPECT_EQ(d.num_classes, 0u);  // no softmax: the soft ids are bounded alone
+  // The tail is the forward's only when the forward is the program's last
+  // instruction: a row is rescored from the logits it read and the q it
+  // wrote, and an instruction after it could have reused either range.
+  // The same forward one place earlier, a nop after it: weighted.
+  {
+    OpenPlan open(plan);
+    const size_t n = open.Count(2);
+    ASSERT_TRUE(n >= 2);
+    ASSERT_EQ(FindOp(open, 2, up::OpCode::kCtxKlFwd), n - 1);
+    open.Replace(2, n - 2, InstructionAt(open, 2, n - 1));
+    open.Replace(2, n - 1, up::UpdateInstruction{});
+    const std::vector<uint8_t> edited = open.Sealed();
+    ASSERT_OK_AND_ASSIGN(DecodedPlan moved,
+                         DecodePlan(edited.data(), edited.size()));
+    EXPECT_EQ(moved.eval_tail.kind, EvalTail::kWeighted);
+  }
   const std::vector<uint8_t> composite =
       CtxKlPlan(up::LossKind::kXEntPlusCtxKl);
   ASSERT_FALSE(composite.empty());
@@ -1288,6 +1368,39 @@ TEST(CoverageTable, ACtxKlPlanLoadsWithItsSoftBoundsAndEvalTail) {
                        DecodePlan(token.data(), token.size()));
   EXPECT_EQ(plain.soft_classes, 0u);
   EXPECT_EQ(plain.soft_temperature_bits, 0u);
+}
+
+TEST(CoverageTable, NoProgramWritesTheSoftTeacherBlock) {
+  // N03 for label_kind 3 (review 2026-12-14): the soft teacher block is the
+  // label slot whole — the ids, the probabilities and the rest mass past
+  // its first 4 N bytes are the feeder's as the labels are, and the ctx-kl
+  // pair indexes with them. A write of one float into the block's last
+  // word is refused at load, from each program that has an instruction to
+  // replace. (The row above writes an MLP plan's 4 N label bytes only.)
+  const std::vector<uint8_t> soft = CtxKlPlan();
+  ASSERT_FALSE(soft.empty());
+  int programs = 0;
+  for (int p = 0; p < kPrograms; ++p) {
+    OpenPlan open(soft);
+    if (open.Count(p) == 0) continue;
+    ++programs;
+    ASSERT_TRUE(open.h.label_bytes > 4 * open.h.batch);
+    const uint64_t src = open.Scratch(sizeof(float), 0);
+    ASSERT_TRUE(src != UINT64_MAX);
+    up::UpdateInstruction add{};
+    add.opcode = static_cast<uint16_t>(up::OpCode::kAddEW);
+    add.in[0] = up::MakeArenaRef(src);
+    add.in[1] = up::MakeArenaRef(src);
+    add.in[2] = up::MakeArenaRef(up::RefOffset(open.h.label_ref) +
+                                 open.h.label_bytes - sizeof(float));
+    add.out[0] = 1;
+    open.Replace(p, 0, add);
+    const std::string why = LoadError(open);
+    std::printf("  [ %-5s ] teacher block write: %s\n", kProgramName[p],
+                why.c_str());
+    EXPECT_STR_CONTAINS(why, "staged label slot");
+  }
+  EXPECT_TRUE(programs >= 2);  // train and eval at the least
 }
 
 TEST(CoverageTable, TheSoftTeacherBlockIsTheStagedLabelSlot) {

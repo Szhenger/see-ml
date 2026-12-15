@@ -166,6 +166,36 @@ namespace contract_detail {
       RefOffset(header.loss_ref) % sizeof(float) != 0 ||
       !RangeOk(RefOffset(header.loss_ref), sizeof(float), header.arena_size))
     return contract_detail::Violation("plan loss slot out of bounds");
+  // ... and apart (review 2026-12-14). Each staged slot is trusted for what
+  // the feeder proved about the values it stages there — token ids below
+  // the embedding table, class labels below the softmax, teacher ids below
+  // the ctx-kl classes — and the feeder writes the inputs, then the labels.
+  // Slots that overlap hold one's bytes where an instruction reads the
+  // other's: with the label slot a soft teacher block (v28), probability
+  // bits where the embedding gather reads token ids, or token ids where
+  // the ctx-kl pair reads teacher ids — an index no rule bounds. The loss
+  // slot inside a staged slot would be the feeder's to overwrite. Every
+  // range was proven inside the arena above, so no sum here can wrap.
+  {
+    struct Slot {
+      const char* name;
+      uint64_t off, bytes;
+    };
+    const Slot slots[] = {
+        {"input", RefOffset(header.input_ref), input_bytes},
+        {"label", RefOffset(header.label_ref),
+         header.label_kind != 0 ? header.label_bytes : 0},
+        {"loss", RefOffset(header.loss_ref), sizeof(float)},
+    };
+    for (size_t i = 0; i < 3; ++i)
+      for (size_t j = i + 1; j < 3; ++j)
+        if (slots[i].bytes != 0 && slots[j].bytes != 0 &&
+            slots[i].off < slots[j].off + slots[j].bytes &&
+            slots[j].off < slots[i].off + slots[i].bytes)
+          return contract_detail::Violation(std::string("plan ") +
+                                            slots[i].name + " and " +
+                                            slots[j].name + " slots overlap");
+  }
 
   // The data contract (v22, S2 #148 / S3 #149): below v22 the words are
   // padding and must be zero; above, the flags carry no unknown bit, a
