@@ -1,0 +1,4 @@
+quad 1 | A 1572.26 g- l4.1:Terminal | B 1571.46 g- l3.4:WindowServer | B 1573.26 g- l3.8:WindowServer | A 1569.19 g- l3.6:WindowServer
+quad 2 | A 1570.02 g- l4.2:Terminal | B 1572.91 g- l4.4:Terminal | B 1571.71 g- l3.7:Terminal | A 1582.65 g- l14.5:WindowServer
+quad 3 | A 1586.82 g- l5.8:WindowServer | B 1587.11 g- l4.8:Terminal | B 1655.90 g- l47.7:MenuBarAgent | A 1569.11 g- l19.3:WindowServer
+quad 4 | A 1839.99 g- l12.0:WindowServer | B 1578.46 g- l3.5:WindowServer | B 1571.32 g- l3.2:WindowServer | A 1567.49 g- l3.0:coreaudiod

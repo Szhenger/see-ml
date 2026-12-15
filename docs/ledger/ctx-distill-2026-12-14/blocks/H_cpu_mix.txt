@@ -1,0 +1,3 @@
+quad 1 | A 1573.74 g- l3.5:WindowServer | B 1591.85 g- l3.2:WindowServer | B 1595.46 g- l3.7:WindowServer | A 1568.89 g- l3.6:WindowServer
+quad 2 | A 1568.55 g- l4.3:WindowServer | B 1594.57 g- l3.1:WindowServer | B 1602.82 g- l3.3:WindowServer | A 1569.71 g- l3.1:WindowServer
+quad 3 | A 1576.62 g- l3.5:WindowServer | B 1624.59 g- l10.4:WindowServer | B 1612.94 g- l4.9:com.apple.WebKit.GPU | A 1618.96 g- l3.0:coreaudiod

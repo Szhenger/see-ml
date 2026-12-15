@@ -194,6 +194,19 @@ float KlLossScaleOf(uint64_t word) {
   const uint64_t hi = up::HighWord(word);
   return hi == 0 ? 1.0f : BitsToF32(hi);
 }
+// The ctx-kl words (v28): out[0] = N<<32|C, out[1] the temperature's bits
+// under the loss scale's, out[2] = k. The scale is read as written: a ctx-kl
+// word always states it (the validator refuses a zero high word here; only
+// the KL pair, older than the scale, reads one as 1.0). The soft operand is
+// the label slot, laid out for N rows of k (kernels::SoftTeacherAt).
+struct CtxKlWords {
+  size_t N, C, k;
+  float T, scale;
+};
+CtxKlWords CtxKlWordsOf(const up::UpdateInstruction& ins) {
+  return {up::HighWord(ins.out[0]), up::LowWord(ins.out[0]), ins.out[2],
+          KlTemperatureOf(ins.out[1]), BitsToF32(up::HighWord(ins.out[1]))};
+}
 
 class CpuBackend final : public ExecutorBackend {
  public:
@@ -565,6 +578,21 @@ std::expected<void, std::string> CpuBackend::ExecuteLoss(
                       up::HighWord(ins.out[0]), up::LowWord(ins.out[0]),
                       KlTemperatureOf(ins.out[1]), KlLossScaleOf(ins.out[1]));
       break;
+    case up::OpCode::kCtxKlFwd: {
+      const CtxKlWords w = CtxKlWordsOf(ins);
+      k::CtxKlFwd(ReadPtr(ins.in[0]),
+                  k::SoftTeacherAt(ReadPtr(ins.in[1]), w.N, w.k),
+                  WritePtr(ins.in[2]), WritePtr(ins.in[3]), w.N, w.C, w.k, w.T,
+                  w.scale);
+      break;
+    }
+    case up::OpCode::kCtxKlBwd: {
+      const CtxKlWords w = CtxKlWordsOf(ins);
+      k::CtxKlBwd(
+          ReadPtr(ins.in[0]), k::SoftTeacherAt(ReadPtr(ins.in[1]), w.N, w.k),
+          ReadPtr(ins.in[2]), WritePtr(ins.in[3]), w.N, w.C, w.k, w.T, w.scale);
+      break;
+    }
     default:
       return NotInFamily(ins, "Loss");
   }
@@ -803,6 +831,8 @@ std::expected<void, std::string> CpuBackend::Execute(
     case up::OpCode::kMseBwd:
     case up::OpCode::kKLDistillFwd:
     case up::OpCode::kKLDistillBwd:
+    case up::OpCode::kCtxKlFwd:
+    case up::OpCode::kCtxKlBwd:
       return ExecuteLoss(ins);
     case up::OpCode::kClipNorm:
     case up::OpCode::kSqNormAccum:

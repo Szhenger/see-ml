@@ -199,6 +199,15 @@ inline constexpr StatRow kAnalysisRows[] = {
      "AdamW's state stored block-wise in 8 bits (#192, opt-in): its codes, "
      "its bytes and what f32 would take",
      screens_detail::kO},
+    // Context distillation (plan v28): the teacher the corpus carries.
+    {"soft_k", "teacher top-k", StatKind::kCount, "",
+     "the context teacher's ids kept per position (ctx-kl): the soft-labelled "
+     "corpus's, the rest of the vocabulary one bucket",
+     screens_detail::kO},
+    {"soft_temperature", "teacher temperature", StatKind::kReal, "",
+     "the temperature the teacher's distribution was taken at and the plan "
+     "trains at (ctx-kl); the loss is scaled by its square",
+     screens_detail::kO, 4},
     {"rematerialization", "rematerialization", StatKind::kText, "",
      "forward values the backward recomputes instead of keeping"},
     {"narrow_weights", "narrow weights", StatKind::kText, "",

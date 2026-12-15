@@ -750,6 +750,13 @@ std::expected<void, std::string> VerifyCrossInputs(const SmfModel& student,
     return parsing::Error(
         "--loss mse needs dense f32 labels, and a token model's labels are "
         "next-token classes; use xent (or kl / xent+kl with a teacher)");
+  // Context distillation (v28): the teacher's distribution is a token
+  // corpus's (SDS v4), per position; no feature corpus carries one.
+  if (!st.token_input && (inputs.loss == LossKind::kCtxKl ||
+                          inputs.loss == LossKind::kXEntPlusCtxKl))
+    return parsing::Error(
+        "--loss ctx-kl / xent+ctx-kl applies to token models alone: the "
+        "teacher's soft labels are a token corpus's (SDS v4)");
 
   // Every adapter filter names some tensor of the model: a filter that
   // matches no name at all is a typo that would compile a plan with fewer

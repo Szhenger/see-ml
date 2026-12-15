@@ -1,0 +1,6 @@
+quad 1 | A 221.38 g7.29 l7.5:Terminal | B 230.39 g7.30 l97.6:XprotectService | B 242.99 g6.68 l20.9:cloudd | A 229.06 g6.83 l38.0:WindowServer
+quad 2 | A 222.15 g7.27 l6.9:Terminal | B 232.54 g7.25 l8.7:Terminal | B 233.02 g7.27 l2.8:Terminal | A 222.62 g7.26 l2.2:Terminal
+quad 3 | A 222.40 g7.23 l5.7:Terminal | B 232.83 g7.25 l6.5:Terminal | B 232.75 g7.25 l7.4:Terminal | A 222.13 g7.24 l3.9:Terminal
+quad 4 | A 222.54 g7.24 l5.4:Terminal | B 234.76 g7.15 l72.0:loginwindow | B 232.10 g7.31 l6.0:Terminal | A 221.59 g7.31 l5.0:Terminal
+quad 1 | A 229.57 g6.43 l137.7:com.apple.WebKit.WebContent | B 230.92 g7.27 l9.8:Terminal | B 232.59 g7.08 l8.4:Terminal | A 219.79 g7.41 l3.7:Terminal
+quad 2 | A 227.31 g6.98 l5.6:Terminal | B 238.24 g6.83 l32.5:WindowServer | B 234.78 g7.02 l3.1:Terminal | A 236.70 g6.46 l2.8:Terminal
