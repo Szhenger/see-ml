@@ -22,6 +22,7 @@
 
 #include "runtime/storage/checkpoint_format.h"
 #include "runtime/pipeline/dataset.h"
+#include "source/contract/plan_contract.h"
 #include "source/identity/version.h"
 #include "source/language/model_format.h"
 #include "source/plan/opcode_names.h"
@@ -207,6 +208,15 @@ void PrintSeeu() {
   std::printf("    \"kl_temperature_bits\": {\"min\": %u, \"max\": %u},\n",
               std::bit_cast<uint32_t>(up::kKlTemperatureMin),
               std::bit_cast<uint32_t>(up::kKlTemperatureMax));
+  // Context distillation (plan v28): the version the pair arrives at, the
+  // label kind that names the soft teacher block and the widest top-k an
+  // instruction carries — the Python plane's reader and oracle held these
+  // as literals (review 2026-12-14).
+  std::printf(
+      "    \"ctx_kl\": {\"version\": %u, \"label_kind\": %u, "
+      "\"max_k\": %llu},\n",
+      up::kSeeuCtxKlVersion, up::kLabelKindSoftTeacher,
+      static_cast<unsigned long long>(up::kCtxKlMaxK));
   // 8-bit moments (plan v27, #192): the block, the floor, the codes' level
   // tables as f32 bits and the dither's hash constants — what the oracle's
   // quantizer is held to.

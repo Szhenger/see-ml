@@ -563,9 +563,9 @@ class Plan:
         if not positive(ins.out[1] >> 32):
             raise PlanError(f"{where}: the ctx_kl loss scale must be a "
                             "finite positive float")
-        if not 1 <= k <= min(formats.SDS_SOFT_K_MAX, c):
+        if not 1 <= k <= min(formats.CTX_KL_MAX_K, c):
             raise PlanError(f"{where}: the ctx_kl top-k {k} is not in [1, "
-                            f"min({formats.SDS_SOFT_K_MAX}, C = {c})]")
+                            f"min({formats.CTX_KL_MAX_K}, C = {c})]")
 
     def _check_soft_block_is_staged(self):
         """The executor contract's ctx-kl rules (runtime/loader/contract.cc,
@@ -766,7 +766,7 @@ _SDS_HEAD = formats.SDS_HEADER_BYTES
 # A plan's label_kind for context distillation (plan_contract.h
 # kLabelKindSoftTeacher): the label slot holds the batch's labels, then the
 # sparse teacher block — label_bytes = batch * (8 + 8k).
-LABEL_KIND_SOFT_TEACHER = 3
+LABEL_KIND_SOFT_TEACHER = formats.LABEL_KIND_SOFT_TEACHER
 _MASK64 = (1 << 64) - 1
 
 
