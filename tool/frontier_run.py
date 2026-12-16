@@ -352,7 +352,12 @@ def read_seeml_adapters(np, package, checkpoint, lora_seed):
     def refuse(why):
         raise SystemExit(f"frontier_run: {checkpoint}: {why}")
 
-    with open(os.path.join(package, "report.json"), encoding="utf-8") as f:
+    report = os.path.join(package, "report.json")
+    if not os.path.isfile(report):
+        raise SystemExit(f"frontier_run: {package} has no report.json, which "
+                         "names the adapters: compile with --report "
+                         f"{report}")
+    with open(report, encoding="utf-8") as f:
         adapters = json.load(f)["adapters"]
     with open(os.path.join(package, "update_plan.seeu"), "rb") as f:
         plan = fe.Plan(f.read(), os.path.join(package, "update_plan.seeu"))
@@ -641,12 +646,18 @@ def cmd_synth(args):
     from transformers import LlamaConfig, LlamaForCausalLM
 
     shape = dict(SHAPES[args.shape])
-    for key in ("vocab", "hidden", "ffn", "layers", "heads"):
+    for key in ("vocab", "hidden", "ffn", "layers", "heads", "kv_heads"):
         if getattr(args, key) is not None:
             shape[key] = getattr(args, key)
     if shape["hidden"] % shape["heads"] or (shape["hidden"] // shape["heads"]) % 2:
         raise SystemExit(f"frontier_run: synth: hidden {shape['hidden']} over "
                          f"{shape['heads']} heads is not an even head width")
+    # Grouped key/value heads (tests): the shapes are multi-head, and a
+    # grouped checkpoint is what SeeML's import repeats to full heads.
+    kv_heads = shape.get("kv_heads", shape["heads"])
+    if kv_heads < 1 or shape["heads"] % kv_heads:
+        raise SystemExit(f"frontier_run: synth: {shape['heads']} heads do not "
+                         f"group over {kv_heads} key/value heads")
     os.makedirs(args.out, exist_ok=True)
 
     tok = Tokenizer(models.BPE())
@@ -667,7 +678,7 @@ def cmd_synth(args):
     config = LlamaConfig(
         vocab_size=shape["vocab"], hidden_size=shape["hidden"],
         intermediate_size=shape["ffn"], num_hidden_layers=shape["layers"],
-        num_attention_heads=shape["heads"], num_key_value_heads=shape["heads"],
+        num_attention_heads=shape["heads"], num_key_value_heads=kv_heads,
         max_position_embeddings=max(2048, shape["seq"]),
         rms_norm_eps=SYNTH_NORM_EPS, rope_theta=SYNTH_ROPE_THETA,
         hidden_act="silu", tie_word_embeddings=True, bos_token_id=None,
@@ -691,6 +702,114 @@ def cmd_synth(args):
     print(f"frontier_run synth: {args.shape} {shape} -> {args.out}: "
           f"{params:,} parameters, tokenizer {digests['tokenizer.json']}, "
           f"weights {digests['model.safetensors']} (seed {args.seed})")
+    return 0
+
+
+# --- generate: a SeeML-trained model, in the Hugging Face layout ---------------
+
+# SeeML's adapted weights (report.json's "weight", block i's as "l<i>.<name>")
+# and the Hugging Face module each was imported from.
+SEEML_HF_MODULES = {"wq": ("self_attn", "q_proj"), "wk": ("self_attn", "k_proj"),
+                    "wv": ("self_attn", "v_proj"), "wo": ("self_attn", "o_proj"),
+                    "w_gate": ("mlp", "gate_proj"), "w_up": ("mlp", "up_proj"),
+                    "w_down": ("mlp", "down_proj")}
+
+
+def merge_seeml_adapters(np, torch, model, package, checkpoint, lora_seed):
+    """Merge a SeeML checkpoint's adapters into the Hugging Face model the
+    package was imported from, in place: W += scale * (A @ B)^T for each,
+    in float64, at the place and scale the package's report.json gives it.
+    Returns (the checkpoint's step, the adapters merged).
+
+    The state merged is the checkpoint's own: the run at its step, not a
+    best evaluated state. It is the committed model when the run evaluated
+    only before and after (--eval-every 0) and checkpointed at its last
+    step. The model first takes SeeML's shape: grouped key/value heads
+    repeated (SeeML has no grouped attention; the config follows, so a saved
+    model loads), and a tied head untied — the import writes the head as its
+    own tensor, and the head's adapter never reaches the embedding. A
+    shape that disagrees is refused by name. A package trained on a
+    quantized or bf16 base is merged into this f32 base: said, not hidden."""
+    import torch.nn as nn
+    step, state = read_seeml_adapters(np, package, checkpoint, lora_seed)
+    with open(os.path.join(package, "report.json"), encoding="utf-8") as f:
+        report = json.load(f)
+    if report.get("quantized_base") or report.get("bf16_base"):
+        print("frontier_run: generate: the package trained on a "
+              f"{'quantized' if report.get('quantized_base') else 'bf16'} base; "
+              "its adapters are merged into this checkpoint's own weights",
+              file=sys.stderr)
+    if expand_kv_heads(model):
+        model.config.num_key_value_heads = model.config.num_attention_heads
+    head = model.lm_head
+    if head.weight.data_ptr() == model.get_input_embeddings().weight.data_ptr():
+        head.weight = nn.Parameter(head.weight.detach().clone(),
+                                   requires_grad=False)
+        model.config.tie_word_embeddings = False
+    layers = model.model.layers
+    for (a, b), entry in zip(state, report["adapters"]):
+        name = entry["weight"]
+        if name == "w_head":
+            mod, hf, head_dim = head, "lm_head", 0
+        else:
+            block, _, short = name.partition(".")
+            if not block[1:].isdigit() or short not in SEEML_HF_MODULES:
+                raise SystemExit(f"frontier_run: generate: adapter '{name}' "
+                                 "has no Hugging Face module here")
+            parent, hf = SEEML_HF_MODULES[short]
+            layer = layers[int(block[1:])]
+            mod = getattr(getattr(layer, parent), hf)
+            head_dim = layer.self_attn.head_dim
+        m, k = mod.weight.shape
+        r = entry["rank"]
+        if a.shape != (k, r) or b.shape != (r, m):
+            raise SystemExit(
+                f"frontier_run: generate: adapter '{name}' holds {a.shape} / "
+                f"{b.shape}; {hf} here takes {(k, r)} / {(r, m)}")
+        b = seeml_b_columns(np, hf, b, head_dim, to_seeml=False)
+        delta = float(entry["scale"]) * (a.astype(np.float64) @ b.astype(np.float64))
+        with torch.no_grad():
+            mod.weight.copy_((mod.weight.double() + torch.from_numpy(delta.T))
+                             .to(mod.weight.dtype))
+    return step, len(state)
+
+
+def cmd_generate(args):
+    """Text from a SeeML-trained model: the base checkpoint with a SeeML
+    checkpoint's adapters merged (merge_seeml_adapters), greedy decoding,
+    the continuation printed. --save writes the merged model as a Hugging
+    Face checkpoint (config, safetensors, tokenizer) any stack loads."""
+    import numpy as np
+    import torch
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+    dtype = {"f32": torch.float32, "f64": torch.float64}[args.dtype]
+    if args.dtype == "f64" and args.device != "cpu":
+        raise SystemExit("frontier_run: --dtype f64 runs on --device cpu only")
+    model = AutoModelForCausalLM.from_pretrained(args.model_dir, dtype=dtype)
+    step, merged = merge_seeml_adapters(np, torch, model, args.seeml_package,
+                                        args.seeml_checkpoint, args.lora_seed)
+    tok = AutoTokenizer.from_pretrained(args.model_dir)
+    if args.save:
+        model.save_pretrained(args.save, safe_serialization=True)
+        tok.save_pretrained(args.save)
+    model.to(args.device).eval()
+    ids = tok(args.prompt, return_tensors="pt").input_ids.to(args.device)
+    with torch.no_grad():
+        out = model.generate(
+            ids, attention_mask=torch.ones_like(ids), do_sample=False,
+            max_new_tokens=args.max_new_tokens,
+            pad_token_id=tok.pad_token_id if tok.pad_token_id is not None else 0)
+    new = out[0, ids.shape[1]:].tolist()
+    text = tok.decode(new)
+    print(f"frontier_run generate: step {step}, {merged} adapters merged"
+          + (f", saved to {args.save}" if args.save else ""), file=sys.stderr)
+    print(args.prompt + text)
+    if args.report:
+        write_report(args.report, {
+            "schema": REPORT_SCHEMA, "command": "generate", "step": step,
+            "adapters_merged": merged, "prompt": args.prompt,
+            "prompt_tokens": ids.shape[1], "new_tokens": new,
+            "text": text, "saved": args.save})
     return 0
 
 
@@ -1568,10 +1687,31 @@ def build_parser():
                    help="the UTF-8 text the tokenizer is trained on")
     y.add_argument("--out", required=True)
     y.add_argument("--seed", type=int, default=0)
-    for key in ("vocab", "hidden", "ffn", "layers", "heads"):
-        y.add_argument(f"--{key}", type=int, default=None,
+    for key in ("vocab", "hidden", "ffn", "layers", "heads", "kv_heads"):
+        y.add_argument("--" + key.replace("_", "-"), type=int, default=None,
                        help=f"override the shape's {key} (tests)")
     y.set_defaults(fn=cmd_synth)
+
+    g = sub.add_parser(
+        "generate", help="text from a SeeML-trained model: the checkpoint's "
+        "adapters merged into the Hugging Face base, greedy decoding")
+    g.add_argument("--model-dir", required=True,
+                   help="the Hugging Face checkpoint the package was imported from")
+    g.add_argument("--seeml-package", required=True,
+                   help="the emitted package (update_plan.seeu, report.json)")
+    g.add_argument("--seeml-checkpoint", required=True,
+                   help="a checkpoint (--checkpoint) of that package's run")
+    g.add_argument("--lora-seed", type=int, default=42,
+                   help="the package's seeml-update-compile --lora-seed")
+    g.add_argument("--prompt", required=True)
+    g.add_argument("--max-new-tokens", type=int, default=32)
+    g.add_argument("--device", default="cpu", choices=["cpu", "mps"])
+    g.add_argument("--dtype", default="f32", choices=["f32", "f64"])
+    g.add_argument("--save", default=None, metavar="DIR",
+                   help="also write the merged model as a Hugging Face "
+                   "checkpoint (config, safetensors, tokenizer)")
+    g.add_argument("--report", default=None)
+    g.set_defaults(fn=cmd_generate)
 
     r = sub.add_parser("records")
     r.add_argument("model_dir")

@@ -639,6 +639,154 @@ class SoftLabelsTest(unittest.TestCase):
         self.assertGreater(r["val_xent"][0], 0.0)
 
 
+class GenerateTest(unittest.TestCase):
+    """`generate`: a SeeML checkpoint's adapters merged into the Hugging Face
+    model the package was imported from, end to end on the C++ tools. A
+    synthetic Llama with grouped key/value heads and a tied head is
+    imported, SeeML trains four steps and checkpoints the last; merged, the
+    Hugging Face model scores the held-out records at the loss SeeML
+    recorded for that state, and the saved model at the same loss. Tier 2
+    (torch, transformers, tokenizers) and the built tools."""
+    S, SEED = 8, 11
+
+    @classmethod
+    def setUpClass(cls):
+        try:
+            import tokenizers  # noqa: F401
+            import torch  # noqa: F401
+            import transformers  # noqa: F401
+        except ImportError:
+            raise unittest.SkipTest("needs torch, transformers and tokenizers")
+        build = os.path.join(REPO, "build")
+        cls.compiler = os.path.join(build, "seeml-update-compile")
+        runner = os.path.join(build, "seeml-model-update")
+        if not (os.path.isfile(cls.compiler) and os.path.isfile(runner)):
+            raise unittest.SkipTest(
+                "needs the built seeml-update-compile and seeml-model-update")
+        import export_model as em
+        cls.tmp = tempfile.mkdtemp(prefix="seeml-generate-")
+        corpus = os.path.join(cls.tmp, "corpus.txt")
+        with open(os.path.join(REPO, "docs", "usage.md"),
+                  encoding="utf-8") as src, open(corpus, "w") as f:
+            f.write(src.read()[:20000])
+        cls.model = os.path.join(cls.tmp, "m")
+        with contextlib.redirect_stdout(io.StringIO()):
+            assert fr.main(["synth", "--shape", "dec_wide", "--corpus",
+                            corpus, "--out", cls.model, "--vocab", "320",
+                            "--hidden", "32", "--ffn", "64", "--layers", "1",
+                            "--heads", "4", "--kv-heads", "2"]) == 0
+        smf = os.path.join(cls.tmp, "m.smf")
+        cls.records = fr.load_records(cls.model, corpus, cls.S)
+        sds = os.path.join(cls.tmp, "corpus.sds")
+        with contextlib.redirect_stdout(io.StringIO()):
+            em.export_token_sds(cls.records, sds)
+        cls.pkg = os.path.join(cls.tmp, "pkg")
+        cls.ckpt = os.path.join(cls.tmp, "run.sekp")
+        report = os.path.join(cls.tmp, "run.json")
+        for cmd in (
+                [sys.executable, os.path.join(REPO, "tool", "export_model.py"),
+                 "--hf", cls.model, smf, "--seq-len", str(cls.S),
+                 "--no-tokenizer"],
+                [cls.compiler, "--source", smf, "--out", cls.pkg,
+                 "--data-batch", str(2 * cls.S), "--loss", "xent",
+                 "--lora-rank", "2", "--lora-alpha", "4", "--lr", "1e-2",
+                 "--lr-schedule", "const", "--steps", "4", "--lora-seed",
+                 str(cls.SEED), "--no-embed", "--report",
+                 os.path.join(cls.pkg, "report.json")],
+                # --eval-every 0 commits the last state, the one checkpointed
+                # at the last step: the state generate merges.
+                [runner, "--plan", os.path.join(cls.pkg, "update_plan.seeu"),
+                 "--model", smf, "--data", sds, "--out",
+                 os.path.join(cls.tmp, "out.smf"), "--val-frac", "0.1",
+                 "--seed", "7", "--steps", "4", "--eval-every", "0",
+                 "--checkpoint", cls.ckpt, "--checkpoint-every", "4",
+                 "--report", report, "--force"]):
+            done = subprocess.run(cmd, capture_output=True, text=True)
+            if done.returncode != 0:
+                raise AssertionError(f"{cmd[0]}: {done.stderr[-1500:]}")
+        with open(report) as f:
+            cls.seeml_val = json.load(f)["validation_loss"]
+
+    @classmethod
+    def tearDownClass(cls):
+        import shutil
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def held_out(self, model):
+        """The held-out records' mean next-token cross-entropy, as SeeML's
+        eval program scores them (the positional tail split)."""
+        import torch
+        import torch.nn.functional as F
+        _, val = fr.split_tail(self.records, 0.1)
+        with torch.no_grad():
+            logits = model(input_ids=torch.from_numpy(val[:, :-1]),
+                           use_cache=False).logits
+            return F.cross_entropy(
+                logits.reshape(-1, logits.shape[-1]).double(),
+                torch.from_numpy(val[:, 1:]).reshape(-1)).item()
+
+    def base(self):
+        import torch
+        from transformers import AutoModelForCausalLM
+        return AutoModelForCausalLM.from_pretrained(
+            self.model, dtype=torch.float64).eval()
+
+    def test_the_merged_model_scores_what_seeml_recorded(self):
+        import torch
+        model = self.base()
+        # The records and the split are SeeML's: the base model's loss is the
+        # run's step-0 loss.
+        self.assertLess(abs(self.held_out(model) - self.seeml_val[0]) /
+                        self.seeml_val[0], 1e-6)
+        step, merged = fr.merge_seeml_adapters(np, torch, model, self.pkg,
+                                               self.ckpt, self.SEED)
+        self.assertEqual((step, merged), (4, 8))  # 7 sites + the head
+        self.assertLess(abs(self.held_out(model) - self.seeml_val[1]) /
+                        self.seeml_val[1], 1e-6)
+        # SeeML's shape: the key/value heads repeated, the head untied (its
+        # adapter never reached the embedding).
+        self.assertEqual(model.config.num_key_value_heads, 4)
+        self.assertNotEqual(model.lm_head.weight.data_ptr(),
+                            model.get_input_embeddings().weight.data_ptr())
+        self.assertTrue(torch.equal(model.get_input_embeddings().weight,
+                                    self.base().get_input_embeddings().weight))
+
+    def test_generate_writes_a_model_any_stack_loads(self):
+        import torch
+        from transformers import AutoModelForCausalLM
+        saved = os.path.join(self.tmp, "saved")
+        report = os.path.join(self.tmp, "generate.json")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(fr.main([
+                "generate", "--model-dir", self.model, "--seeml-package",
+                self.pkg, "--seeml-checkpoint", self.ckpt, "--lora-seed",
+                str(self.SEED), "--prompt", "The compiler",
+                "--max-new-tokens", "6", "--dtype", "f64", "--save", saved,
+                "--report", report]), 0)
+        with open(report) as f:
+            r = json.load(f)
+        self.assertEqual((r["step"], r["adapters_merged"]), (4, 8))
+        self.assertEqual(len(r["new_tokens"]), 6)
+        self.assertTrue(out.getvalue().startswith("The compiler"))
+        loaded = AutoModelForCausalLM.from_pretrained(
+            saved, dtype=torch.float64).eval()
+        self.assertEqual(loaded.config.num_key_value_heads, 4)
+        self.assertLess(abs(self.held_out(loaded) - self.seeml_val[1]) /
+                        self.seeml_val[1], 1e-6)
+
+    def test_a_package_without_its_report_is_refused_by_name(self):
+        import shutil
+        import torch
+        bare = os.path.join(self.tmp, "bare")
+        os.makedirs(bare, exist_ok=True)
+        shutil.copy(os.path.join(self.pkg, "update_plan.seeu"), bare)
+        with self.assertRaisesRegex(SystemExit, "has no report.json"):
+            fr.merge_seeml_adapters(np, torch, self.base(), bare, self.ckpt,
+                                    self.SEED)
+
+
 class LossRuleTest(unittest.TestCase):
     """Rule 5 needs a number from every row it compares."""
     NAN = [float("nan"), float("nan")]

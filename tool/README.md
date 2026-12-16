@@ -173,7 +173,24 @@ step-0 validation loss the f32 / bf16 rows share — a row with no finite one
 is refused by name, a `--skip-eval` row excluded with a NOTE.
 `synth --shape dec_wide --corpus TEXT --out DIR` writes a seeded Llama, with
 a BPE tokenizer trained on TEXT, for a shape that exists only as a SeeML
-fixture.
+fixture (`--kv-heads N` groups its key/value heads, for tests).
+
+**`generate`** reads a SeeML-trained model as text: `generate --model-dir
+HF_DIR --seeml-package PKG --seeml-checkpoint FILE --lora-seed N --prompt
+TEXT [--max-new-tokens 32] [--save DIR]` merges the checkpoint's adapters
+into the Hugging Face checkpoint the package was imported from (each at the
+place and scale the package's `report.json` gives it — compile with
+`--report PKG/report.json`), decodes greedily and prints the prompt with its
+continuation; `--save` writes the merged model as a Hugging Face checkpoint
+any stack loads. The state is the checkpoint's: the committed model when the
+run used `--eval-every 0` and checkpointed its last step (`--checkpoint-every`
+dividing `--steps`), not a best evaluated state. The model takes SeeML's
+shape: grouped key/value heads repeated, a tied head untied (its adapter
+never reaches the embedding). Merged, it scores the held-out records at the
+loss SeeML recorded for that state (`frontier_run_test.py`'s
+`GenerateTest`, within 1e-6; on SmolLM-135M — 30 layers, 3 key/value heads
+repeated to 9, a tied 49,152-class head — 5.8e-7 after 12 steps, where the
+untouched base model already differs by 6.2e-7). Tier 2.
 
 A `torch` row can be a **twin** of a SeeML run, its per-step loss laid
 beside the runner's `--loss-log` until arithmetic, not setup, parts them
