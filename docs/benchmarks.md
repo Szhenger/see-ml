@@ -511,6 +511,21 @@ and moves a tenth of the way toward the teacher; the ctx-kl student moves
 say so. (The teacher's own next-token loss on these 106 records was not
 measured; on a 96-record sample it was 4.569 against the base's 4.680.)
 
+On Qwen2.5-0.5B (2026-12-16, `docs/ledger/ctx-distill-2026-12-16/`; the
+same procedure, settings and adapter draw over the 2026-12-15 teacher pass,
+whose 1,002 records are the cross-entropy corpus's tokens exactly; 100
+held-out records):
+
+| student | divergence from the teacher-with-context | next-token loss, no context |
+|---|---|---|
+| the base model | 0.530 | 4.467 |
+| trained on ctx-kl | 0.122 | 4.281 |
+| trained on the cross-entropy | 0.614 | 3.777 |
+
+The ctx-kl student moves 77 % of the way to the teacher; the cross-entropy
+student moves away from it while its own loss falls furthest. One adapter
+draw and one corpus on each model: an indication, not an interval.
+
 **The teacher pass** (`teacher/`): 286 s for the 1,062 records before its
 post-processing was vectorized, 80 s after, on the same device and batch;
 the two corpora are the same bytes.
