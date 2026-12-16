@@ -484,8 +484,9 @@ within 5.2e-5 relative over all 120 steps, with no separation, and on the
 held-out loss to 6e-7 before training and 4e-7 after (0.44537941 against
 0.44537966; 0.16838062 against 0.16838024). The protocol's first-step line,
 1e-5 relative, was **missed** at 1.22e-5 (3.8e-6 absolute on a loss of
-0.31): the line was written against a loss a tenth the size of the
-cross-entropy's, and is reported as written.
+0.31). It was put down that day to the line's scale. That was wrong: the
+miss was a defect in the Metal loss kernels, found and fixed the next day
+(the next section).
 
 **Does it distill?** (`e2e/`; 120 steps, one adapter draw, the same
 records; 106 held-out records, each student scored on both objectives.)
@@ -507,9 +508,72 @@ post-processing was vectorized, 80 s after, on the same device and batch;
 the two corpora are the same bytes.
 
 **Owed.** The same table on AC power with Low Power Mode off; three clean
-quads for the two cells marked *not established*; Qwen2.5-0.5B, whose
-vocabulary is three times wider; a CPU round beside PyTorch; and more than
+quads for the two cells marked *not established*; the step table on
+Qwen2.5-0.5B (its twin is below); a CPU round beside PyTorch; and more than
 one round on Metal.
+
+## Context distillation, the twin on two models (2026-12-15)
+
+Raw records: [`docs/ledger/ctx-distill-2026-12-15/`](ledger/ctx-distill-2026-12-15/README.md).
+The same host and power state as the day before, so ratios only.
+
+**What the twin was hiding.** On Qwen2.5-0.5B, whose vocabulary is three
+times SmolLM's, the twin missed both of its lines — 2.1e-5 at the first
+step, 1.2e-4 over the first 50 — and SeeML sat *below* PyTorch on every one
+of those 50 steps, by a steady 1.1e-5. A difference that keeps its sign is
+neither rounding nor divergence. The first step on four more arithmetic
+paths placed it: PyTorch on the CPU in f32, PyTorch on MPS and SeeML's
+CPU backend agree with PyTorch's f64 within 5.1e-7 on SmolLM (1.3e-6 on
+Qwen, where it is PyTorch's MPS path that strays); SeeML on Metal alone
+read 4.2e-6 and 1.25e-5 low.
+
+The cause was the one fixed in the CPU kernels on 2026-11-30, at a
+thirty-second of its size: a running f32 sum near 2^k drops every term
+below 2^(k−25), each GPU lane summed its share of the row's exponentials
+plainly, and the lane holding the largest one lost the rest of its tail.
+The softmax denominator read low by 4e-6 at 49,152 classes and up to 2e-5
+at 151,936; every probability was high by that fraction and the loss low
+by it. The ctx-kl kernels now sum the denominator and the rest mass with
+compensated sums ([runtime.md](runtime.md)), and agree with the CPU to
+f32's last bits.
+
+| twin, 120 steps, Metal against PyTorch MPS | first step (line 1e-5) | first 50 steps, worst (line 1e-4) | all 120, worst |
+|---|---|---|---|
+| SmolLM-135M, before | 1.22e-5 | 1.31e-5 | 5.2e-5 |
+| SmolLM-135M, after | 7.3e-7 | 4.8e-6 | 5.4e-6 |
+| Qwen2.5-0.5B, before | 2.10e-5 | 1.23e-4 | 1.7e-4 |
+| Qwen2.5-0.5B, after | 1.7e-6 | 1.5e-5 | 5.0e-5 |
+
+Both lines are met on both models. What remains on Qwen is 1.5e-6 the
+other way, and belongs to PyTorch's f32 path on MPS, which sits 1.3e-6
+below the f64 reference there.
+
+**What it costs.** Asked before any run, with a line of 1.005 and four
+quads a model: the step after ÷ before, one plan under both runtimes.
+Neither registered block established a ratio (two kept quads each, three of
+the four above the line). SmolLM-135M with four more quads, which no amendment
+covered: 1.0021 (five kept of eight, 1.0007–1.0069). Qwen2.5-0.5B with six
+more in a balanced order, written down first: 0.9952 (four kept of six,
+0.9753–1.0083), and all ten quads together 1.0011. The first blocks ran
+every quad in one order and read the new runtime slower in eleven quads of
+twelve; the order effect that was blamed for it did not show in the
+balanced block, so that is unexplained. Together the blocks show no cost,
+and cannot resolve one below about a percent of a step: a single quad
+spreads 3 % on this host. Beside that, and outside the question asked
+beforehand:
+the pair alone takes 7.45 → 7.40 ms at 49,152 classes and 22.70 → 22.78 ms
+at 151,936, and is 3.3 % of a step.
+
+**The cross-entropy's Metal forwards** (`k_xent_fwd`, `k_xent_masked_fwd`)
+summed their denominator the way the ctx-kl kernels did, and are repaired
+the same way ([ledger](ledger/metal-softmax-sum-2026-12-15/README.md)). On
+rows with a language model's tail the loss read 5e-6 low at 49,152 classes
+and 1e-5 at 151,936; on the first training step of real data it sat 5.0e-6
+(SmolLM-135M) and 1.4e-5 (Qwen2.5-0.5B) below the CPU backend's, and now
+1.0e-6 and 0 — the loss log's last digit. The pair alone, minima of four
+runs a side: 0.999 at both vocabulary sizes (the medians, in a noisy hour,
+1.015 and 1.003); no step-level timing was taken. Every committed Metal
+cross-entropy bit moves with it; the CPU's, and every plan's bytes, do not.
 
 ## History
 

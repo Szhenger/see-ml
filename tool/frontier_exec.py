@@ -275,6 +275,23 @@ def header_violation(h, plan_size):
             if (a_bytes and b_bytes and a_ref < b_ref + b_bytes and
                     b_ref < a_ref + a_bytes):
                 return f"plan {a} and {b} slots overlap"
+    # ... and the feeder's alone (review 2026-12-15): the merge program
+    # runs with nothing staged, so nothing else may fill a staged slot and
+    # the slot must hold every row an instruction reads. The persistent
+    # image initializes the persistent segment and no more, a checkpoint
+    # restores only that segment, and a staged slot lies above it; a token
+    # plan's input slot holds one id per batch row and a class label slot
+    # one label per batch row. An unstaged slot is then zeros.
+    if h.persist_init_size > h.persistent_size:
+        return "plan persistent image exceeds the persistent segment"
+    if h.input_ref < h.persistent_size:
+        return "plan input slot lies in the persistent segment"
+    if h.label_kind != 0 and h.label_ref < h.persistent_size:
+        return "plan label slot lies in the persistent segment"
+    if h.input_kind == 1 and h.input_floats != h.batch:
+        return "token plan input slot does not hold one id per batch row"
+    if h.label_kind == 1 and h.label_bytes != 4 * h.batch:
+        return "plan label slot does not hold one class id per batch row"
     # The data contract (v22, kSeeuDataContractVersion): zero below it;
     # no unknown flag; a split carries a finite fraction in (0, 1) and only
     # a split carries split fields; a pinned corpus names its hash.
@@ -563,9 +580,9 @@ class Plan:
         if not positive(ins.out[1] >> 32):
             raise PlanError(f"{where}: the ctx_kl loss scale must be a "
                             "finite positive float")
-        if not 1 <= k <= min(formats.SDS_SOFT_K_MAX, c):
+        if not 1 <= k <= min(formats.CTX_KL_MAX_K, c):
             raise PlanError(f"{where}: the ctx_kl top-k {k} is not in [1, "
-                            f"min({formats.SDS_SOFT_K_MAX}, C = {c})]")
+                            f"min({formats.CTX_KL_MAX_K}, C = {c})]")
 
     def _check_soft_block_is_staged(self):
         """The executor contract's ctx-kl rules (runtime/loader/contract.cc,
@@ -766,7 +783,7 @@ _SDS_HEAD = formats.SDS_HEADER_BYTES
 # A plan's label_kind for context distillation (plan_contract.h
 # kLabelKindSoftTeacher): the label slot holds the batch's labels, then the
 # sparse teacher block — label_bytes = batch * (8 + 8k).
-LABEL_KIND_SOFT_TEACHER = 3
+LABEL_KIND_SOFT_TEACHER = formats.LABEL_KIND_SOFT_TEACHER
 _MASK64 = (1 << 64) - 1
 
 

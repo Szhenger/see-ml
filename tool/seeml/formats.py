@@ -147,6 +147,8 @@ SEEU_SEGMENT_MASK_VERSION = 25  # kSegmentStarts, kAttnFwdSeg (#191)
 SEEU_TILED_SEGMENT_MASK_VERSION = 26  # kAttnFwdTiledSeg (#191 step 2)
 SEEU_INT8_MOMENTS_VERSION = 27  # kAdamW8Step, the quantized ledger line (#192)
 SEEU_CTX_KL_VERSION = 28  # kCtxKlFwd/Bwd over the staged sparse teacher
+LABEL_KIND_SOFT_TEACHER = 3  # the label slot is the soft teacher block
+CTX_KL_MAX_K = 256           # the widest top-k a ctx-kl instruction carries
 # 8-bit moments (source/plan/instruction.h, plan v27): the block, the floor,
 # the level tables as f32 bits (m and v share them) and the dither's integer
 # hash, held to the manifest's.
@@ -471,6 +473,9 @@ def check_against(abi: Dict[str, Any]) -> List[str]:
          seeu["gemm_panel_floats"])
     same("seeu.max_grad_accum_steps", MAX_GRAD_ACCUM_STEPS,
          seeu.get("max_grad_accum_steps"))
+    same("seeu.ctx_kl", {"version": SEEU_CTX_KL_VERSION,
+                         "label_kind": LABEL_KIND_SOFT_TEACHER,
+                         "max_k": CTX_KL_MAX_K}, seeu.get("ctx_kl"))
     same("seeu.opcodes", {n: k for k, n in OPCODES.items()}, seeu["opcodes"])
     same("seeu.data_flags", {"masked_loss": DATA_FLAG_MASKED_LOSS,
                              "corpus_pinned": DATA_FLAG_CORPUS_PINNED,

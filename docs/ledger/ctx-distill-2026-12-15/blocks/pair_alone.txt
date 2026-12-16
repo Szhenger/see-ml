@@ -1,0 +1,21 @@
+# The ctx-kl pair alone on Metal (forward + backward + flush), N = 512 rows, 40 timed pairs a run after 5 warm-up.
+# A = kernels of d51d7de (before the compensated sums), B = kernels of 07503db. Order A B B A, twice. M5, battery, Low Power Mode.
+# Script: timepair.sh (a temporary test case in metal_backend_test.cc, not committed).
+A  C=49152  median 7.379 ms, min 7.264, p90 7.805 (loss 12.495124)
+A  C=151936 median 22.425 ms, min 22.239, p90 22.996 (loss 12.241851)
+B  C=49152  median 7.389 ms, min 7.240, p90 7.758 (loss 12.495126)
+B  C=151936 median 22.797 ms, min 22.284, p90 23.367 (loss 12.241858)
+B  C=49152  median 7.370 ms, min 7.193, p90 7.607 (loss 12.495126)
+B  C=151936 median 22.773 ms, min 22.197, p90 23.377 (loss 12.241858)
+A  C=49152  median 7.483 ms, min 7.329, p90 7.799 (loss 12.495124)
+A  C=151936 median 22.708 ms, min 22.229, p90 23.335 (loss 12.241851)
+A  C=49152  median 7.429 ms, min 7.311, p90 7.941 (loss 12.495124)
+A  C=151936 median 22.798 ms, min 22.386, p90 23.601 (loss 12.241851)
+B  C=49152  median 7.352 ms, min 7.259, p90 7.766 (loss 12.495126)
+B  C=151936 median 22.585 ms, min 22.121, p90 23.248 (loss 12.241858)
+B  C=49152  median 7.473 ms, min 7.272, p90 8.009 (loss 12.495126)
+B  C=151936 median 22.954 ms, min 22.182, p90 23.570 (loss 12.241858)
+A  C=49152  median 7.490 ms, min 7.306, p90 7.746 (loss 12.495124)
+A  C=151936 median 22.853 ms, min 22.214, p90 23.609 (loss 12.241851)
+# Means of the four runs' medians: C=49152 A 7.445 B 7.396 (B/A 0.993); C=151936 A 22.696 B 22.777 (B/A 1.004).
+# Means of the four runs' minima:  C=49152 A 7.303 B 7.241 (0.992);     C=151936 A 22.267 B 22.196 (0.997).

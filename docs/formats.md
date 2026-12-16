@@ -194,6 +194,7 @@ off  type   field                       meaning
  88  u64×2  merge_instr_offset, _count
 104  u64×2  rodata_offset, _size        frozen weights (student, and teacher)
 120  u64×2  persist_init_offset, _size  the image copied to the arena's start
+                                        (no larger than persistent_size)
 136  u64×2  emit_table_offset, emit_count
 152  f32×5  lr, beta1, beta2, eps,      each finite: lr > 0, betas in [0, 1),
             weight_decay                eps > 0, weight decay ≥ 0
@@ -224,7 +225,8 @@ off  type   field                       meaning
 
 Notice the "zeroed field" trick in `plan_hash`: a file cannot contain its own hash (writing the digest would change it), so the digest is computed with that field at zero, then patched in; the loader replays the convention. The load contract then proves the header ([runtime.md](runtime.md)). Rules a decoder should know:
 
-- Every section lies in the file. The compiler writes an initial image of `persistent_size` bytes; the loader requires only that it lie in the plan and fit the arena (the rest starts zeroed).
+- Every section lies in the file. The compiler writes an initial image of `persistent_size` bytes; the loader requires that it lie in the plan and be no larger than the persistent segment (the rest of the arena starts zeroed), and that the two slots the feeder stages, input and labels, lie above that segment: no byte of the plan or of a checkpoint stands in a staged slot.
+- The input, label and loss slots are pairwise disjoint; a token plan's input slot holds one id per batch row (`input_floats = batch`), a class-label slot one i32 per row (`label_bytes = 4·batch`).
 - A step program exists exactly when `grad_accum_steps > 1`, which is at most `kMaxGradAccumSteps` (`plan grad_accum_steps N exceeds the bound of 65536`): a step runs the train program that many times, and a stop is polled only between steps. The recipe's `grad_accum` holds the same maximum.
 - The tile words are the compiler's choice, from the offline tuner's host-keyed table (`tool/autotune.py`) or `--gemm-tiles`; they change throughput, never bits.
 - An unknown data flag, a split fraction not finite in (0, 1), split fields without the split flag, or a pin without a hash are refused. A pinned plan runs only on its corpus, a split plan only on the corpus less its held-out records, and a masked plan and a masked corpus only together.

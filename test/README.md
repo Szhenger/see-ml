@@ -16,10 +16,13 @@ test/
     corpora.cc          synthetic datasets
     probes.cc           engine-arena introspection + the test-run environment
     scoped_temp_dir     filesystem sandbox for I/O suites
+    ctx_kl_vectors.h    reader of the ctx-kl conformance vectors (fixtures/golden), with the bound they are held to
     child_process.h     a test body in a forked child under a file-size limit (POSIX)
     metal_gemm_source   the Metal source the GEMM hardware harness compiles
   fixtures/
-    golden/             four SMF / SDS files (make_golden.py), read by both planes; screens/ the screens' golden text
+    golden/             four SMF / SDS files (make_golden.py), read by both planes; screens/ the screens' golden text;
+                        ctx_kl_vectors.txt (make_ctx_kl_vectors.py): 38 rows of the ctx-kl objective, loss and gradient
+                        to 60 digits — one reference for the CPU kernels, the Metal kernels and the Python oracle
     tokenizer/          adversarial.txt, the tokenizer parity corpus
   source/
     parallel/parallel_for_test  chunk geometry depends on the shape, never the thread count
@@ -72,6 +75,7 @@ test/
     bench_runtime_test.py     seeml-bench rows carry model_update's runtime screen
     certify_numerics_test.py  what a certificate binds to; certificates over compiled plans
     cli_exit_codes_test.py    the six built C++ tools exit 0 done, 1 failed, 2 bad command line
+    ctx_kl_vectors_test.py    the ctx-kl conformance vectors: the committed file is its generator's output; the oracle against it
     driver_shape_test.py      no function in compiler/driver/ over 150 lines
     energy_test.py            the energy meter never raises
     export_model_test.py      the exporter's writers against the original algorithms, byte for byte

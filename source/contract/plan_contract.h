@@ -166,6 +166,73 @@ namespace contract_detail {
       RefOffset(header.loss_ref) % sizeof(float) != 0 ||
       !RangeOk(RefOffset(header.loss_ref), sizeof(float), header.arena_size))
     return contract_detail::Violation("plan loss slot out of bounds");
+  // ... and apart (review 2026-12-14). Each staged slot is trusted for what
+  // the feeder proved about the values it stages there — token ids below
+  // the embedding table, class labels below the softmax, teacher ids below
+  // the ctx-kl classes — and the feeder writes the inputs, then the labels.
+  // Slots that overlap hold one's bytes where an instruction reads the
+  // other's: with the label slot a soft teacher block (v28), probability
+  // bits where the embedding gather reads token ids, or token ids where
+  // the ctx-kl pair reads teacher ids — an index no rule bounds. The loss
+  // slot inside a staged slot would be the feeder's to overwrite. Every
+  // range was proven inside the arena above, so no sum here can wrap.
+  {
+    struct Slot {
+      const char* name;
+      uint64_t off, bytes;
+    };
+    const Slot slots[] = {
+        {"input", RefOffset(header.input_ref), input_bytes},
+        {"label", RefOffset(header.label_ref),
+         header.label_kind != 0 ? header.label_bytes : 0},
+        {"loss", RefOffset(header.loss_ref), sizeof(float)},
+    };
+    for (size_t i = 0; i < 3; ++i)
+      for (size_t j = i + 1; j < 3; ++j)
+        if (slots[i].bytes != 0 && slots[j].bytes != 0 &&
+            slots[i].off < slots[j].off + slots[j].bytes &&
+            slots[j].off < slots[i].off + slots[i].bytes)
+          return contract_detail::Violation(std::string("plan ") +
+                                            slots[i].name + " and " +
+                                            slots[j].name + " slots overlap");
+  }
+  // ... and the feeder's alone (review 2026-12-15). An instruction that
+  // indexes with a staged slot's values — the embedding gather, the softmax
+  // pair, the ctx-kl pair — is bound to the slot by ref and to the batch by
+  // its row count, and no program writes the slot. But the merge program
+  // runs with nothing staged, so the proof also needs that nothing else
+  // fills those bytes and that the slot holds every row that is read:
+  //  - the persistent image initializes the persistent segment and no more,
+  //    and a checkpoint restores only that segment, so a staged slot lies
+  //    above it: bytes of the plan file or of a checkpoint never stand
+  //    where the feeder's proof is trusted (an image laid over the label
+  //    slot was an out-of-bounds write through the softmax backward from a
+  //    plan that passed every range check);
+  //  - a token plan's input slot holds one id per batch row, and a class
+  //    label slot one label per batch row — what the gather and the softmax
+  //    read. (The corpus contract held both, but only for a run that is
+  //    fed; the teacher block's size is held by its own instructions.)
+  // An unstaged slot is then the loader's zeros, which index in bounds.
+  if (header.persist_init_size > header.persistent_size)
+    return contract_detail::Violation(
+        "plan persistent image exceeds the persistent segment");
+  if (RefOffset(header.input_ref) < header.persistent_size)
+    return contract_detail::Violation(
+        "plan input slot lies in the persistent segment");
+  if (header.label_kind != 0 &&
+      RefOffset(header.label_ref) < header.persistent_size)
+    return contract_detail::Violation(
+        "plan label slot lies in the persistent segment");
+  if (header.input_kind == 1 && header.input_floats != header.batch)
+    return contract_detail::Violation(
+        "token plan input slot does not hold one id per batch row");
+  if (header.label_kind == 1) {
+    uint64_t batch_label_bytes = 0;
+    if (!MulOk(header.batch, sizeof(int32_t), &batch_label_bytes) ||
+        batch_label_bytes != header.label_bytes)
+      return contract_detail::Violation(
+          "plan label slot does not hold one class id per batch row");
+  }
 
   // The data contract (v22, S2 #148 / S3 #149): below v22 the words are
   // padding and must be zero; above, the flags carry no unknown bit, a

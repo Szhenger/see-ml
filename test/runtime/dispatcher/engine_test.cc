@@ -214,6 +214,161 @@ TEST(EngineContract, PlanContractTiesTheStepSectionToAccumulation) {
                         "gradient-accumulation fields");
 }
 
+TEST(EngineContract, PlanContractKeepsTheStagedSlotsApart) {
+  // Review 2026-12-14: the input, label and loss slots were each proven in
+  // bounds and never apart. Each is trusted for what the feeder proved
+  // about the values it stages there, and the feeder writes the inputs,
+  // then the labels: an input slot laid over a soft teacher block (v28)
+  // holds probability bits where the embedding gather reads token ids — an
+  // unchecked index into the table — or token ids where the ctx-kl pair
+  // reads teacher ids. Pairwise disjoint, or refused at the header.
+  namespace up = seeml::update;
+  up::PlanHeader header{};
+  header.version = up::kSeeuVersion;
+  header.batch = 4;
+  header.arena_size = 4096;
+  header.input_floats = 4;  // [0, 16)
+  header.input_ref = up::MakeArenaRef(0);
+  header.label_kind = 1;
+  header.label_ref = up::MakeArenaRef(16);  // [16, 32)
+  header.label_bytes = 16;
+  header.loss_ref = up::MakeArenaRef(32);  // [32, 36)
+  constexpr uint64_t kPlanSize = 65536;
+  EXPECT_OK(VerifyPlanContract(header, kPlanSize));
+  struct Case {
+    uint64_t input, label, loss;
+    const char* says;
+  };
+  const Case cases[] = {
+      {8, 16, 32, "plan input and label slots overlap"},
+      {28, 16, 32, "plan input and label slots overlap"},
+      {0, 12, 32, "plan input and label slots overlap"},
+      {16, 16, 32, "plan input and label slots overlap"},
+      {0, 16, 12, "plan input and loss slots overlap"},
+      {0, 16, 0, "plan input and loss slots overlap"},
+      {0, 16, 16, "plan label and loss slots overlap"},
+      {0, 16, 28, "plan label and loss slots overlap"},
+  };
+  for (const Case& c : cases) {
+    up::PlanHeader h = header;
+    h.input_ref = up::MakeArenaRef(c.input);
+    h.label_ref = up::MakeArenaRef(c.label);
+    h.loss_ref = up::MakeArenaRef(c.loss);
+    EXPECT_ERROR_CONTAINS(VerifyPlanContract(h, kPlanSize), c.says);
+  }
+  // Slots that only touch are apart — the header above is three of them,
+  // end to start — and so are slots with a gap between them; a plan that
+  // stages no labels has no label slot to keep apart (its label words are
+  // not read).
+  up::PlanHeader gapped = header;
+  gapped.loss_ref = up::MakeArenaRef(36);
+  EXPECT_OK(VerifyPlanContract(gapped, kPlanSize));
+  up::PlanHeader unlabeled = header;
+  unlabeled.label_kind = 0;
+  unlabeled.label_ref = up::MakeArenaRef(0);
+  EXPECT_OK(VerifyPlanContract(unlabeled, kPlanSize));
+  // The soft teacher block, N = 4 rows at k = 2 — labels [16, 32), ids
+  // [32, 64), probabilities [64, 96), rest [96, 112) — and the review's
+  // plan: the input slot moved onto the probabilities.
+  up::PlanHeader soft = header;
+  soft.label_kind = up::kLabelKindSoftTeacher;
+  soft.label_bytes = 4 * (8 + 8 * 2);
+  soft.loss_ref = up::MakeArenaRef(112);
+  EXPECT_OK(VerifyPlanContract(soft, kPlanSize));
+  soft.input_ref = up::MakeArenaRef(64);
+  EXPECT_ERROR_CONTAINS(VerifyPlanContract(soft, kPlanSize),
+                        "plan input and label slots overlap");
+}
+
+TEST(EngineContract, PlanContractKeepsTheStagedSlotsTheFeedersAlone) {
+  // Review 2026-12-15: an instruction that indexes with a staged slot's
+  // values is bound to the slot by ref and to the batch by row count, and
+  // no program writes the slot — but the merge program runs with nothing
+  // staged. A persistent image laid over the label slot (the loader copies
+  // it over the arena's prefix, held only to the arena's size) put bytes of
+  // the plan file where the softmax backward reads labels: an
+  // out-of-bounds write from a plan that passed every range check. So: the
+  // image initializes the persistent segment and no more, the staged slots
+  // lie above that segment (a checkpoint restores it), a token plan's
+  // input slot holds one id per batch row, and a class label slot one
+  // label per batch row. Unstaged, a slot is then the loader's zeros.
+  namespace up = seeml::update;
+  up::PlanHeader header{};
+  header.version = up::kSeeuVersion;
+  header.batch = 4;
+  header.arena_size = 4096;
+  header.persistent_size = 64;  // [0, 64)
+  header.persist_init_size = 64;
+  header.input_kind = 1;
+  header.seq_len = 2;
+  header.input_floats = 4;  // [64, 80)
+  header.input_ref = up::MakeArenaRef(64);
+  header.label_kind = 1;
+  header.label_ref = up::MakeArenaRef(80);  // [80, 96)
+  header.label_bytes = 16;
+  header.loss_ref = up::MakeArenaRef(96);
+  constexpr uint64_t kPlanSize = 65536;
+  EXPECT_OK(VerifyPlanContract(header, kPlanSize));
+  struct Case {
+    const char* says;
+    void (*edit)(up::PlanHeader&);
+  };
+  const Case cases[] = {
+      {"plan persistent image exceeds the persistent segment",
+       [](up::PlanHeader& h) { h.persist_init_size = 80; }},
+      {"plan persistent image exceeds the persistent segment",
+       [](up::PlanHeader& h) { h.persistent_size = 48; }},
+      {"plan input slot lies in the persistent segment",
+       [](up::PlanHeader& h) {
+    h.persistent_size = 80, h.persist_init_size = 0;
+  }},
+      {"plan input slot lies in the persistent segment",
+       [](up::PlanHeader& h) {
+    h.persistent_size = 68, h.persist_init_size = 0;
+  }},
+      {"plan label slot lies in the persistent segment",
+       [](up::PlanHeader& h) { h.label_ref = up::MakeArenaRef(32); }},
+      {"token plan input slot does not hold one id per batch row",
+       [](up::PlanHeader& h) { h.input_floats = 3; }},
+      {"token plan input slot does not hold one id per batch row",
+       [](up::PlanHeader& h) {
+    h.input_floats = 5;
+    h.label_ref = up::MakeArenaRef(84);
+    h.loss_ref = up::MakeArenaRef(100);
+  }},
+      {"plan label slot does not hold one class id per batch row",
+       [](up::PlanHeader& h) { h.label_bytes = 12; }},
+      {"plan label slot does not hold one class id per batch row",
+       [](up::PlanHeader& h) {
+    h.label_bytes = 20;
+    h.loss_ref = up::MakeArenaRef(100);
+  }},
+  };
+  for (const Case& c : cases) {
+    up::PlanHeader h = header;
+    c.edit(h);
+    EXPECT_ERROR_CONTAINS(VerifyPlanContract(h, kPlanSize), c.says);
+  }
+  // What the rules leave alone: a label slot nothing stages, feature rows
+  // of any width, dense labels of any width.
+  up::PlanHeader unlabeled = header;
+  unlabeled.label_kind = 0;
+  unlabeled.label_ref = up::MakeArenaRef(32);
+  EXPECT_OK(VerifyPlanContract(unlabeled, kPlanSize));
+  up::PlanHeader features = header;
+  features.input_kind = 0;
+  features.seq_len = 0;
+  features.input_floats = 8;
+  features.label_ref = up::MakeArenaRef(96);
+  features.loss_ref = up::MakeArenaRef(112);
+  EXPECT_OK(VerifyPlanContract(features, kPlanSize));
+  up::PlanHeader dense = header;
+  dense.label_kind = 2;
+  dense.label_bytes = 32;
+  dense.loss_ref = up::MakeArenaRef(112);
+  EXPECT_OK(VerifyPlanContract(dense, kPlanSize));
+}
+
 TEST(EngineContract, PlanContractProvesTheGemmTileFields) {
   // v11: the tiles are a throughput knob the kernels accept only with the
   // K tile on the 4-wide unroll; zero is the runtime default; below v11
@@ -1274,6 +1429,22 @@ TEST(CoverageTable, ACtxKlPlanLoadsWithItsSoftBoundsAndEvalTail) {
   }
   EXPECT_EQ(d.eval_tail.temperature, kSoftT);
   EXPECT_EQ(d.num_classes, 0u);  // no softmax: the soft ids are bounded alone
+  // The tail is the forward's only when the forward is the program's last
+  // instruction: a row is rescored from the logits it read and the q it
+  // wrote, and an instruction after it could have reused either range.
+  // The same forward one place earlier, a nop after it: weighted.
+  {
+    OpenPlan open(plan);
+    const size_t n = open.Count(2);
+    ASSERT_TRUE(n >= 2);
+    ASSERT_EQ(FindOp(open, 2, up::OpCode::kCtxKlFwd), n - 1);
+    open.Replace(2, n - 2, InstructionAt(open, 2, n - 1));
+    open.Replace(2, n - 1, up::UpdateInstruction{});
+    const std::vector<uint8_t> edited = open.Sealed();
+    ASSERT_OK_AND_ASSIGN(DecodedPlan moved,
+                         DecodePlan(edited.data(), edited.size()));
+    EXPECT_EQ(moved.eval_tail.kind, EvalTail::kWeighted);
+  }
   const std::vector<uint8_t> composite =
       CtxKlPlan(up::LossKind::kXEntPlusCtxKl);
   ASSERT_FALSE(composite.empty());
@@ -1288,6 +1459,76 @@ TEST(CoverageTable, ACtxKlPlanLoadsWithItsSoftBoundsAndEvalTail) {
                        DecodePlan(token.data(), token.size()));
   EXPECT_EQ(plain.soft_classes, 0u);
   EXPECT_EQ(plain.soft_temperature_bits, 0u);
+}
+
+TEST(CoverageTable, NoProgramWritesTheSoftTeacherBlock) {
+  // N03 for label_kind 3 (review 2026-12-14): the soft teacher block is the
+  // label slot whole — the ids, the probabilities and the rest mass past
+  // its first 4 N bytes are the feeder's as the labels are, and the ctx-kl
+  // pair indexes with them. A write of one float into the block's last
+  // word is refused at load, from each program that has an instruction to
+  // replace. (The row above writes an MLP plan's 4 N label bytes only.)
+  const std::vector<uint8_t> soft = CtxKlPlan();
+  ASSERT_FALSE(soft.empty());
+  int programs = 0;
+  for (int p = 0; p < kPrograms; ++p) {
+    OpenPlan open(soft);
+    if (open.Count(p) == 0) continue;
+    ++programs;
+    ASSERT_TRUE(open.h.label_bytes > 4 * open.h.batch);
+    const uint64_t src = open.Scratch(sizeof(float), 0);
+    ASSERT_TRUE(src != UINT64_MAX);
+    up::UpdateInstruction add{};
+    add.opcode = static_cast<uint16_t>(up::OpCode::kAddEW);
+    add.in[0] = up::MakeArenaRef(src);
+    add.in[1] = up::MakeArenaRef(src);
+    add.in[2] = up::MakeArenaRef(up::RefOffset(open.h.label_ref) +
+                                 open.h.label_bytes - sizeof(float));
+    add.out[0] = 1;
+    open.Replace(p, 0, add);
+    const std::string why = LoadError(open);
+    std::printf("  [ %-5s ] teacher block write: %s\n", kProgramName[p],
+                why.c_str());
+    EXPECT_STR_CONTAINS(why, "staged label slot");
+  }
+  EXPECT_EQ(programs, kPrograms);  // the fixture carries all four
+}
+
+TEST(CoverageTable, NoByteOfAPlanOrCheckpointPreloadsAStagedSlot) {
+  // The header rules of EngineContract.PlanContractKeepsTheStagedSlotsThe
+  // FeedersAlone, on a compiled plan (review 2026-12-15). The compiler's
+  // layout is what the rules require: the image is the persistent
+  // segment's, and the staged slots lie above the segment. A header that
+  // declares the image, or the segment a checkpoint restores, to reach the
+  // teacher block is refused at load — the block's ids index the logits in
+  // the merge program too, which runs with nothing staged.
+  const std::vector<uint8_t> soft = CtxKlPlan();
+  ASSERT_FALSE(soft.empty());
+  {
+    OpenPlan open(soft);
+    ASSERT_TRUE(open.h.persist_init_size <= open.h.persistent_size);
+    ASSERT_TRUE(up::RefOffset(open.h.input_ref) >= open.h.persistent_size);
+    ASSERT_TRUE(up::RefOffset(open.h.label_ref) >= open.h.persistent_size);
+    EXPECT_STR_CONTAINS(LoadError(open), "loaded");
+  }
+  {
+    OpenPlan open(soft);
+    open.h.persist_init_size = open.h.persistent_size + sizeof(float);
+    const std::string why = LoadError(open);
+    std::printf("  image past the segment: %s\n", why.c_str());
+    EXPECT_STR_CONTAINS(why, "persistent image exceeds the persistent segment");
+  }
+  {
+    OpenPlan open(soft);
+    open.h.persistent_size =
+        up::RefOffset(open.h.label_ref) + open.h.label_bytes;
+    // The compiler lays the input slot below the labels, so a segment that
+    // reaches the labels has passed the input slot: the input rule answers
+    // (the label rule alone is held by the hand-built header above).
+    const std::string why = LoadError(open);
+    std::printf("  segment over the slots: %s\n", why.c_str());
+    EXPECT_STR_CONTAINS(why, "plan input slot lies in the persistent segment");
+  }
 }
 
 TEST(CoverageTable, TheSoftTeacherBlockIsTheStagedLabelSlot) {
@@ -1353,8 +1594,11 @@ TEST(CoverageTable, TheSoftTeacherBlockIsTheStagedLabelSlot) {
   broken([](I& i, OpenPlan&) { i.out[2] = kSoftK - 1; },
          "does not hold the soft teacher block");
   // The header's label kind, or its slot's width, against the pair.
+  // (Class labels with their own slot width: the header is then a class
+  // label plan's, and what refuses it is the pair.)
   OpenPlan kind(ctx);
   kind.h.label_kind = 1;
+  kind.h.label_bytes = 4 * kind.h.batch;
   EXPECT_STR_CONTAINS(LoadError(kind), "without the soft teacher block");
   OpenPlan width(ctx);
   width.h.label_bytes -= 4;

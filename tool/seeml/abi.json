@@ -12,6 +12,7 @@
     "rodata_bit": 63, "source_bit": 62, "rodata_alignment": 16384, "rodata_offset_alignment": 16, "gemm_panel_floats": 8192, "max_grad_accum_steps": 65536,
     "flags": {"epilogue_bias": 1, "epilogue_act_shift": 1, "epilogue_act_mask": 6, "gemm_addend": 8, "q8_col_scale": 16, "relaxed": 32},
     "kl_temperature_bits": {"min": 981668463, "max": 1148846080},
+    "ctx_kl": {"version": 28, "label_kind": 3, "max_k": 256},
     "moments": {"version": 27, "block": 256, "scale_floor_bits": 394264576, "m_max_level": 126, "v_max_level": 254,
       "level_bits": [1065353216, 1063960775, 1062683901, 1061513002, 1060439283, 1059454679, 1058551792, 1057723842],
       "threshold_bits": [1073030525, 1071697119, 1070474380, 1069353124, 1068324927, 1067382066, 1066517459, 1065724611],

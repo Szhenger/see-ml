@@ -21,6 +21,7 @@
 #include "source/plan/bf16.h"
 #include "test/framework/seetest.h"
 #include "test/support/builders.h"
+#include "test/support/ctx_kl_vectors.h"
 
 namespace {
 
@@ -660,6 +661,58 @@ TEST(CtxKl, MatchesAnF64ReferenceAcrossShapesAndTemperatures) {
     if (s.spread < 0.5f)
       for (float r : c.block.rest) EXPECT_GT(r, 0.5f);
   }
+}
+
+TEST(CtxKl, MatchesTheCommittedConformanceVectors) {
+  // The committed rows (test/fixtures/golden/ctx_kl_vectors.txt): loss and
+  // gradient computed to 60 digits from the float32 inputs, the same file
+  // the Metal suite and the Python oracle read — one answer for the three,
+  // where the reference above is this suite's own. The CPU kernels sum in
+  // f64, so they are held closer than the file's general bound: the loss to
+  // 2e-6 (and 2e-7 T^2 where the teacher is the student's own and the KL is
+  // 0), the gradient to a quarter of the bound (a kept class's entry is two
+  // f32 roundings of q from the bound's floor; another libm's exp is a
+  // third).
+  std::string error;
+  const std::vector<seeml::testing::CtxKlVector> vectors =
+      seeml::testing::ReadCtxKlVectors(
+          seeml::testing::RepoRoot() +
+              "/test/fixtures/golden/ctx_kl_vectors.txt",
+          &error);
+  if (vectors.empty()) ADD_FAILURE(error);
+  double worst_loss = 0.0, worst_grad = 0.0;
+  for (const seeml::testing::CtxKlVector& v : vectors) {
+    const int32_t label = 0;
+    const k::SoftTeacher soft{&label, v.ids.data(), v.probs.data(), &v.rest};
+    const float scale = v.t * v.t, seed = 0.75f;
+    std::vector<float> q(v.c), d(v.c);
+    float loss = 0.0f;
+    k::CtxKlFwd(v.z.data(), soft, &loss, q.data(), 1, v.c, v.k, v.t, scale);
+    k::CtxKlBwd(q.data(), soft, &seed, d.data(), 1, v.c, v.k, v.t, scale);
+    const double want = double{scale} * v.loss;
+    const double loss_off =
+        std::fabs(loss - want) / (2e-6 * std::fabs(want) + 2e-7 * scale);
+    worst_loss = std::max(worst_loss, loss_off);
+    if (!(loss_off <= 1.0))
+      ADD_FAILURE(v.name + ": loss " + std::to_string(loss) + ", the vector " +
+                  std::to_string(want));
+    const std::vector<double> probs = v.Probabilities();
+    const double gscale = double{seed} * v.t;  // seed T^2 / (N T), one row
+    size_t off = 0;
+    for (uint32_t i = 0; i < v.c; ++i) {
+      const double excess = std::fabs(d[i] - gscale * v.g[i]) /
+                            (0.25 * v.GradientBound(probs, i, gscale));
+      worst_grad = std::max(worst_grad, excess);
+      off += !(excess <= 1.0);
+    }
+    if (off != 0)
+      ADD_FAILURE(v.name + ": " + std::to_string(off) +
+                  " gradient entries off the vector");
+  }
+  std::printf(
+      "  %zu vectors; worst loss %.3f of its bound, worst gradient "
+      "%.3f of its\n",
+      vectors.size(), worst_loss, worst_grad);
 }
 
 TEST(CtxKl, WithKEqualToCAndNoRestItIsTheDenseKlPair) {

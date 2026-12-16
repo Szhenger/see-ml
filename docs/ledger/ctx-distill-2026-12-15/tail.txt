@@ -1,0 +1,27 @@
+# The softmax denominator over a language model's tail, 2026-12-15 (Apple M5). Rows: a bulk of N(0, 3) and one class 20
+# above it. Three records: a temporary case run before the fix (not committed), the committed case's own lines after it,
+# and the same case with each sum made plain again (the mutation checks).
+
+## Before the fix: a temporary case, 8 rows, random teacher ids, kernels of d51d7de
+  ctx-kl C=49152: f64 loss 11.749315284 | cpu -2.21e-08 | metal -3.84e-06 ; mean (sum q - 1): cpu -3.86e-09 metal +3.87e-06
+  xent   C=49152: f64 loss 19.810410979 | cpu +4.74e-07 | metal -5.25e-06
+  ctx-kl C=151936: f64 loss 12.275299608 | cpu +4.18e-07 | metal -8.16e-06 ; mean (sum q - 1): cpu -2.50e-10 metal +9.81e-06
+  xent   C=151936: f64 loss 21.559313672 | cpu -8.51e-07 | metal -1.04e-05
+
+## After: MetalBackend.CtxKlSumsALanguageModelTailToF32sLastBits (6 rows, the teacher cut from the student, so KL = 0)
+  C=49152 largest class kept: KL cpu +2.4e-09 metal +4.9e-08; worst |sum q - 1| cpu 7.8e-08 metal 7.7e-08
+  C=49152 in the rest: KL cpu -2.5e-09 metal +3.1e-12; worst |sum q - 1| cpu 6.7e-08 metal 6.7e-08
+  C=151936 largest class kept: KL cpu -5.1e-09 metal -2.6e-09; worst |sum q - 1| cpu 5.4e-08 metal 5.5e-08
+  C=151936 in the rest: KL cpu -1.3e-08 metal +6.9e-13; worst |sum q - 1| cpu 7.7e-08 metal 4.6e-08
+
+## The same case, the denominator summed plainly again (mutant; the test fails)
+  C=49152 largest class kept: KL cpu +2.4e-09 metal -1.6e-06; worst |sum q - 1| cpu 7.8e-08 metal 3.9e-06
+  C=49152 in the rest: KL cpu -2.5e-09 metal -3.8e-06; worst |sum q - 1| cpu 6.7e-08 metal 5.9e-06
+  C=151936 largest class kept: KL cpu -5.1e-09 metal -8.0e-06; worst |sum q - 1| cpu 5.4e-08 metal 1.9e-05
+  C=151936 in the rest: KL cpu -1.3e-08 metal -9.5e-06; worst |sum q - 1| cpu 7.7e-08 metal 1.5e-05
+
+## The same case, the rest mass summed plainly again (mutant; the test fails)
+  C=49152 largest class kept: KL cpu +2.4e-09 metal +5.2e-08; worst |sum q - 1| cpu 7.8e-08 metal 7.7e-08
+  C=49152 in the rest: KL cpu -2.5e-09 metal +2.3e-06; worst |sum q - 1| cpu 6.7e-08 metal 6.7e-08
+  C=151936 largest class kept: KL cpu -5.1e-09 metal +6.0e-08; worst |sum q - 1| cpu 5.4e-08 metal 5.5e-08
+  C=151936 in the rest: KL cpu -1.3e-08 metal +5.6e-06; worst |sum q - 1| cpu 7.7e-08 metal 4.6e-08

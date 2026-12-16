@@ -27,6 +27,7 @@
 
 #include "test/framework/seetest.h"
 #include "test/support/builders.h"
+#include "test/support/ctx_kl_vectors.h"
 
 #if defined(__APPLE__)
 
@@ -1686,6 +1687,64 @@ TEST(MetalBackend, CtxKlKernelsMatchTheCpuAndTheF64ReferenceBitwiseRunToRun) {
       worst_loss, worst_floor, worst_q, worst_d);
 }
 
+TEST(MetalBackend, CtxKlMatchesTheCommittedConformanceVectors) {
+  if (Skip()) return;
+  // The committed rows (test/fixtures/golden/ctx_kl_vectors.txt; loss and
+  // gradient to 60 digits), through the instruction pair on both backends:
+  // the same file the CPU kernels' suite and the Python oracle read. Each
+  // side against the vector, not against the other — the loss within 1e-5
+  // (and 1e-6 T^2 where the KL is 0), every gradient entry within the
+  // file's bound.
+  std::string error;
+  const std::vector<seeml::testing::CtxKlVector> vectors =
+      seeml::testing::ReadCtxKlVectors(
+          seeml::testing::RepoRoot() +
+              "/test/fixtures/golden/ctx_kl_vectors.txt",
+          &error);
+  if (vectors.empty()) ADD_FAILURE(error);
+  double worst[2] = {0.0, 0.0};
+  for (const seeml::testing::CtxKlVector& v : vectors) {
+    CtxKl f;
+    f.n = 1;
+    f.c = v.c;
+    f.k = v.k;
+    f.t = v.t;
+    f.logits = v.z;
+    f.ids = v.ids;
+    f.probs = v.probs;
+    f.rest = {v.rest};
+    f.Lay();
+    auto twin = RunTwin({f.Op(OpCode::kCtxKlFwd), f.Op(OpCode::kCtxKlBwd)},
+                        f.Arena(), {});
+    ASSERT_OK(twin);
+    const double scale = double{v.t} * v.t, want = scale * v.loss;
+    const double gscale = double{f.seed} * v.t;
+    const std::vector<double> probs = v.Probabilities();
+    for (int which = 0; which < 2; ++which) {
+      const std::vector<float>& side = which == 0 ? twin->cpu : twin->gpu;
+      const std::string who = v.name + (which == 0 ? " cpu" : " metal");
+      if (!(std::fabs(side[f.loss_at] - want) <=
+            1e-5 * std::fabs(want) + 1e-6 * scale))
+        ADD_FAILURE(who + ": loss " + std::to_string(side[f.loss_at]) +
+                    ", the vector " + std::to_string(want));
+      size_t off = 0;
+      for (uint32_t i = 0; i < v.c; ++i) {
+        const double excess = std::fabs(side[f.d_at + i] - gscale * v.g[i]) /
+                              v.GradientBound(probs, i, gscale);
+        worst[which] = std::max(worst[which], excess);
+        off += !(excess <= 1.0);
+      }
+      if (off != 0)
+        ADD_FAILURE(who + ": " + std::to_string(off) +
+                    " gradient entries off the vector");
+    }
+  }
+  std::printf(
+      "  %zu vectors; worst gradient, of its bound: cpu %.3f metal "
+      "%.3f\n",
+      vectors.size(), worst[0], worst[1]);
+}
+
 TEST(MetalBackend, CtxKlPropagatesNonFiniteValuesAsTheCpuDoes) {
   if (Skip()) return;
   // Row 2 (rest-heavy, r = 0.95) of four: its rest classes sit 150 below
@@ -1746,6 +1805,299 @@ TEST(MetalBackend, CtxKlPropagatesNonFiniteValuesAsTheCpuDoes) {
     EXPECT_TRUE(std::isnan(twin->gpu[poisoned.loss_at]));
     EXPECT_TRUE(std::isnan(twin->cpu[poisoned.loss_at]));
   }
+}
+
+TEST(MetalBackend, CtxKlLosesTheRestBucketOnlyWhereItsStoredMassIsZero) {
+  if (Skip()) return;
+  // One row a run (r = 0.3), its rest classes `gap` below its four top-k
+  // ids at T = 1: the rest mass falls with the gap until f32 cannot hold
+  // it. On each backend, whatever its arithmetic does below FLT_MIN, the
+  // loss is finite exactly where a stored rest q is not zero, and so is
+  // every gradient entry — never a finite loss beside a non-finite
+  // gradient, which the engine's finite-loss check would let through.
+  // Where the bucket is lost is the backend's own: the CPU keeps subnormal
+  // probabilities and holds it to about 2^-149 (a gap near 103); a GPU that
+  // flushes them to zero — Apple silicon, measured — stops at FLT_MIN (a
+  // gap near 87). At gap 95, between the two, the GPU may do either: lose
+  // the bucket, or hold it as the CPU does with the gradient that goes
+  // with it — there rest / q_R is past FLT_MAX (0.3 over 8e-41), which is
+  // why the backward scales the pair before dividing. The gaps stand clear
+  // of both edges, so no ulp of exp() decides a row; the rungs bracket the
+  // edges, they do not locate them.
+  struct Rung {
+    float gap;
+    bool cpu_holds;
+    int gpu_holds;  // 1, 0, or -1 for the device's own choice
+  };
+  for (const Rung rung : {Rung{60.0f, true, 1}, Rung{80.0f, true, 1},
+                          Rung{95.0f, true, -1}, Rung{150.0f, false, 0}}) {
+    const std::string label = "gap " + std::to_string(rung.gap);
+    const bool band = rung.gpu_holds < 0;
+    CtxKl f = MakeCtxKl(1, 64, 4, 1.0f, 2028);
+    // Large enough that a subnormal q_R overflows rest / q_R at gap 95
+    // (the quotient passes FLT_MAX from r = 0.03 up).
+    ASSERT_TRUE(f.rest[0] >= 0.1f);
+    for (uint32_t c = 0; c < f.c; ++c)
+      f.logits[c] = f.Member(0, c) ? 0.0f : -rung.gap;
+    const CtxKlExact exact = CtxKlReference(f);
+    auto twin = RunTwin({f.Op(OpCode::kCtxKlFwd), f.Op(OpCode::kCtxKlBwd)},
+                        f.Arena(), {});
+    ASSERT_OK(twin);
+    bool held[2] = {false, false};
+    for (int which = 0; which < 2; ++which) {
+      const std::vector<float>& side = which == 0 ? twin->cpu : twin->gpu;
+      const std::string who = label + (which == 0 ? " cpu" : " metal");
+      size_t rest_nans = 0, top_bad = 0, rest_bad = 0, off = 0, top_off = 0;
+      for (uint32_t c = 0; c < f.c; ++c) {
+        const float d = side[f.d_at + c];
+        const bool member = f.Member(0, c);
+        if (member) {
+          top_bad += !std::isfinite(d);
+        } else {
+          held[which] |= side[f.q_at + c] != 0.0f;
+          rest_nans += std::isnan(d);
+          rest_bad += !std::isfinite(d);
+        }
+        // A probability held below FLT_MIN carries about ten bits here,
+        // and the rest gradient is as good as their quotient: 2e-3 in the
+        // band, the kernels' 1e-4 everywhere else.
+        const double want = exact.d[c];
+        const double tol = (band && !member ? 2e-3 : 1e-4) * std::fabs(want);
+        const bool wrong =
+            std::isfinite(d) && !(std::fabs(d - want) <= tol + 1e-12);
+        off += wrong;
+        top_off += member && wrong;
+      }
+      const float loss = side[f.loss_at];
+      if (top_bad != 0) ADD_FAILURE(who + ": a top-k gradient is not finite");
+      // A kept class's entry, scale * (q_c - p_j), does not pass through
+      // q_R: it holds its value whether the bucket is held or lost.
+      if (top_off != 0)
+        ADD_FAILURE(who + ": " + std::to_string(top_off) +
+                    " top-k gradient entries off the f64 reference");
+      if (held[which]) {
+        if (!std::isfinite(loss) || rest_bad != 0)
+          ADD_FAILURE(who + ": holds the bucket, loss " + std::to_string(loss) +
+                      ", " + std::to_string(rest_bad) +
+                      " rest gradients not finite");
+        if (off != 0)
+          ADD_FAILURE(who + ": " + std::to_string(off) +
+                      " gradient entries off the f64 reference");
+        const double rel = band ? 1e-4 : 1e-5;
+        if (!(std::fabs(loss - exact.loss) <= rel * exact.loss))
+          ADD_FAILURE(who + ": loss " + std::to_string(loss) + " f64 " +
+                      std::to_string(exact.loss));
+      } else if (!(std::isinf(loss) && loss > 0.0f) ||
+                 rest_nans != size_t{f.c - f.k}) {
+        ADD_FAILURE(who + ": lost the bucket, loss " + std::to_string(loss) +
+                    ", " + std::to_string(rest_nans) + " rest gradients NaN");
+      }
+    }
+    EXPECT_EQ(held[0], rung.cpu_holds);
+    if (!band) EXPECT_EQ(held[1], rung.gpu_holds == 1);
+    if (rung.gpu_holds == 1) {
+      const double excess =
+          std::max(CtxKlGradExcessVsCpu(f, *twin),
+                   CtxKlGradExcess(f, twin->gpu.data() + f.d_at, exact.d.data(),
+                                   exact.q.data()));
+      if (!(excess <= 1.0))
+        ADD_FAILURE(label + ": dlogits " + std::to_string(excess) +
+                    "x the bound");
+    } else if (band) {
+      std::printf("  %s: metal %s the rest bucket the CPU holds\n",
+                  label.c_str(), held[1] ? "holds" : "loses");
+    }
+  }
+}
+
+/// `f` over a language model's logits: a bulk of N(0, 3) and one class 20
+/// above it a row, so tens of thousands of the row's exponentials lie below
+/// 2^-25 of its largest. That class is the row's first teacher id when
+/// `kept`, and a class of the rest bucket otherwise.
+CtxKl WithALanguageModelTail(CtxKl f, uint64_t seed, bool kept) {
+  std::mt19937_64 rng(seed);
+  std::normal_distribution<float> bulk(0.0f, 3.0f);
+  for (uint32_t row = 0; row < f.n; ++row) {
+    float* z = f.logits.data() + size_t{row} * f.c;
+    for (uint32_t c = 0; c < f.c; ++c) z[c] = bulk(rng);
+    uint32_t top = static_cast<uint32_t>(f.ids[size_t{row} * f.k]);
+    if (!kept) {
+      top = static_cast<uint32_t>(rng() % f.c);
+      while (f.Member(row, top)) top = (top + 1) % f.c;
+    }
+    z[top] = 20.0f;
+  }
+  return f;
+}
+
+TEST(MetalBackend, CtxKlSumsALanguageModelTailToF32sLastBits) {
+  if (Skip()) return;
+  // A running f32 sum near 2^k drops every term below 2^(k-25). A lane's
+  // plain accumulation of a head's exponentials therefore lost the tail
+  // behind the row's largest one: on these rows the softmax denominator
+  // read low by about 4e-6 at 49,152 classes and 1e-5 to 2e-5 at 151,936,
+  // every stored probability high by that fraction and the loss low by it
+  // — the twin against PyTorch sat one-signed below it for 120 steps
+  // (2026-12-15). The teacher here is cut from the student, so the bucket
+  // KL is 0 and the bias is the whole reading. Two layouts, because the
+  // two sums fail apart: a plain denominator reads the KL at -1.6e-6 to
+  // -9.5e-6 in either, and a plain rest sum beside a compensated
+  // denominator reads +2.3e-6 and +5.6e-6 only where the largest class is
+  // in the rest bucket. Both sums hold f32's last bits now — the floor of
+  // the main twin case, 1e-6, with the readings near 5e-8 — as the CPU's
+  // f64 sums always did.
+  for (const uint32_t c : {49152u, 151936u})
+    for (const bool kept : {true, false}) {
+      const std::string label = "C=" + std::to_string(c) +
+                                (kept ? " largest class kept" : " in the rest");
+      const CtxKl f = Converged(WithALanguageModelTail(
+          MakeCtxKl(6, c, 32, 1.0f, 77), 1234 + c, kept));
+      const CtxKlExact exact = CtxKlReference(f);
+      auto twin = RunTwin({f.Op(OpCode::kCtxKlFwd), f.Op(OpCode::kCtxKlBwd)},
+                          f.Arena(), {});
+      ASSERT_OK(twin);
+      double mass[2] = {0.0, 0.0};
+      for (int which = 0; which < 2; ++which) {
+        const std::vector<float>& side = which == 0 ? twin->cpu : twin->gpu;
+        const std::string who = label + (which == 0 ? " cpu" : " metal");
+        for (uint32_t row = 0; row < f.n; ++row) {
+          double sum = 0.0;
+          for (uint32_t i = 0; i < c; ++i)
+            sum += side[f.q_at + size_t{row} * c + i];
+          mass[which] = std::max(mass[which], std::fabs(sum - 1.0));
+        }
+        if (!(mass[which] <= 1e-6))
+          ADD_FAILURE(who + ": a row's probabilities sum " +
+                      std::to_string(mass[which] * 1e6) + "e-6 from 1");
+        if (!(std::fabs(side[f.loss_at]) <= 1e-6))
+          ADD_FAILURE(who + ": the matched teacher's KL reads " +
+                      std::to_string(side[f.loss_at] * 1e6) + "e-6");
+      }
+      const double excess =
+          std::max(CtxKlGradExcessVsCpu(f, *twin),
+                   CtxKlGradExcess(f, twin->gpu.data() + f.d_at, exact.d.data(),
+                                   exact.q.data()));
+      if (!(excess <= 1.0))
+        ADD_FAILURE(label + ": dlogits " + std::to_string(excess) +
+                    "x the bound");
+      std::printf(
+          "  %s: KL cpu %+.1e metal %+.1e; worst |sum q - 1| cpu %.1e "
+          "metal %.1e\n",
+          label.c_str(), static_cast<double>(twin->cpu[f.loss_at]),
+          static_cast<double>(twin->gpu[f.loss_at]), mass[0], mass[1]);
+    }
+}
+
+TEST(MetalBackend, CrossEntropySumsALanguageModelTailToF32sLastBits) {
+  if (Skip()) return;
+  // The cross-entropy forwards over the rows of the ctx-kl case above (a
+  // bulk of N(0, 3) and one class 20 above it), each row's label that
+  // largest class, so the row's loss is the log of its denominator and
+  // nothing else. A lane's plain f32 sum dropped the tail behind the
+  // largest exponential: on these rows the loss read 1.6e-6 low at 49,152
+  // classes and 8.0e-6 at 151,936, a row's probabilities summing 3.9e-6
+  // and 1.9e-5 above 1 (with a label in the bulk, 5.3e-6 and 1.0e-5 low),
+  // where the CPU's f64 sum is exact to f32's last bits. Compensated, the
+  // two agree to 5e-8: the plain forward and the masked one (one row
+  // ignored).
+  for (const uint32_t c : {49152u, 151936u})
+    for (const bool masked : {false, true}) {
+      const std::string label =
+          "C=" + std::to_string(c) + (masked ? " masked" : " plain");
+      const uint32_t n = 6;
+      const CtxKl rows =
+          WithALanguageModelTail(MakeCtxKl(n, c, 32, 1.0f, 77), 1234 + c, true);
+      const size_t nc = size_t{n} * c;
+      const size_t labels_at = nc, loss_at = nc + 16, probs_at = nc + 32;
+      std::vector<float> arena(probs_at + nc, 0.0f);
+      std::copy(rows.logits.begin(), rows.logits.end(), arena.begin());
+      double want = 0.0;
+      uint32_t counted = 0;
+      for (uint32_t row = 0; row < n; ++row) {
+        const float* z = rows.logits.data() + size_t{row} * c;
+        const int32_t top = rows.ids[size_t{row} * rows.k];
+        const bool ignored = masked && row == 2;
+        arena[labels_at + row] = std::bit_cast<float>(ignored ? -1 : top);
+        if (ignored) continue;
+        double m = -INFINITY, sum = 0.0;
+        for (uint32_t i = 0; i < c; ++i) m = std::max(m, double{z[i]});
+        for (uint32_t i = 0; i < c; ++i) sum += std::exp(double{z[i]} - m);
+        want += m + std::log(sum) - double{z[top]};
+        ++counted;
+      }
+      want /= counted;
+      UpdateInstruction ins;
+      ins.opcode = static_cast<uint16_t>(masked ? OpCode::kSoftmaxXEntMaskedFwd
+                                                : OpCode::kSoftmaxXEntFwd);
+      ins.in[0] = MakeArenaRef(0);
+      ins.in[1] = MakeArenaRef(labels_at * 4);
+      ins.in[2] = MakeArenaRef(loss_at * 4);
+      ins.in[3] = MakeArenaRef(probs_at * 4);
+      ins.out[0] = n;
+      ins.out[1] = c;
+      auto twin = RunTwin({ins}, arena, {});
+      ASSERT_OK(twin);
+      double mass[2] = {0.0, 0.0};
+      for (int which = 0; which < 2; ++which) {
+        const std::vector<float>& side = which == 0 ? twin->cpu : twin->gpu;
+        const std::string who = label + (which == 0 ? " cpu" : " metal");
+        for (uint32_t row = 0; row < n; ++row) {
+          double sum = 0.0;
+          for (uint32_t i = 0; i < c; ++i)
+            sum += side[probs_at + size_t{row} * c + i];
+          mass[which] = std::max(mass[which], std::fabs(sum - 1.0));
+        }
+        if (!(mass[which] <= 1e-6))
+          ADD_FAILURE(who + ": a row's probabilities sum " +
+                      std::to_string(mass[which] * 1e6) + "e-6 from 1");
+        if (!(std::fabs(side[loss_at] - want) <= 1e-6))
+          ADD_FAILURE(who + ": loss " + std::to_string(side[loss_at]) +
+                      " f64 " + std::to_string(want));
+      }
+      std::printf(
+          "  %s: loss f64 %.7f, cpu %+.1e metal %+.1e; worst |sum p - "
+          "1| cpu %.1e metal %.1e\n",
+          label.c_str(), want, twin->cpu[loss_at] - want,
+          twin->gpu[loss_at] - want, mass[0], mass[1]);
+    }
+}
+
+TEST(MetalBackend, CtxKlTakesATeacherMassBelowFltMinAsTheCpuDoes) {
+  if (Skip()) return;
+  // The corpus reader admits a teacher probability or a rest mass anywhere
+  // in (0, 1], the subnormals included (a sharp teacher's tail, or its rest
+  // mass at a low temperature). Such a term is worth at most 1e-36 nats:
+  // both backends must score the row as if it were absent, whatever the
+  // GPU does with a subnormal operand — not a log of a flushed zero times
+  // a mass that was not flushed.
+  CtxKl f = MakeCtxKl(6, 64, 4, 1.0f, 2029);
+  f.probs[0 * f.k + 1] = 1e-40f;  // row 0: one kept probability
+  ASSERT_TRUE(f.rest[2] > 0.0f);
+  f.rest[2] = 1e-40f;  // row 2: the rest mass
+  // row 4: both, at the smallest float (2^-149)
+  f.probs[4 * f.k + 0] = std::numeric_limits<float>::denorm_min();
+  f.rest[4] = std::numeric_limits<float>::denorm_min();
+  const CtxKlExact exact = CtxKlReference(f);
+  auto twin = RunTwin({f.Op(OpCode::kCtxKlFwd), f.Op(OpCode::kCtxKlBwd)},
+                      f.Arena(), {});
+  ASSERT_OK(twin);
+  for (const std::vector<float>* side : {&twin->gpu, &twin->cpu}) {
+    EXPECT_TRUE(std::isfinite((*side)[f.loss_at]));
+    EXPECT_NEAR((*side)[f.loss_at], exact.loss, 1e-5 * exact.loss);
+    size_t bad = 0;
+    for (size_t i = 0; i < size_t{f.n} * f.c; ++i)
+      bad += !std::isfinite((*side)[f.d_at + i]);
+    EXPECT_EQ(bad, size_t{0});
+  }
+  const double excess =
+      std::max(CtxKlGradExcessVsCpu(f, *twin),
+               CtxKlGradExcess(f, twin->gpu.data() + f.d_at, exact.d.data(),
+                               exact.q.data()));
+  if (!(excess <= 1.0))
+    ADD_FAILURE("dlogits " + std::to_string(excess) + "x the bound");
+  std::printf("  loss f64 %.9f cpu %.9f metal %.9f\n", exact.loss,
+              static_cast<double>(twin->cpu[f.loss_at]),
+              static_cast<double>(twin->gpu[f.loss_at]));
 }
 
 TEST(MetalBackend, ACtxKlRowPastTheKernelBoundRunsOnTheCpuKernels) {

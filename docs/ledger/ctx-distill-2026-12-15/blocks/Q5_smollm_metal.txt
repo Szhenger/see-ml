@@ -1,0 +1,4 @@
+quad 1 | A 223.12 g6.80 l99.1:XprotectService | B 225.06 g6.96 l14.5:WindowServer | B 225.85 g6.98 l26.1:com.apple.WebKit.WebContent | A 227.29 g6.81 l9.4:com.apple.WebKit.WebContent
+quad 2 | A 226.13 g6.96 l12.1:com.apple.WebKit.WebContent | B 230.29 g6.69 l10.9:com.apple.WebKit.WebContent | B 227.04 g6.88 l8.2:WindowServer | A 228.08 g6.86 l12.4:WindowServer
+quad 3 | A 226.28 g6.95 l9.8:WindowServer | B 228.67 g6.77 l8.1:WindowServer | B 228.67 g6.78 l18.3:com.apple.WebKit.WebContent | A 228.83 g6.78 l6.5:WindowServer
+quad 4 | A 229.87 g6.73 l24.0:com.apple.WebKit.WebContent | B 233.33 g6.51 l18.4:WindowServer | B 238.95 g6.26 l25.3:com.apple.WebKit.WebContent | A 229.37 g6.75 l18.1:com.apple.WebKit.WebContent
