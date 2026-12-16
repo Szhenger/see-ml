@@ -57,9 +57,13 @@ namespace seeml::update_rt {
 
 /// The plan header is self-consistent with a blob of `plan_size` bytes:
 /// no section size overflows, every section lies inside the blob, the
-/// arena dominates its persistent segment and image, the input, label,
-/// and loss I/O slots lie inside the mutable arena, and the schedule and
-/// optimizer words each name an enumerator.
+/// arena dominates its persistent segment and the image fits that segment,
+/// the input, label and loss I/O slots lie inside the mutable arena and
+/// apart from one another, the staged input and label slots lie above the
+/// persistent segment (no byte of the plan or of a checkpoint stands in
+/// them), a token plan's input slot holds one id per batch row and a
+/// class-label slot one label per row, and the schedule and optimizer words
+/// each name an enumerator.
 [[nodiscard]] std::expected<void, std::string> VerifyPlanContract(
     const seeml::update::PlanHeader& header, uint64_t plan_size);
 
