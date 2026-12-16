@@ -50,8 +50,10 @@ def teacher(n, s=S, k=K, classes=VOCAB, seed=0):
     return ids, raw[..., :k], raw[..., k]
 
 
-def records(n, s=S, seed=1):
-    return np.random.default_rng(seed).integers(0, VOCAB, (n, s + 1))
+def records(n, s=S, seed=1, high=VOCAB):
+    """Token records below `high`: below a head's class count when a plan's
+    head is narrower than the table, which bounds the tokens too."""
+    return np.random.default_rng(seed).integers(0, high, (n, s + 1))
 
 
 def token_plan(k=K, batch_records=2, soft=True, version=None, ops=(),
@@ -354,6 +356,13 @@ class SoftCorpus(unittest.TestCase):
         # The pricing stand-in stages a valid block too.
         synthetic = fx.SyntheticCorpus(np, plan)
         ex.stage(synthetic.batch(plan))
+        # ... and draws its tokens below the bound the feeder applies: a
+        # head of 4 classes over the 11-row table keeps every one below 4.
+        narrow = token_plan(classes=4)
+        stand_in = fx.SyntheticCorpus(np, narrow)
+        drawn = np.concatenate([np.frombuffer(stand_in.batch(narrow)[0], "<i4")
+                                for _ in range(8)])
+        self.assertLess(int(drawn.max()), 4)
 
     def test_the_feeder_refuses_what_the_device_refuses(self):
         corpus = self.paired()
@@ -363,32 +372,43 @@ class SoftCorpus(unittest.TestCase):
             em.export_token_sds(records(4), plain)
         at_c = (np.tile(np.arange(K), (2, S, 1)),
                 np.full((2, S, K), 0.25), np.full((2, S), 0.25), T)
+        # The head bounds the tokens too (review 2026-12-16): a token equal
+        # to C is out under a plan with no softmax, though the table holds
+        # it and every teacher id is below C; at C + 1 the corpus passes.
+        token_at_c = fx.Corpus(np, self.write(
+            np.array([[0, 1, 2, 3, 4], [3, 2, 1, 0, 1]]),
+            (np.tile([[[0, 1, 2]]], (2, S, 1)), np.full((2, S, 3), 0.25),
+             np.full((2, S), 0.25), T), "t4.sds"))
         cases = (
             (corpus, token_plan(soft=False), "stages none"),
             (fx.Corpus(np, plain), token_plan(), "does not carry"),
             (corpus, token_plan(k=K + 1), "teacher block \\(k = 3\\)"),
             (corpus, token_plan(t=2.0),
              "distilled at temperature 1.5 and the plan trains at 2"),
-            # A2: an id equal to C is out, though the vocabulary holds it.
-            (fx.Corpus(np, self.write(records(2), (
+            # A2: an id equal to C is out, though the vocabulary holds it
+            # (over tokens below C, which bounds them as well).
+            (fx.Corpus(np, self.write(records(2, high=4), (
                 np.tile([[[0, 1, 4]]], (2, S, 1)), np.full((2, S, 3), 0.25),
                 np.full((2, S), 0.25), T), "c4.sds")),
              token_plan(classes=4), "soft teacher id of 4 lies outside"),
+            (token_at_c, token_plan(classes=4),
+             "token id of 4 lies outside \\[0, 4\\)"),
             (fx.Corpus(np, self.write(records(2), (
                 np.tile([[[0, 1, VOCAB]]], (2, S, 1)),
                 np.full((2, S, 3), 0.25), np.full((2, S), 0.25), T),
                 "v.sds")), token_plan(classes=VOCAB + 5),
              f"soft teacher id of {VOCAB} lies outside"),
             # A3: k = C keeps every class, so the rest must be 0.
-            (fx.Corpus(np, self.write(records(2), at_c, "kc.sds")),
+            (fx.Corpus(np, self.write(records(2, high=K), at_c, "kc.sds")),
              token_plan(classes=K), "nonzero rest mass"))
         for c, plan, says in cases:
             with self.subTest(says=says), \
                     self.assertRaisesRegex(fx.PlanError, says):
                 c.check(plan)
+        token_at_c.check(token_plan(classes=5))
         exact = (np.tile(np.arange(K), (2, S, 1)), np.full((2, S, K), 1 / K),
                  np.zeros((2, S)), T)
-        fx.Corpus(np, self.write(records(2), exact, "kc0.sds")).check(
+        fx.Corpus(np, self.write(records(2, high=K), exact, "kc0.sds")).check(
             token_plan(classes=K))
 
     def test_a_ragged_final_batch_is_scored_by_its_real_rows(self):

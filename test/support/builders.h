@@ -95,8 +95,12 @@ update::SmfModel MakeTokenDecoderStack(int64_t vocab, int64_t dim,
 /// adapt the head, and the compiler must say so (P7, #96).
 update::SmfModel MakeTiedTokenDecoder(int64_t dim, int64_t heads, int64_t seq,
                                       int64_t ffn, uint64_t seed);
+/// `head`: the logits' width, when it is not the vocabulary's (0 = vocab) —
+/// a head narrower than the table, as a model with no tokenizer section may
+/// carry.
 update::SmfModel MakeTinyTokenDecoder(int64_t vocab, int64_t dim, int64_t heads,
-                                      int64_t seq, int64_t ffn, uint64_t seed);
+                                      int64_t seq, int64_t ffn, uint64_t seed,
+                                      int64_t head = 0);
 
 /// The repository checkout the test binaries were configured from (the
 /// emitter suite vendors runtime sources out of it).

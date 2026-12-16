@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <expected>
 #include <fstream>
 #include <optional>
 #include <random>
@@ -3104,6 +3105,57 @@ TEST(UpdateCompiler, CtxKlHoldsTheTeachersIdsAtCompile) {
   ASSERT_FALSE(full.empty());
   EXPECT_ERROR_CONTAINS(UpdateCompiler(config(full)).Compile(model),
                         "leaves no rest mass");
+}
+
+TEST(UpdateCompiler, CtxKlHoldsTheTokensToTheHeadAtCompile) {
+  // The compile half of the rule the device holds (VerifyFeederContract;
+  // review 2026-12-16): under ctx-kl the next-token labels sit beside the
+  // teacher's ids and index the head as they do, so a head narrower than
+  // the table bounds the tokens. The test above cannot tell the head from
+  // the table (its head is the table's width); here the reviewer's case:
+  // a 50-row table, a 10-class head, every teacher id below 10. A token 42
+  // is refused, naming the head; lowered to 9, the corpus compiles. The
+  // device's half runs the same case through Train (update_engine_test).
+  seeml::testing::ScopedTempDir dir;
+  const int64_t table_rows = 50, classes = 10, seq = 4, batch = 8;
+  const SmfModel model = seeml::testing::MakeTinyTokenDecoder(
+      table_rows, 8, 2, seq, 12, 57, /*head=*/classes);
+  const uint64_t records = 4, rows = records * static_cast<uint64_t>(seq);
+  const uint32_t k = 2;
+  std::vector<int32_t> tokens(records * static_cast<uint64_t>(seq + 1));
+  for (size_t i = 0; i < tokens.size(); ++i)
+    tokens[i] =
+        static_cast<int32_t>((7 * i + 3) % static_cast<size_t>(classes));
+  std::vector<int32_t> ids(rows * k);
+  std::vector<float> probs(rows * k), rest(rows, 0.25f);
+  for (uint64_t r = 0; r < rows; ++r) {
+    ids[r * k] = 0;
+    ids[r * k + 1] = 1;
+    probs[r * k] = 0.5f;
+    probs[r * k + 1] = 0.25f;
+  }
+  // The corpus with `token` at position 1, compiled under ctx-kl.
+  const auto compile = [&](int32_t token)
+      -> std::expected<seeml::update::CompiledUpdate, std::string> {
+    std::vector<int32_t> t = tokens;
+    t[1] = token;
+    seeml::update_rt::SoftLabels labels{k, std::bit_cast<uint32_t>(1.0f), ids,
+                                        probs, rest};
+    auto ds = seeml::update_rt::Dataset::FromTokens(std::move(t), records,
+                                                    static_cast<uint64_t>(seq),
+                                                    {}, 0, std::move(labels));
+    const std::string path = dir.File("token" + std::to_string(token) + ".sds");
+    if (!ds || !ds->SaveToFile(path))
+      return std::unexpected(std::string("the test corpus was not written"));
+    UpdateConfig c = BaseConfig(batch);
+    c.loss = LossKind::kCtxKl;
+    c.data_path = path;
+    return UpdateCompiler(c).Compile(model);
+  };
+  const auto refused = compile(42);
+  EXPECT_ERROR_CONTAINS(refused, "token id 42 at position 1 outside [0, 10)");
+  EXPECT_ERROR_CONTAINS(refused, "the head [10 classes]");
+  EXPECT_OK(compile(9));
 }
 
 TEST(UpdateCompiler, CtxKlStatesItsTeacherOnTheAnalysisScreen) {

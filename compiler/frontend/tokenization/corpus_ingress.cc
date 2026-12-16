@@ -126,8 +126,9 @@ void FillCommon(const Dataset& ds, const sema::Topology& topology,
 /// geometry half is the device's own rule (CorpusGeometryViolation), run
 /// again over the finished header; the id bound is restated here from the
 /// models, where the device reads it off the plan's instructions
-/// (VocabBound and NarrowestSoftmax in runtime/loader/plan_loader.cc,
-/// joined by VerifyFeederContract), so the two must name the same tables.
+/// (VocabBound, NarrowestSoftmax and ScanSoftTeacher's ctx-kl class count
+/// in runtime/loader/plan_loader.cc, joined by VerifyFeederContract), so
+/// the two must name the same tables and the same head.
 std::expected<void, std::string> HoldToModel(const Dataset& ds,
                                              const SmfModel& model,
                                              const sema::Topology& topology,

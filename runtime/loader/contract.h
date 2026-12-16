@@ -149,9 +149,11 @@ class RelaxedPlanPermit {
 /// plans (header.input_kind == 1) the corpus must be a token corpus whose
 /// record length equals the plan's seq_len, and every token id must index
 /// inside BOTH the narrowest embedding table (`vocab_bound`) and — via the
-/// derived next-token labels — the narrowest softmax width.
+/// derived next-token labels — the head: the narrowest softmax width and
+/// the ctx-kl class count.
 /// Context distillation: `soft_classes` is the ctx-kl opcode's class count C
-/// (0 = the plan has none) — the bound on the corpus's soft ids — and
+/// (0 = the plan has none) — the bound on the corpus's soft ids and token
+/// ids — and
 /// `soft_temperature_bits` the f32 bits of its temperature, which the
 /// corpus's teacher must have used.
 [[nodiscard]] std::expected<void, std::string> VerifyFeederContract(
