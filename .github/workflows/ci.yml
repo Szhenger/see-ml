@@ -539,6 +539,8 @@ jobs:
           skipped "the Metal backend is Apple's"$
           skipped 'this host has no Metal device'$
           skipped ['"]no Metal device: .*['"]$
+          skipped 'no Metal device'$
+          skipped 'this host has no Metal device: seeml-plan-probe: the Metal backend is not built into this runtime .*'$
           skipped 'tier 2: needs the `tokenizers` package and a cached SmolLM-135M checkpoint \(~/\.cache/huggingface\)'$
           skipped 'tier 2: needs the cached SmolLM-135M checkpoint, `tokenizers`, the built compiler and the 2026-09-22 frontier corpus \(SEEML_FRONTIER_DIR\)'$
           EOF
