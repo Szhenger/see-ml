@@ -522,10 +522,10 @@ times SmolLM's, the twin missed both of its lines — 2.1e-5 at the first
 step, 1.2e-4 over the first 50 — and SeeML sat *below* PyTorch on every one
 of those 50 steps, by a steady 1.1e-5. A difference that keeps its sign is
 neither rounding nor divergence. The first step on four more arithmetic
-paths placed it: PyTorch on the CPU in f64 and in f32, PyTorch on MPS and
-SeeML's CPU backend agree within 5e-7 on SmolLM (1.3e-6 on Qwen, where it
-is PyTorch's MPS path that strays); SeeML on Metal alone read 4.2e-6 and
-1.25e-5 low.
+paths placed it: PyTorch on the CPU in f32, PyTorch on MPS and SeeML's
+CPU backend agree with PyTorch's f64 within 5.1e-7 on SmolLM (1.3e-6 on
+Qwen, where it is PyTorch's MPS path that strays); SeeML on Metal alone
+read 4.2e-6 and 1.25e-5 low.
 
 The cause was the one fixed in the CPU kernels on 2026-11-30, at a
 thirty-second of its size: a running f32 sum near 2^k drops every term
@@ -550,8 +550,8 @@ below the f64 reference there.
 
 **What it costs.** Asked before any run, with a line of 1.005 and four
 quads a model: the step after ÷ before, one plan under both runtimes.
-Neither registered block established a ratio (two kept quads each, all four
-above the line). SmolLM-135M with four more quads, which no amendment
+Neither registered block established a ratio (two kept quads each, three of
+the four above the line). SmolLM-135M with four more quads, which no amendment
 covered: 1.0021 (five kept of eight, 1.0007–1.0069). Qwen2.5-0.5B with six
 more in a balanced order, written down first: 0.9952 (four kept of six,
 0.9753–1.0083), and all ten quads together 1.0011. The first blocks ran

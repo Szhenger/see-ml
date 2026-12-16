@@ -2073,9 +2073,10 @@ TEST(MetalBackend, CtxKlTakesATeacherMassBelowFltMinAsTheCpuDoes) {
   CtxKl f = MakeCtxKl(6, 64, 4, 1.0f, 2029);
   f.probs[0 * f.k + 1] = 1e-40f;  // row 0: one kept probability
   ASSERT_TRUE(f.rest[2] > 0.0f);
-  f.rest[2] = 1e-40f;             // row 2: the rest mass
-  f.probs[4 * f.k + 0] = 3e-45f;  // row 4: both, at the smallest float
-  f.rest[4] = 3e-45f;
+  f.rest[2] = 1e-40f;  // row 2: the rest mass
+  // row 4: both, at the smallest float (2^-149)
+  f.probs[4 * f.k + 0] = std::numeric_limits<float>::denorm_min();
+  f.rest[4] = std::numeric_limits<float>::denorm_min();
   const CtxKlExact exact = CtxKlReference(f);
   auto twin = RunTwin({f.Op(OpCode::kCtxKlFwd), f.Op(OpCode::kCtxKlBwd)},
                       f.Arena(), {});

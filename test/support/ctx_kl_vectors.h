@@ -119,6 +119,12 @@ inline std::vector<CtxKlVector> ReadCtxKlVectors(const std::string& path,
       v.t = static_cast<float>(number(rest[3]));
       v.rest = static_cast<float>(number(rest[4]));
       if (bad) return fail(v.name + ": a case line that is not numbers");
+      // A finite, positive power of two, as the generator writes it (z / T
+      // exact in f32). Below 0 the gradient bounds would be negative and
+      // every check against them vacuous, so anything else is refused.
+      int exponent = 0;
+      if (!(std::frexp(v.t, &exponent) == 0.5f))
+        return fail(v.name + ": the temperature is not a power of two above 0");
       out.push_back(std::move(v));
       continue;
     }

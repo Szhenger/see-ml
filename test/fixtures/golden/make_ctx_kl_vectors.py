@@ -162,8 +162,8 @@ def cases():
     probs, rest = teacher(rng, 256, 0.3)
     add("ordinary_c300_k256_t1", 300, 256, 1.0, rest, ids_random(rng, 300, 256),
         probs, logits(300))
-    # No rest mass, most of the mass in the rest, and a rest mass at the
-    # bottom of float32's normal range.
+    # No rest mass, most of the mass in the rest, and a tiny rest mass
+    # (1e-30, still well inside float32's normal range).
     for name, rest in (("rest_none", 0.0), ("rest_heavy", 0.95),
                        ("rest_tiny", 1e-30)):
         probs, r = teacher(rng, 8, rest)

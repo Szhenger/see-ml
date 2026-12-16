@@ -17,6 +17,7 @@ three implementations answer to one reference instead of to each other.
 Run: python3 -m unittest discover -s test/tool -p '*_test.py'
 """
 
+import math
 import os
 import sys
 import unittest
@@ -82,13 +83,11 @@ class TheCommittedFile(unittest.TestCase):
                 self.assertEqual(len(c["g"]), c["c"])
                 self.assertEqual(len(set(c["ids"])), c["k"])
                 self.assertTrue(all(0 <= i < c["c"] for i in c["ids"]))
-                # A power-of-two temperature: z / T is exact in float32.
-                mantissa = c["t"]
-                while mantissa < 1.0:
-                    mantissa *= 2.0
-                while mantissa > 1.0:
-                    mantissa /= 2.0
-                self.assertEqual(mantissa, 1.0)
+                # A finite, positive power-of-two temperature: z / T is
+                # exact in float32. frexp's mantissa is 0.5 for exactly
+                # those, and 0, negative, inf or NaN for a temperature of
+                # 0, below 0, inf or NaN — a bad file fails, never hangs.
+                self.assertEqual(math.frexp(c["t"])[0], 0.5, c["t"])
                 # Each backend holds the rest bucket: its mass is far above
                 # float32's smallest normal number (docs/compiler.md has
                 # the edges the vectors stay clear of).

@@ -133,8 +133,11 @@ and is exactly 0 below it; the CPU keeps subnormals to 2^−149. So Metal
 loses a rest bucket about 87·T below the row's best logit and the CPU about
 104·T. The review's finding that `rest / q_R` could overflow in the Metal
 backward needs a subnormal `q_R`, which this GPU never stores; the backward
-now scales the pair before dividing for a device, or a CPU-resident
-forward, that would.
+now scales the pair before dividing for a device that would. It does not
+reach subnormal q written by a CPU-resident forward and summed by this GPU,
+which flushes them: `q_R` reads 0 there and the rest gradients are not
+finite beside the CPU's finite loss — a pairing only the step-timing
+builds' phase split can make (the kernel's comment says the same).
 
 ## Bits
 
