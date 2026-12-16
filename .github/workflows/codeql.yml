@@ -23,6 +23,13 @@ on:
 # llvm-toolchain-19 repository (404 on its Release file) and setup-python
 # offers no 3.9 — every Linux job failed at toolchain setup, on main's
 # nightly too. Move the pin when the toolchain steps are ported.
+
+# The shell named, as in ci.yml: `bash -eo pipefail` for every step, and for
+# the shell the toolchain retry starts itself, which inherits neither.
+defaults:
+  run:
+    shell: bash
+
 jobs:
   analyze:
     name: analyze (c-cpp)
@@ -47,8 +54,15 @@ jobs:
           # mismatch" took down all seven Linux jobs). Keep Ubuntu's own
           # archive only; llvm.sh adds its source afterwards.
           sudo find /etc/apt/sources.list.d -type f ! -name 'ubuntu.sources' -delete
+          # apt-get has no timeout of its own: every fetch and every
+          # attempt is bounded.
+          printf 'Acquire::http::Timeout "20";\nAcquire::https::Timeout "20";\nAcquire::Retries "2";\n' |
+            sudo tee /etc/apt/apt.conf.d/99ci-timeouts >/dev/null
+          attempt() {
+            wget -T 30 -t 1 -qO- https://apt.llvm.org/llvm.sh | sudo bash -s -- 19 all
+          }
           for i in 1 2 3; do
-            if wget -T 30 -t 1 -qO- https://apt.llvm.org/llvm.sh | sudo bash -s -- 19 all; then
+            if timeout 120 bash -eo pipefail -c "$(declare -f attempt); attempt"; then
               exit 0
             fi
             echo "apt.llvm.org attempt $i failed; retrying" >&2
