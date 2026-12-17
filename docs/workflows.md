@@ -251,8 +251,8 @@ job performs the user journey for real:
    (`tool/requirements-pinned.txt`: CPython 3.14.7, torch 2.14, NumPy 2.5)
    and run `tool/export_model.py --demo`. Once the compiler is built, the
    Python suites run (the `transformers` and `tokenizers` parity tests
-   among them, with no download); a skip naming a dependency this job
-   installs fails.
+   among them, with no download); a skip fails unless its reason is one of
+   the few the job lists, each for something the job does not have.
 2. **Compile and build.** `seeml-update-compile ... --build` emits the
    package and compiles it with *its own generated `build.sh`*.
 3. **The seal.** The disassembler must print `(verified)` (`grep -q`).
@@ -335,8 +335,10 @@ on any interleaving TSan observed." At ~10× slowdown, it's a nightly.
 compounds. A step of its own saves the corpus whether the job passed,
 failed or was cancelled; the fuzz step's limit sits below the job's, with
 25 seconds a unit, so a slow unit ends the job **failed** with the unit
-uploaded, not cancelled with nothing. This job has no reach gate: a crash,
-a slow unit or an out-of-memory unit fails it.
+uploaded, not cancelled with nothing. A crash, a slow unit or an
+out-of-memory unit fails it, and so does a night that never reached what
+`fuzz-smoke`'s gate names: an accepted plan executed, the validator, a
+completed compile, each parser.
 
 **`bench`** is the Tier A throughput gate ([benchmarks.md](benchmarks.md)):
 `seeml-bench` against the last green night on the same CPU model,

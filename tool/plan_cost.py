@@ -34,6 +34,7 @@ import contextlib
 import io
 import json
 import os
+import struct
 import subprocess
 import sys
 import tempfile
@@ -52,54 +53,74 @@ DECODER = dict(vocab=40, dim=24, heads=4, seq=6, blocks_n=2, samples=48, seed=1)
 SOFT_K = 4
 BATCH = 12  # --data-batch: two records of six positions
 
+# Every flag with a value that decides the instruction stream, at the value a
+# plain f32 AdamW step has. A fixture spells all of them out, with its own in
+# their place, so its cost moves when the compiler's output for those flags
+# moves and not because a default did. (The --no-fuse-* switches have no
+# spelling for "on"; they stay at their default, which is what ships.)
+PLAIN = {"--attention": "cached", "--segment-mask": "off",
+         "--optimizer": "adamw", "--clip-norm": "0", "--moments": "f32",
+         "--remat": "off"}
+
+
+def spelled(*switches, **values):
+    """A fixture's flags: PLAIN with `values` in place, then `switches`."""
+    flags = dict(PLAIN, **{"--" + name.replace("_", "-"): str(value)
+                           for name, value in values.items()})
+    return [word for pair in flags.items() for word in pair] + list(switches)
+
+
 # name -> (corpus the plan is compiled against or None, compiler flags).
-# Every flag that decides the instruction stream is spelled out, so a
-# fixture's cost moves when the compiler's output for those flags moves,
-# never because a default did; "defaults" is the one fixture that follows
-# the defaults, and says so. No fixture's cost depends on the build host:
-# a decision that changes a plan's bytes may not consult the host (the
-# compiler's own rule — DecideAttention weighs a configured memory budget,
-# never the host's memory — and the kernel policy is header words, not
-# instructions), so the ledger written on one machine holds on another.
+# "defaults" is the one fixture that follows the compiler's defaults, and
+# says so. No fixture's cost depends on the build host: a decision that
+# changes a plan's bytes may not consult the host (the compiler's own rule —
+# DecideAttention weighs a configured memory budget, never the host's
+# memory — and the kernel policy is header words, not instructions), so the
+# ledger written on one machine holds on another.
 FIXTURES = {
     "defaults": (None, []),
-    "xent": ("decoder_corpus.sds",
-             ["--attention", "cached", "--segment-mask", "off"]),
-    "xent_tiled": ("decoder_corpus.sds",
-                   ["--attention", "tiled", "--segment-mask", "off"]),
-    "xent_accum2": ("decoder_corpus.sds",
-                    ["--attention", "cached", "--segment-mask", "off",
-                     "--grad-accum", "2"]),
-    "xent_q8": ("decoder_corpus.sds",
-                ["--attention", "cached", "--segment-mask", "off",
-                 "--quantize-base"]),
-    "xent_bf16": ("decoder_corpus.sds",
-                  ["--attention", "cached", "--segment-mask", "off",
-                   "--bf16-base"]),
-    "xent_adapter_only": ("decoder_corpus.sds",
-                          ["--attention", "cached", "--segment-mask", "off",
-                           "--adapter-only"]),
-    "ctx_kl": ("decoder_soft.sds",
-               ["--attention", "cached", "--segment-mask", "off",
-                "--loss", "ctx-kl"]),
+    "xent": ("decoder_corpus.sds", spelled()),
+    "xent_tiled": ("decoder_corpus.sds", spelled(attention="tiled")),
+    "xent_accum2": ("decoder_corpus.sds", spelled(grad_accum=2)),
+    "xent_q8": ("decoder_corpus.sds", spelled("--quantize-base")),
+    "xent_bf16": ("decoder_corpus.sds", spelled("--bf16-base")),
+    "xent_adapter_only": ("decoder_corpus.sds", spelled("--adapter-only")),
+    "xent_sgd": ("decoder_corpus.sds", spelled(optimizer="sgd")),
+    "xent_global_clip": ("decoder_corpus.sds",
+                         spelled(clip_norm=1, clip_mode="global")),
+    "xent_int8_moments": ("decoder_corpus.sds", spelled(moments="int8")),
+    "xent_remat": ("decoder_corpus.sds", spelled(remat="on")),
+    # The segment mask, on both attention families: the decoder whose
+    # tokenizer names an EOS, over records that hold one mid-window.
+    "xent_segment": ("decoder_eos.sds", spelled(segment_mask="on")),
+    "xent_tiled_segment": ("decoder_eos.sds",
+                           spelled(segment_mask="on", attention="tiled")),
+    "ctx_kl": ("decoder_soft.sds", spelled(loss="ctx-kl")),
     "xent_ctx_kl": ("decoder_soft.sds",
-                    ["--attention", "cached", "--segment-mask", "off",
-                     "--loss", "xent+ctx-kl", "--distill-weight", "0.5"]),
+                    spelled(loss="xent+ctx-kl", distill_weight=0.5)),
     # The dense KL against a teacher that runs IN the plan (the decoder as
     # its own teacher): what a step pays for a teacher forward, beside the
     # ctx-kl fixtures, whose teacher ran before the compile and costs none.
     "kl_in_plan": ("decoder_corpus.sds",
-                   ["--attention", "cached", "--segment-mask", "off",
-                    "--loss", "kl", "--teacher", "@decoder.smf"]),
+                   spelled(loss="kl", teacher="@decoder.smf")),
 }
+EOS = 7  # decoder_eos.smf's
+
+
+def model_of(corpus):
+    """The fixture model a corpus is for: the decoder, or, for the records
+    that hold an EOS, the one whose tokenizer names it."""
+    return "decoder_eos.smf" if corpus == "decoder_eos.sds" else "decoder.smf"
 
 
 def write_fixtures(out_dir):
-    """The fixture model and its two corpora: export_model's demo decoder
-    (NumPy only, the same bytes on every host) and a soft-teacher corpus
-    over the same records — k ids per position, a uniform distribution over
-    them and the rest bucket. A plan's cost does not depend on the values a
-    corpus stages, only on its geometry, so the simplest valid block does."""
+    """The fixture models and their corpora: export_model's demo decoder
+    (NumPy only, the same bytes on every host), a soft-teacher corpus over
+    the same records — k ids per position, a uniform distribution over them
+    and the rest bucket — and, for the segment mask, the same geometry with
+    a tokenizer that names an EOS and records that hold it. A plan's cost
+    does not depend on the values a corpus stages, only on its geometry, so
+    the simplest valid block does."""
     import numpy as np
 
     import export_model as em
@@ -119,6 +140,36 @@ def write_fixtures(out_dir):
             records, os.path.join(out_dir, "decoder_soft.sds"),
             soft=(ids, np.full((samples, seq, SOFT_K), share),
                   np.full((samples, seq), share), 1.0))
+        _write_eos_decoder(np, em, out_dir)
+
+
+def _write_eos_decoder(np, em, out_dir):
+    """decoder_eos.smf and decoder_eos.sds: DECODER's geometry, a tokenizer
+    section of a header alone that names EOS, and the same number of
+    records, every one with an EOS before its last input position."""
+    vocab, dim, heads, seq = (DECODER[k] for k in ("vocab", "dim", "heads",
+                                                   "seq"))
+    ffn = 2 * dim  # _demo_decoder's
+
+    def ones(*shape):
+        return np.ones(shape, "<f4")
+    blocks = [{"ln1_g": ones(dim), "ln2_g": ones(dim),
+               "w_gate": ones(dim, ffn), "w_up": ones(dim, ffn),
+               "w_down": ones(ffn, dim),
+               **{w: ones(dim, dim) for w in ("wq", "wk", "wv", "wo")}}
+              for _ in range(DECODER["blocks_n"])]
+    none = 0xFFFFFFFF
+    section = struct.pack("<13I", formats.SMTK_MAGIC, formats.SMTK_VERSION,
+                          1, 1, 0, vocab, 0, 0, EOS, none, none, none, 0)
+    path = os.path.join(out_dir, "decoder_eos.smf")
+    em.export_token_decoder_smf(
+        ones(vocab, dim), blocks,
+        {"lnf_g": ones(dim), "w_head": ones(dim, vocab)}, path, seq_len=seq,
+        num_heads=heads, tokenizer_section=section)
+    em.write_export_report(path, section)
+    records = np.full((DECODER["samples"], seq + 1), EOS + 1, "<i4")
+    records[:, seq // 2] = EOS
+    em.export_token_sds(records, os.path.join(out_dir, "decoder_eos.sds"))
 
 
 def compile_fixture(compiler, out_dir, name):
@@ -128,7 +179,7 @@ def compile_fixture(compiler, out_dir, name):
     # "@name" among the flags is a file of the fixture directory.
     flags = [os.path.join(out_dir, f[1:]) if f.startswith("@") else f
              for f in flags]
-    cmd = [compiler, "--source", os.path.join(out_dir, "decoder.smf"),
+    cmd = [compiler, "--source", os.path.join(out_dir, model_of(corpus)),
            "--out", out, "--data-batch", str(BATCH), "--lora-rank", "4",
            "--no-embed"] + flags
     if corpus:

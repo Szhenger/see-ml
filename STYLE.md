@@ -211,9 +211,10 @@ too; its command-line errors are right, its run-time failures are not yet 1.
 - Most suites open with `using namespace seeml::update;`. Per-symbol
   `using` declarations are the direction; new suites use them.
 - Python tests (`test/tool/*_test.py`) are `unittest`, standard library
-  first. One that needs a built binary skips without it, with a reason
-  the skip guard of CI's end-to-end job matches (`no built …`) — there the
-  binary was built, so the skip is a failure.
+  first. One that needs a built binary skips without it, with a reason.
+  CI's end-to-end job has the binaries, and fails on any skip whose reason
+  is not in its list (`allowed-skips.txt` in `ci.yml`); a new reason is
+  added there only for something that job cannot have.
 
 A comment says why the code is so and names the issue or finding behind it
 (`CR4 #145 F61`); a commit subject starts with the issue (`#202 item 3a: …`)

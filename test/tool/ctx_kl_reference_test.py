@@ -506,15 +506,24 @@ class CtxKlInterpreter(unittest.TestCase):
         # each row's rest mass again in float64 (loss.cc, RestOf), which is
         # the table's rule for a site.
         import certify_numerics as cn
-        rng = np.random.default_rng(59)
-        plan, values, _, _ = self.plan_and_block(2, rng)
-        ex = cn.LockstepExecutor(plan, 8)
-        for off, raw in values.items():
-            ex.mem.stage(off, raw)
-        ex.execute("train")
-        for site in ("ctx_kl.fwd", "ctx_kl.bwd"):
-            self.assertEqual(ex.sites[site]["instances"], 1)
-            self.assertLess(ex.sites[site]["observed_rel"], 1e-5)
+        worst = {"ctx_kl.fwd": 0.0, "ctx_kl.bwd": 0.0}
+        for seed in range(59, 67):
+            plan, values, _, _ = self.plan_and_block(
+                2, np.random.default_rng(seed))
+            ex = cn.LockstepExecutor(plan, 8)
+            for off, raw in values.items():
+                ex.mem.stage(off, raw)
+            ex.execute("train")
+            for site in worst:
+                stat = ex.sites[site]
+                self.assertEqual(stat["instances"], 1)
+                self.assertLessEqual(stat["observed_rel"], stat["bound_rel"])
+                self.assertLess(stat["observed_rel"], 1e-5)
+                worst[site] = max(worst[site], stat["observed_rel"])
+        # Something was relaxed: an arm that reduces exactly measures 0 on
+        # every block (one of a few rows can round to the exact sum).
+        for site, observed in worst.items():
+            self.assertGreater(observed, 0.0, site)
         self.assertIn(60, cn.SITES)
         self.assertNotIn(60, cn.NOT_SITES)
 

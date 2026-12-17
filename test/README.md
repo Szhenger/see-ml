@@ -21,7 +21,7 @@ test/
     metal_gemm_source   the Metal source the GEMM hardware harness compiles
   fixtures/
     golden/             four SMF / SDS files (make_golden.py), read by both planes; screens/ the screens' golden text;
-                        ctx_kl_vectors.txt (make_ctx_kl_vectors.py): 38 rows of the ctx-kl objective, loss and gradient
+                        ctx_kl_vectors.txt (make_ctx_kl_vectors.py): 45 rows of the ctx-kl objective, loss and gradient
                         to 60 digits — one reference for the CPU kernels, the Metal kernels and the Python oracle
     tokenizer/          adversarial.txt, the tokenizer parity corpus
   source/
@@ -75,7 +75,11 @@ test/
     bench_runtime_test.py     seeml-bench rows carry model_update's runtime screen
     certify_numerics_test.py  what a certificate binds to; certificates over compiled plans
     cli_exit_codes_test.py    the six built C++ tools exit 0 done, 1 failed, 2 bad command line
+    ctx_kl_corpus_test.py     the soft-labelled corpus (SDS v4): written, read, split, staged, refused
+    ctx_kl_reference_test.py  the oracle's ctx-kl loss and gradient against its mathematics, at every temperature
+    ctx_kl_run_test.py        what a ctx-kl run reports: accuracy for the mixed objective, a refusal for the lone one
     ctx_kl_vectors_test.py    the ctx-kl conformance vectors: the committed file is its generator's output; the oracle against it
+    distill_corpus_test.py    the teacher pass against the teacher run uncached; its corpus, sidecar and refusals
     driver_shape_test.py      no function in compiler/driver/ over 150 lines
     energy_test.py            the energy meter never raises
     export_model_test.py      the exporter's writers against the original algorithms, byte for byte
@@ -85,8 +89,10 @@ test/
     frontier_run_test.py      the frontier harness's rules and report
     function_length_test.py   no function over 200 lines in compiler/, runtime/ or tool/
     fuzz_seeds_test.py        seeds/ is what make_seeds.py writes today
+    gpu_state_test.py         the GPU clock meter never raises
     masked_loss_test.py       masked cross-entropy against PyTorch's ignore_index=-1
     pack_update_test.py       the package assembler, on fabricated packages
+    plan_cost_test.py         the cost of the fixture plans, in FLOPs and bytes, against the committed ledger
     recipe_test.py            a recipe file compiles to the plan its flags do
     relaxed_gate_test.py      a device refuses a relaxed plan without its certificate
     runner_stop_test.py       SIGTERM stops at a step boundary: exit 5, resumable; --threads

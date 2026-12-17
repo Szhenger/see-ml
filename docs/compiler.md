@@ -282,7 +282,7 @@ The merge program shares the arena with one twist: its deltas sit *above* the tr
 u16 opcode | u16 flags | u32 imm | u64 in[4] | u64 out[3]
 ```
 
-`imm` is an opcode-defined immediate — a norm's epsilon, a GEMM's alpha — and zero on every other opcode. The set has 59 opcodes, among them the GEMM variants (`NN`, `NT`, `TN`, accumulating `NN`, two int8 and two bf16 forms); `source/plan/instruction.h` enumerates them and [formats.md](formats.md) walks the encoding.
+`imm` is an opcode-defined immediate — a norm's epsilon, a GEMM's alpha — and zero on every other opcode. The set has 61 opcodes, among them the GEMM variants (`NN`, `NT`, `TN`, accumulating `NN`, two int8 and two bf16 forms); `source/plan/instruction.h` enumerates them and [formats.md](formats.md) walks the encoding.
 
 The addressing scheme is worth savoring. A tensor reference is one 64-bit word: **bit 63 selects the address space** (0 = mutable arena, 1 = read-only rodata), bit 62 marks the source model file — read by the eval program of a narrow-base plan (v17) and by every program of an adapter-only plan (v21) — and the bits below are a byte offset. That's the entire memory model: flat spaces and an offset. No pointers, no relocation, and one branchless test tells the validator which bounds to check. Scalars ride bit-cast in `imm` or a spare operand slot; dimensions pack into `out[]` (a GEMM carries M, N, K; LayerNorm `(N << 32) | D`).
 

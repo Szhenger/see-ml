@@ -2277,9 +2277,11 @@ def _kl_bwd(m, x, ins, step):
 # the kept ids hold nearly all the mass), and with r = 0 the rest term is
 # skipped, so log q_R is never taken of an empty bucket (k = C). Written
 # from the mathematics as whole-tensor expressions over two dense [N, C]
-# host arrays (the membership and the scattered p), so every reduction
-# runs through the backend's own `sum` — the certifier's relaxed lanes
-# included.
+# host arrays (the membership and the scattered p), so a reduction runs
+# through the backend's own `sum` — the certifier's relaxed lanes included —
+# with one exception: the forward's q_R as opcode 59 takes it
+# (`stored_rest`) is the sum of the f32 q it stores, in float64 in every
+# arm, because the kernel's is and the rows below the floor are found by it.
 
 def _soft_dense(np, ids, probs, classes):
     """(membership, teacher): [N, C] float64 host arrays — 1.0 on each

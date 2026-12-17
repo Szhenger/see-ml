@@ -431,8 +431,12 @@ corpus either: they were not certified in that run.
 - **Conditions:** the same Apple M5, **on battery, Low Power Mode on**, and
   in interactive use; SmolLM-135M only, one LoRA step, rank 8, 4 × 128
   tokens over 49,152 classes; the runner's step clock. The protocol was
-  written before the first timing and amended three times, each before the
-  runs it governs (`docs/ledger/ctx-distill-2026-12-14/protocol.md`).
+  written before the first timing and amended three times
+  (`docs/ledger/ctx-distill-2026-12-14/protocol.md`). The second amendment,
+  the GPU-state rule below, was written after blocks A and B and applied to
+  them as well: without it the CPU sub-backend's 1.074 reads 1.078 (5 quads),
+  the mixed objective's 1.047 stands on three quads, and no other median
+  moves.
 - **Corpus and teacher:** the 2026-12-10 corpus's 1,062 records; the
   teacher is SmolLM-135M reading each record behind the first 6,000
   characters of `SPECIFICATION.md` (1,896 tokens), k = 32, T = 1. It left a
@@ -475,14 +479,17 @@ plan, differ by less than the run-to-run spread and commit the same bits.
 records; `blocks/Q3_metal.txt`): SeeML's step is 1.21× faster on the
 cross-entropy (222.9 against 270.4 ms; 1.197 on 2026-12-10) and 1.34× on
 the sparse objective (226.6 against 303.3 ms). PyTorch pays 12 % for the
-objective, written as two log-sum-exps and a scatter; SeeML 1.7 %. One
-round is an indication, not an interval, and the CPU round was not run.
+objective, written as two log-sum-exps and a scatter; SeeML 1.7 %. One of
+the round's two SeeML runs of the sparse objective had `launchd` at 50.4 %
+CPU, which the rule above would discard; without it SeeML's step is 225.7 ms,
+the ratio the same 1.34× and SeeML's cost 1.2 %. One round is an indication,
+not an interval, and the CPU round was not run.
 
 **The same arithmetic** (`twin/`). A PyTorch twin — the same adapter draw,
 record order and teacher — and SeeML's Metal run agree on the training loss
 within 5.2e-5 relative over all 120 steps, with no separation, and on the
-held-out loss to 6e-7 before training and 4e-7 after (0.44537941 against
-0.44537966; 0.16838062 against 0.16838024). The protocol's first-step line,
+held-out loss to 6e-7 relative before training and 2.3e-6 after (0.44537941
+against 0.44537966; 0.16838062 against 0.16838024). The protocol's first-step line,
 1e-5 relative, was **missed** at 1.22e-5 (3.8e-6 absolute on a loss of
 0.31). It was put down that day to the line's scale. That was wrong: the
 miss was a defect in the Metal loss kernels, found and fixed the next day

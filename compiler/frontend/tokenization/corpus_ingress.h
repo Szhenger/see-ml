@@ -50,7 +50,8 @@ struct PlanLabels {
 
 /// The labels `loss` stages over an output `width` wide: class ids under
 /// the cross-entropy (alone or beside the distillation term), dense targets
-/// under MSE, none under distillation alone.
+/// under MSE, the class ids with the soft teacher block under ctx-kl (alone
+/// or beside the cross-entropy), none under the dense distillation alone.
 PlanLabels LabelsOf(LossKind loss, uint64_t width);
 
 /// The compiled split (S3 #149) the driver asked for: `val_frac` 0 for none.

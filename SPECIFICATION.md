@@ -227,7 +227,7 @@ Layout is subsystems-by-role: `frontend/` → `analysis/` → `backend/` →
   compile-time arena layout; `assembly/plan_assembly` seeds the persistent
   image, builds the emit table, lays the sections out, assembles the blob
   and seals it; `selection/instruction_lowering`
-  lowers SIR to the fixed 59-opcode instruction ISA;
+  lowers SIR to the fixed 61-opcode instruction ISA;
   `packaging/native_emitter` emits the self-contained package.
 - **Driver.** `update_compiler.cc` orchestrates the phases under explicit
   checked contracts (`contract.cc`).

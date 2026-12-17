@@ -234,8 +234,8 @@ class TeacherPass(unittest.TestCase):
     def test_a_distill_weight_stores_the_mixed_target(self):
         """--distill-weight W: every position's stored block is the top-k
         and rest of W * teacher + (1 - W) * onehot(next token), mixed before
-        the cut — so the label is always kept, with at least 1 - W — and
-        the sidecar says so. W = 1 is the pass without the flag, byte for
+        the cut — so the label is kept, with at least 1 - W, for every W up
+        to k / (k + 1) — and the sidecar says so. W = 1 is the pass without the flag, byte for
         byte. Below 1 the temperature must be 1."""
         plain, _ = self.run_pass("--temperature", "1", out="t1.sds")
         same, _ = self.run_pass("--temperature", "1", "--distill-weight",
