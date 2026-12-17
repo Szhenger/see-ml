@@ -774,11 +774,36 @@ def merge_seeml_adapters(np, torch, model, package, checkpoint, lora_seed):
     return step, len(state)
 
 
+def greedy(torch, model, ids, max_new_tokens):
+    """The tokens that follow `ids` [1, n], each the argmax of the model's
+    logits, up to one of its end tokens. Written out, not left to
+    model.generate(): that applies what the checkpoint's generation_config
+    asks of sampling (a repetition penalty, banned n-grams) to a greedy
+    request too, and the text is then not what the trained weights say."""
+    eos = model.generation_config.eos_token_id
+    ends = {eos} if isinstance(eos, int) else set(eos or ())
+    new, past = [], None
+    with torch.no_grad():
+        while len(new) < max_new_tokens and not ends.intersection(new[-1:]):
+            out = model(input_ids=ids, past_key_values=past, use_cache=True)
+            past = out.past_key_values
+            new.append(int(out.logits[0, -1].argmax()))
+            ids = ids.new_tensor([new[-1:]])
+    return new
+
+
 def cmd_generate(args):
     """Text from a SeeML-trained model: the base checkpoint with a SeeML
     checkpoint's adapters merged (merge_seeml_adapters), greedy decoding,
     the continuation printed. --save writes the merged model as a Hugging
-    Face checkpoint (config, safetensors, tokenizer) any stack loads."""
+    Face checkpoint (config, safetensors, tokenizer) any stack loads, and
+    never over the base it was merged into."""
+    if args.save and os.path.isdir(args.save) and os.path.samefile(
+            args.save, args.model_dir):
+        raise SystemExit(
+            "frontier_run: generate: --save names --model-dir: the merged "
+            "model would replace the base checkpoint, and the next run would "
+            "merge the adapters into it again")
     import numpy as np
     import torch
     from transformers import AutoModelForCausalLM, AutoTokenizer
@@ -794,12 +819,7 @@ def cmd_generate(args):
         tok.save_pretrained(args.save)
     model.to(args.device).eval()
     ids = tok(args.prompt, return_tensors="pt").input_ids.to(args.device)
-    with torch.no_grad():
-        out = model.generate(
-            ids, attention_mask=torch.ones_like(ids), do_sample=False,
-            max_new_tokens=args.max_new_tokens,
-            pad_token_id=tok.pad_token_id if tok.pad_token_id is not None else 0)
-    new = out[0, ids.shape[1]:].tolist()
+    new = greedy(torch, model, ids, args.max_new_tokens)
     text = tok.decode(new)
     print(f"frontier_run generate: step {step}, {merged} adapters merged"
           + (f", saved to {args.save}" if args.save else ""), file=sys.stderr)
@@ -1709,7 +1729,8 @@ def build_parser():
     g.add_argument("--dtype", default="f32", choices=["f32", "f64"])
     g.add_argument("--save", default=None, metavar="DIR",
                    help="also write the merged model as a Hugging Face "
-                   "checkpoint (config, safetensors, tokenizer)")
+                   "checkpoint (config, safetensors, tokenizer); not "
+                   "--model-dir itself")
     g.add_argument("--report", default=None)
     g.set_defaults(fn=cmd_generate)
 

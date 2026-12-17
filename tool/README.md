@@ -180,9 +180,11 @@ HF_DIR --seeml-package PKG --seeml-checkpoint FILE --lora-seed N --prompt
 TEXT [--max-new-tokens 32] [--save DIR]` merges the checkpoint's adapters
 into the Hugging Face checkpoint the package was imported from (each at the
 place and scale the package's `report.json` gives it — compile with
-`--report PKG/report.json`), decodes greedily and prints the prompt with its
-continuation; `--save` writes the merged model as a Hugging Face checkpoint
-any stack loads. The state is the checkpoint's: the committed model when the
+`--report PKG/report.json`), decodes greedily (the argmax at every step,
+whatever the checkpoint's `generation_config` asks of sampling) and prints
+the prompt with its continuation; `--save` writes the merged model as a
+Hugging Face checkpoint any stack loads, never over the base itself. The
+state is the checkpoint's: the committed model when the
 run used `--eval-every 0` and checkpointed its last step (`--checkpoint-every`
 dividing `--steps`), not a best evaluated state. The model takes SeeML's
 shape: grouped key/value heads repeated, a tied head untied (its adapter

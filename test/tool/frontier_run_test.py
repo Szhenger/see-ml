@@ -673,7 +673,7 @@ class GenerateTest(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             assert fr.main(["synth", "--shape", "dec_wide", "--corpus",
                             corpus, "--out", cls.model, "--vocab", "320",
-                            "--hidden", "32", "--ffn", "64", "--layers", "1",
+                            "--hidden", "32", "--ffn", "64", "--layers", "2",
                             "--heads", "4", "--kv-heads", "2"]) == 0
         smf = os.path.join(cls.tmp, "m.smf")
         cls.records = fr.load_records(cls.model, corpus, cls.S)
@@ -740,7 +740,7 @@ class GenerateTest(unittest.TestCase):
                         self.seeml_val[0], 1e-6)
         step, merged = fr.merge_seeml_adapters(np, torch, model, self.pkg,
                                                self.ckpt, self.SEED)
-        self.assertEqual((step, merged), (4, 8))  # 7 sites + the head
+        self.assertEqual((step, merged), (4, 15))  # 2 x 7 sites + the head
         self.assertLess(abs(self.held_out(model) - self.seeml_val[1]) /
                         self.seeml_val[1], 1e-6)
         # SeeML's shape: the key/value heads repeated, the head untied (its
@@ -767,7 +767,7 @@ class GenerateTest(unittest.TestCase):
                 "--report", report]), 0)
         with open(report) as f:
             r = json.load(f)
-        self.assertEqual((r["step"], r["adapters_merged"]), (4, 8))
+        self.assertEqual((r["step"], r["adapters_merged"]), (4, 15))
         self.assertEqual(len(r["new_tokens"]), 6)
         self.assertTrue(out.getvalue().startswith("The compiler"))
         loaded = AutoModelForCausalLM.from_pretrained(
@@ -775,6 +775,57 @@ class GenerateTest(unittest.TestCase):
         self.assertEqual(loaded.config.num_key_value_heads, 4)
         self.assertLess(abs(self.held_out(loaded) - self.seeml_val[1]) /
                         self.seeml_val[1], 1e-6)
+
+    def test_greedy_is_the_argmax_whatever_the_checkpoint_asks_of_sampling(
+            self):
+        """A generation_config's repetition penalty and n-gram ban reach
+        model.generate() under do_sample=False as well (22 of 60 prompts
+        read another text at a penalty of 1.1); the continuation here is the
+        argmax of a full pass at every position, and ends at an end token."""
+        import torch
+        model = self.base()
+        # A head of its own: the tied head of an untrained model repeats the
+        # last token, and a loop that lost its place would read the same.
+        torch.manual_seed(3)
+        model.lm_head.weight = torch.nn.Parameter(
+            torch.randn_like(model.lm_head.weight))
+        ids = torch.from_numpy(self.records[:1, :self.S])
+        want, seen = [], ids
+        with torch.no_grad():
+            for _ in range(12):
+                logits = model(input_ids=seen, use_cache=False).logits
+                want.append(int(logits[0, -1].argmax()))
+                seen = torch.cat([seen, torch.tensor([want[-1:]])], dim=1)
+        self.assertGreater(len(set(want)), 4)
+        model.generation_config.repetition_penalty = 2.0
+        model.generation_config.no_repeat_ngram_size = 1
+        asked = model.generate(ids, attention_mask=torch.ones_like(ids),
+                               do_sample=False, max_new_tokens=12,
+                               pad_token_id=0)[0, self.S:].tolist()
+        self.assertNotEqual(asked, want)  # what the config does to a greedy
+        self.assertEqual(fr.greedy(torch, model, ids, 12), want)
+        self.assertEqual(fr.greedy(torch, model, ids, 0), [])
+        end = want[3]
+        for eos in (end, [end, 319]):
+            model.generation_config.eos_token_id = eos
+            self.assertEqual(fr.greedy(torch, model, ids, 12),
+                             want[:want.index(end) + 1])
+
+    def test_the_merged_model_never_replaces_its_base(self):
+        link = os.path.join(self.tmp, "link-to-m")
+        os.symlink(self.model, link)
+        weights = os.path.join(self.model, "model.safetensors")
+        with open(weights, "rb") as f:
+            before = f.read()
+        for save in (self.model, self.model + os.sep, link):
+            with self.subTest(save=save), \
+                    self.assertRaisesRegex(SystemExit, "replace the base"):
+                fr.main(["generate", "--model-dir", self.model,
+                         "--seeml-package", self.pkg, "--seeml-checkpoint",
+                         self.ckpt, "--lora-seed", str(self.SEED), "--prompt",
+                         "x", "--save", save])
+        with open(weights, "rb") as f:
+            self.assertEqual(f.read(), before)
 
     def test_a_package_without_its_report_is_refused_by_name(self):
         import shutil
