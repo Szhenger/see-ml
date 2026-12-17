@@ -339,7 +339,7 @@ Each "needs", and a `--steps` inside the warmup, is a usage error (exit 2) found
 
 **`--resume` is strict.** No file at the `--checkpoint` path starts a fresh run. A file that *is* there and cannot be resumed — corrupt, truncated, an older format, another plan's, written over another corpus, split, `--seed`, `--val-frac` or backend, or one whose stored losses this run does not re-measure to the bit — is refused, exit 1, and left as it was. Without `--steps` the resume trains exactly the **remainder** of the interrupted run, bit-identical to the uninterrupted run; `--steps N` trains N *further* steps, the schedule stretched to end there. A resume re-measures the gate's starting numbers and runs on the checkpoint's backend.
 
-**`--report`** holds the backend, the gate, the loss and accuracy pairs (`validation_loss[1]` is the committed state's), `best_state`, `relaxed_executions`, the runtime screen (`"runtime"`), the verdict and whether the commit landed. **`--loss-log`** is written once training ends, one row per step this run trained, numbered from 1, so a resumed run's log covers the resumed part only.
+**`--report`** holds the backend, the gate, the loss and accuracy pairs (`validation_loss[1]` is the committed state's), `best_state`, `relaxed_executions`, the runtime screen (`"runtime"`), the verdict and whether the commit landed. **`--loss-log`** is written once training ends, one row per step this run trained, under the run's own step numbers, so a resumed run's log covers the resumed part only and goes on where the interrupted one's ended.
 
 After the gate, the device prints the runtime screen: the plan's own rows beside what this run measured. The `--demo` package, compiled and run with every default on the CPU of an Apple M5:
 
