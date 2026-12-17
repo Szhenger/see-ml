@@ -123,14 +123,49 @@ struct SortedIds {
   }
 };
 
+/// The rest bucket in the log domain, for a row whose rest mass the stored
+/// q cannot hold (kCtxKlRestFloor): the softmax restricted to the classes
+/// off the top-k, over z / T formed as the row's own softmax forms it. With
+/// no class off the top-k, or none above -inf, the mass is 0 and its log
+/// -inf.
+class RestSoftmax {
+ public:
+  RestSoftmax(const float* z, float inv_T, size_t C, const SortedIds& top)
+      : z_(z), inv_T_(inv_T), C_(C), top_(top) {
+    top_.Complement(C_, [&](size_t c) { max_ = std::fmax(max_, At(c)); });
+    if (max_ > -INFINITY)
+      top_.Complement(C_, [&](size_t c) { sum_ += std::exp(At(c) - max_); });
+  }
+  /// log sum_{c in R} exp(z_c / T).
+  double Lse() const { return max_ + std::log(sum_); }
+  /// The rest classes of `q` stored at mass kCtxKlRestHeld, in shape.
+  void Hold(float* q) const {
+    if (sum_ == 0.0) return;
+    const double held = static_cast<double>(kCtxKlRestHeld) / sum_;
+    top_.Complement(C_, [&](size_t c) {
+      q[c] = static_cast<float>(held * std::exp(At(c) - max_));
+    });
+  }
+
+ private:
+  double At(size_t c) const { return static_cast<double>(z_[c] * inv_T_); }
+  const float* z_;
+  float inv_T_;
+  size_t C_;
+  const SortedIds& top_;
+  double max_ = -INFINITY, sum_ = 0.0;
+};
+
 /// One row's ctx-kl bracket, unscaled — sum_j p_j (log p_j - log q_j) +
 /// r (log r - log q_R) — with log q_j = z_j * (1/T) - lse read off the
-/// logits in f64 and q_R the f64 sum of the stored q over the complement.
-/// The one statement CtxKlFwd and the eval tail (CtxKlRowsLoss) both call,
-/// so the two cannot drift.
+/// logits in f64 and q_R the f64 sum of the stored q over the complement,
+/// or in the log domain where that is below kCtxKlRestFloor. The one
+/// statement CtxKlFwd and the eval tail (CtxKlRowsLoss) both call, so the
+/// two cannot drift. `hold` is the forward's own q, whose rest classes it
+/// then stores again for the backward (RestSoftmax::Hold); null in the tail.
 double CtxKlBracket(const float* z, const float* q, double lse, float inv_T,
                     const int32_t* ids, const float* probs, float r, size_t C,
-                    size_t k) {
+                    size_t k, float* hold) {
   double bracket = 0.0;
   for (size_t j = 0; j < k; ++j) {
     const float p = probs[j];
@@ -143,9 +178,16 @@ double CtxKlBracket(const float* z, const float* q, double lse, float inv_T,
   // The rest bucket: skipped whole when the teacher put no mass there
   // (k = C, or a sharp teacher) — q_R is then never summed or logged.
   if (!(r <= 0.0f)) {
-    const double q_rest = SortedIds(ids, k).RestOf(q, C);
+    const SortedIds top(ids, k);
+    const double q_rest = top.RestOf(q, C);
+    double log_q_rest = std::log(q_rest);
+    if (q_rest < kCtxKlRestFloor) {
+      const RestSoftmax rest(z, inv_T, C, top);
+      log_q_rest = rest.Lse() - lse;
+      if (hold != nullptr) rest.Hold(hold);
+    }
     bracket += static_cast<double>(r) *
-               (std::log(static_cast<double>(r)) - std::log(q_rest));
+               (std::log(static_cast<double>(r)) - log_q_rest);
   }
   return bracket;
 }
@@ -276,10 +318,10 @@ void KLDistillBwd(const float* p_s, const float* p_t, const float* seed,
 // KLDistillBwd's. The forward reads log q_j off the logits (z_c * (1/T) -
 // lse, in f64), not off the rounded q, so a top-k id the student has all
 // but ruled out still scores its true, finite loss. The rest bucket's q_R
-// is the one sum both kernels take — over the stored q, in f64 — so the
-// forward's loss is infinite exactly when the backward's q_R underflows to
-// 0 and r * q_c / q_R would be 0 / 0: the finite-loss guard trips on the
-// step whose gradient is NaN, never after it.
+// is the one sum both kernels take — over the stored q, in f64 — and a row
+// whose rest f32 cannot hold is scored in the log domain and stored again
+// at a mass it can (kCtxKlRestFloor), so the backward, which sees only q,
+// never divides by a sum that underflowed.
 
 void CtxKlFwd(const float* logits, const SoftTeacher& soft, float* loss,
               float* q, size_t N, size_t C, size_t k, float T,
@@ -288,9 +330,10 @@ void CtxKlFwd(const float* logits, const SoftTeacher& soft, float* loss,
   const double total =
       SumOver(N, RowGrain(C, kGrainMath), [&](size_t n, double& sum) {
     const float* z = logits + n * C;
-    const RowStats row = RowSoftmax(z, q + n * C, C, inv_T);
-    sum += CtxKlBracket(z, q + n * C, LseOf(row), inv_T, soft.ids + n * k,
-                        soft.probs + n * k, soft.rest[n], C, k);
+    float* qn = q + n * C;
+    const RowStats row = RowSoftmax(z, qn, C, inv_T);
+    sum += CtxKlBracket(z, qn, LseOf(row), inv_T, soft.ids + n * k,
+                        soft.probs + n * k, soft.rest[n], C, k, qn);
   });
   // Rounded to f32, then scaled: KLDistillFwd's order.
   *loss = static_cast<float>(total / static_cast<double>(N)) * loss_scale;
@@ -342,7 +385,8 @@ double CtxKlRowLoss(const float* logits, const float* q, const int32_t* ids,
   // f64 sum (without storing q again), the same bracket.
   const float inv_T = 1.0f / T;
   const RowStats row = RowExpSum<false>(logits, nullptr, C, inv_T);
-  return CtxKlBracket(logits, q, LseOf(row), inv_T, ids, probs, rest, C, k);
+  return CtxKlBracket(logits, q, LseOf(row), inv_T, ids, probs, rest, C, k,
+                      nullptr);
 }
 
 double CtxKlRowsLoss(const float* logits, const float* q,
@@ -355,7 +399,7 @@ double CtxKlRowsLoss(const float* logits, const float* q,
     const float* z = logits + n * C;
     const RowStats row = RowExpSum<false>(z, nullptr, C, inv_T);
     sum += CtxKlBracket(z, q + n * C, LseOf(row), inv_T, soft.ids + n * k,
-                        soft.probs + n * k, soft.rest[n], C, k);
+                        soft.probs + n * k, soft.rest[n], C, k, nullptr);
   });
 }
 

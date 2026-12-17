@@ -2795,17 +2795,19 @@ kernel void k_xent_masked_bwd(KSIG, device float* scratch [[buffer(3)]],
 // fall (all of them in one lane's stride included). The rest mass q_R is
 // the tree sum of the STORED q over the complement, never 1 - sum q_j
 // (which cancels when the top-k holds nearly all the mass); the forward
-// and the backward take it with the same lanes, order and tree, so the
-// forward's loss is +inf exactly where the backward's q_R is 0 and its
-// gradient 0 / 0. Rows are fixed-order functions of their inputs, every
-// write is a distinct element, and no atomics: bitwise run to run.
+// and the backward take it with the same lanes, order and tree. A rest mass
+// below CTX_KL_REST_FLOOR is taken in the log domain and stored again at
+// CTX_KL_REST_HELD (ctx_hold_rest; the CPU's rule, kCtxKlRestFloor in
+// update_kernels.h), so the backward divides by a normal float. Rows are
+// fixed-order functions of their inputs, every write is a distinct
+// element, and no atomics: bitwise run to run.
 // Slot 1 is the soft block: labels i32[N] | ids i32[N k] | probs f32[N k] |
 // rest f32[N]. p.rows = N, p.cols = C, p.k = k <= CTX_KL_MAX_K; f[0] = 1/T
 // (the CPU's f32 reciprocal), f[1] the loss scale, f[2] = T.
-// CTX_KL_MAX_K (the widest top-k) and CTX_KL_ROWS (the simdgroups, so the
-// rows, of a threadgroup) are defined ahead of this source from the C++
-// constants that size the same things — MetalKernelConstants,
-// metal_backend.mm — so the lists below cannot fall behind either.
+// CTX_KL_MAX_K (the widest top-k), CTX_KL_ROWS (the simdgroups, so the
+// rows, of a threadgroup) and the rest bucket's two floors are defined
+// ahead of this source from the C++ constants that state the same things —
+// MetalKernelConstants, metal_backend.mm — so neither can fall behind.
 #define CTX_KL_STRIDE (CTX_KL_MAX_K + 1u)  // a row's sorted ids, a sentinel
 
 // Row r's ids, probabilities and rest mass in the soft block at `base`.
@@ -2849,6 +2851,46 @@ static inline float ctx_rest_sum(device const float* q, uint cols, uint lane,
   }
   return simd_sum_tree_comp(acc);
 }
+// The largest of the 32 lanes' values, every lane the same.
+static inline float simd_max_tree(float m) {
+  m = max(m, simd_shuffle_xor(m, 16u));
+  m = max(m, simd_shuffle_xor(m, 8u));
+  m = max(m, simd_shuffle_xor(m, 4u));
+  m = max(m, simd_shuffle_xor(m, 2u));
+  return max(m, simd_shuffle_xor(m, 1u));
+}
+// A rest bucket too small for f32: log q_R is the log-sum-exp of the row's
+// rest classes less the row's own (`row_max` + `row_log_sum`), finite at
+// any distance below the maximum, and the rest classes are stored again in
+// shape at mass CTX_KL_REST_HELD. Returns log q_R, every lane the same;
+// -inf when no rest class is above -inf.
+static inline float ctx_hold_rest(device const float* x, device float* q,
+                                  uint cols, uint lane, float inv_t,
+                                  float row_max, float row_log_sum,
+                                  threadgroup const uint* srt) {
+  float m = -INFINITY;
+  uint s = 0u, next = srt[0];
+  for (uint c = lane; c < cols; c += 32u) {
+    while (next < c) next = srt[++s];
+    if (next != c) m = max(m, x[c] * inv_t);
+  }
+  m = simd_max_tree(m);
+  if (m == -INFINITY) return m;
+  comp_sum lane_sum = {0.0f, 0.0f};
+  s = 0u, next = srt[0];
+  for (uint c = lane; c < cols; c += 32u) {
+    while (next < c) next = srt[++s];
+    if (next != c) lane_sum = comp_add(lane_sum, exp(x[c] * inv_t - m));
+  }
+  const float sum = simd_sum_tree_comp(lane_sum);
+  const float held = CTX_KL_REST_HELD / sum;
+  s = 0u, next = srt[0];
+  for (uint c = lane; c < cols; c += 32u) {
+    while (next < c) next = srt[++s];
+    if (next != c) q[c] = exp(x[c] * inv_t - m) * held;
+  }
+  return (m - row_max) + (log(sum) - row_log_sum);
+}
 // Forward: q = softmax(x / T) to slot 3, the row's bracket
 //   sum_j p_j (log p_j - log q_j) + r (log r - log q_R)
 // to scratch[row] (0 log 0 = 0: a slot with p_j <= 0 is skipped, and the
@@ -2858,7 +2900,9 @@ static inline float ctx_rest_sum(device const float* q, uint cols, uint lane,
 // read back from the q just stored, by ctx_rest_sum as in the backward
 // (the CPU's RestOf in both, likewise): summed in the normalizing pass,
 // q * inv + q_R could contract to one rounding and the two kernels' q_R
-// would differ in bits. Each lane reads back only its own writes.
+// would differ in bits. Each lane reads back only its own writes. A q_R
+// below the floor goes to the log domain (ctx_hold_rest); the branch is the
+// row's, since every lane holds the same tree sum.
 // Every thread of a group reaches the barrier: a row past N only skips
 // work.
 kernel void k_ctx_kl_fwd(KSIG, device float* scratch [[buffer(3)]],
@@ -2883,11 +2927,7 @@ kernel void k_ctx_kl_fwd(KSIG, device float* scratch [[buffer(3)]],
   device float* q = WF(3) + (ulong)r * cols;
   float m = -INFINITY;
   for (uint c = lane; c < cols; c += 32u) m = max(m, x[c] * inv_t);
-  m = max(m, simd_shuffle_xor(m, 16u));
-  m = max(m, simd_shuffle_xor(m, 8u));
-  m = max(m, simd_shuffle_xor(m, 4u));
-  m = max(m, simd_shuffle_xor(m, 2u));
-  m = max(m, simd_shuffle_xor(m, 1u));
+  m = simd_max_tree(m);
   comp_sum lane_sum = {0.0f, 0.0f};
   for (uint c = lane; c < cols; c += 32u) {
     const float e = exp(x[c] * inv_t - m);
@@ -2897,11 +2937,17 @@ kernel void k_ctx_kl_fwd(KSIG, device float* scratch [[buffer(3)]],
   const float sum = simd_sum_tree_comp(lane_sum);
   const float inv = 1.0f / sum;
   for (uint c = lane; c < cols; c += 32u) q[c] *= inv;
+  const float log_sum = log(sum);
   // The rest bucket is skipped whole when the teacher put no mass there
   // (k = C, or a sharp teacher): q_R is then never summed or logged.
   const bool rest_term = !(rest <= 0.0f);
-  const float q_rest = rest_term ? ctx_rest_sum(q, cols, lane, srt) : 0.0f;
-  const float log_sum = log(sum);
+  float log_q_rest = 0.0f;
+  if (rest_term) {
+    const float q_rest = ctx_rest_sum(q, cols, lane, srt);
+    log_q_rest = q_rest < CTX_KL_REST_FLOOR
+                     ? ctx_hold_rest(x, q, cols, lane, inv_t, m, log_sum, srt)
+                     : log(q_rest);
+  }
   float b = 0.0f;
   for (uint j = lane; j < k; j += 32u) {
     const float pj = probs[j];
@@ -2911,15 +2957,15 @@ kernel void k_ctx_kl_fwd(KSIG, device float* scratch [[buffer(3)]],
   }
   b = simd_sum_tree(b);
   if (lane == 0u) {
-    if (rest_term) b += rest * (log(rest) - log(q_rest));
+    if (rest_term) b += rest * (log(rest) - log_q_rest);
     scratch[r] = b;
   }
 }
 // The rows folded in order, compensated as in k_xent_finish, then the
 // CPU's order: the mean rounded to f32, times the loss scale. A non-finite
 // partial sum ends the compensation — (inf - sum) - inf is a NaN, which
-// would turn an underflowed rest bucket's +inf into a NaN at the next row
-// where the CPU's f64 sum stays +inf.
+// would turn a row's +inf (a rest of -inf logits) into a NaN at the next
+// row where the CPU's f64 sum stays +inf.
 kernel void k_ctx_kl_finish(KSIG, device float* scratch [[buffer(3)]],
                             uint t [[thread_position_in_grid]]) {
   if (t != 0) return;
@@ -2965,28 +3011,15 @@ kernel void k_ctx_kl_bwd(KSIG, uint g [[thread_position_in_grid]],
       if (next != c) d[c] = scale * q[c];
     }
   } else {
-    // The completed target is rest * q_c / q_R, at most rest. An Apple GPU
-    // stores no probability below FLT_MIN (a subnormal result is flushed
-    // to zero; measured), so its q_R is 0 — 0 / 0 below, a NaN beside the
-    // forward's +inf — or at least 2^-126, and rest / q_R is at most
-    // 2^126. A q_R that a device kept subnormal would overflow that
-    // quotient beside a finite loss; there the pair is first scaled by
-    // 2^64, exactly: the quotient is at most 2^85 and q_c * 2^64 below
-    // 2^-62. From FLT_MIN up the scale is 1 and every bit is the plain
-    // expression's. (What this does not reach: subnormal q written by a
-    // CPU-resident forward and summed here by a GPU that flushes — its
-    // q_R is 0 and the rest gradients are not finite beside the CPU's
-    // finite loss, in the band between the two backends' edges; the next
-    // loss stops the update. It needs a range boundary between the pair,
-    // which only the step-timing builds' phase split puts there.)
-    const float q_rest = ctx_rest_sum(q, cols, lane, srt);
-    const float up = q_rest < FLT_MIN ? 18446744073709551616.0f : 1.0f;
-    const float ratio = rest / (q_rest * up);
+    // The completed target is rest * q_c / q_R, at most rest. Either
+    // backend's forward stores a rest mass of at least about 2^-81 (the
+    // held one), so the quotient is a normal float.
+    const float ratio = rest / ctx_rest_sum(q, cols, lane, srt);
     for (uint c = lane; c < cols; c += 32u) {
       while (next < c) next = srt[++s];
       if (next != c) {
         const float qc = q[c];
-        d[c] = scale * (qc - (qc * up) * ratio);
+        d[c] = scale * (qc - qc * ratio);
       }
     }
   }

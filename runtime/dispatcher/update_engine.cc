@@ -1096,9 +1096,10 @@ double UpdateEngine::RealRowLoss(uint64_t real, const uint8_t* label_slot,
       // v28: each real row's bracket exactly as the forward scored it
       // (kernels::CtxKlRowsLoss, over the forward's own row helper and
       // chunks): log q_j off the row's logits in f64, q_R the f64 sum of
-      // the stored q over the complement — so a top-k q_j that underflowed
-      // in f32 keeps its finite loss — times the plan's f32 scale word, as
-      // the forward multiplies its mean.
+      // the stored q over the complement, or off the logits too where f32
+      // cannot hold it — so a top-k id or a rest bucket the student has all
+      // but ruled out keeps its finite loss — times the plan's f32 scale
+      // word, as the forward multiplies its mean.
       const uint64_t C = eval_tail_.width, k = eval_tail_.soft_k;
       return kernels::CtxKlRowsLoss(
                  ReadPtr(eval_tail_.logits), ReadPtr(eval_tail_.a),

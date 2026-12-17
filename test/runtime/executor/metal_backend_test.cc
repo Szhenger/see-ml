@@ -1509,19 +1509,25 @@ CtxKlExact CtxKlReference(const CtxKl& f) {
     for (uint32_t c = 0; c < f.c; ++c) sum += std::exp(z[c] / t - m);
     const double lse = m + std::log(sum);
     for (uint32_t c = 0; c < f.c; ++c) q[c] = std::exp(z[c] / t - lse);
-    double bracket = 0.0, q_rest = 0.0;
+    // The rest bucket by its own log-sum-exp, exact at any distance below
+    // the row's maximum.
+    double bracket = 0.0, rest_max = -INFINITY, rest_sum = 0.0;
     for (uint32_t c = 0; c < f.c; ++c)
-      if (!f.Member(row, c)) q_rest += q[c];
+      if (!f.Member(row, c)) rest_max = std::max(rest_max, z[c] / t);
+    for (uint32_t c = 0; c < f.c; ++c)
+      if (!f.Member(row, c)) rest_sum += std::exp(z[c] / t - rest_max);
+    const double rest_lse = rest_max + std::log(rest_sum);
     const double r = f.rest[row];
     for (uint32_t c = 0; c < f.c; ++c)
-      d[c] = scale * (q[c] - (r > 0.0 ? r * q[c] / q_rest : 0.0));
+      d[c] =
+          scale * (q[c] - (r > 0.0 ? r * std::exp(z[c] / t - rest_lse) : 0.0));
     for (uint32_t j = 0; j < f.k; ++j) {
       const double p = f.probs[size_t{row} * f.k + j];
       const int32_t id = f.ids[size_t{row} * f.k + j];
       d[id] = scale * (q[id] - p);
       if (p > 0.0) bracket += p * (std::log(p) - (z[id] / t - lse));
     }
-    if (r > 0.0) bracket += r * (std::log(r) - std::log(q_rest));
+    if (r > 0.0) bracket += r * (std::log(r) - (rest_lse - lse));
     total += bracket;
   }
   out.loss = total / f.n * t * t;
@@ -1747,16 +1753,15 @@ TEST(MetalBackend, CtxKlMatchesTheCommittedConformanceVectors) {
 
 TEST(MetalBackend, CtxKlPropagatesNonFiniteValuesAsTheCpuDoes) {
   if (Skip()) return;
-  // Row 2 (rest-heavy, r = 0.95) of four: its rest classes sit 150 below
-  // its top-k at T = 1, so every rest q underflows to exactly 0 in f32 on
-  // both backends. q_R = 0 with r > 0: the loss is +inf — not a NaN, though
-  // a row follows it in the compensated fold — and the rest entries of the
-  // gradient 0 / 0, alike. With r = 0 instead the rest term is skipped: the
-  // loss is finite and no gradient entry is a NaN. A NaN logit poisons the
-  // loss on both.
+  // Row 2 (rest-heavy, r = 0.95) of four: its rest classes are -inf, so
+  // the student's rest mass is 0 at any precision. q_R = 0 with r > 0: the
+  // loss is +inf — not a NaN, though a row follows it in the compensated
+  // fold — on both backends. With r = 0 instead the rest term is skipped:
+  // the loss is finite and no gradient entry is a NaN. A NaN logit poisons
+  // the loss on both.
   CtxKl f = MakeCtxKl(4, 64, 4, 1.0f, 2026);
   for (uint32_t c = 0; c < f.c; ++c)
-    f.logits[2 * f.c + c] = f.Member(2, c) ? 0.0f : -150.0f;
+    f.logits[2 * f.c + c] = f.Member(2, c) ? 0.0f : -INFINITY;
   const std::vector<UpdateInstruction> program = {f.Op(OpCode::kCtxKlFwd),
                                                   f.Op(OpCode::kCtxKlBwd)};
   {
@@ -1765,18 +1770,6 @@ TEST(MetalBackend, CtxKlPropagatesNonFiniteValuesAsTheCpuDoes) {
     for (const std::vector<float>* side : {&twin->gpu, &twin->cpu}) {
       const float loss = (*side)[f.loss_at];
       EXPECT_TRUE(std::isinf(loss) && loss > 0.0f);
-      size_t nans = 0, top_nans = 0;
-      for (uint32_t row = 0; row < f.n; ++row)
-        for (uint32_t c = 0; c < f.c; ++c) {
-          const bool nan = std::isnan((*side)[f.d_at + row * f.c + c]);
-          if (row == 2 && !f.Member(row, c)) {
-            nans += nan;
-          } else {
-            top_nans += nan;
-          }
-        }
-      EXPECT_EQ(nans, size_t{f.c - f.k});
-      EXPECT_EQ(top_nans, size_t{0});
     }
   }
   {
@@ -1807,107 +1800,60 @@ TEST(MetalBackend, CtxKlPropagatesNonFiniteValuesAsTheCpuDoes) {
   }
 }
 
-TEST(MetalBackend, CtxKlLosesTheRestBucketOnlyWhereItsStoredMassIsZero) {
+TEST(MetalBackend, CtxKlHoldsTheRestBucketAtEveryDistance) {
   if (Skip()) return;
   // One row a run (r = 0.3), its rest classes `gap` below its four top-k
-  // ids at T = 1: the rest mass falls with the gap until f32 cannot hold
-  // it. On each backend, whatever its arithmetic does below FLT_MIN, the
-  // loss is finite exactly where a stored rest q is not zero, and so is
-  // every gradient entry — never a finite loss beside a non-finite
-  // gradient, which the engine's finite-loss check would let through.
-  // Where the bucket is lost is the backend's own: the CPU keeps subnormal
-  // probabilities and holds it to about 2^-149 (a gap near 103); a GPU that
-  // flushes them to zero — Apple silicon, measured — stops at FLT_MIN (a
-  // gap near 87). At gap 95, between the two, the GPU may do either: lose
-  // the bucket, or hold it as the CPU does with the gradient that goes
-  // with it — there rest / q_R is past FLT_MAX (0.3 over 8e-41), which is
-  // why the backward scales the pair before dividing. The gaps stand clear
-  // of both edges, so no ulp of exp() decides a row; the rungs bracket the
-  // edges, they do not locate them.
-  struct Rung {
-    float gap;
-    bool cpu_holds;
-    int gpu_holds;  // 1, 0, or -1 for the device's own choice
-  };
-  for (const Rung rung : {Rung{60.0f, true, 1}, Rung{80.0f, true, 1},
-                          Rung{95.0f, true, -1}, Rung{150.0f, false, 0}}) {
-    const std::string label = "gap " + std::to_string(rung.gap);
-    const bool band = rung.gpu_holds < 0;
-    CtxKl f = MakeCtxKl(1, 64, 4, 1.0f, 2028);
-    // Large enough that a subnormal q_R overflows rest / q_R at gap 95
-    // (the quotient passes FLT_MAX from r = 0.03 up).
-    ASSERT_TRUE(f.rest[0] >= 0.1f);
-    for (uint32_t c = 0; c < f.c; ++c)
-      f.logits[c] = f.Member(0, c) ? 0.0f : -rung.gap;
-    const CtxKlExact exact = CtxKlReference(f);
-    auto twin = RunTwin({f.Op(OpCode::kCtxKlFwd), f.Op(OpCode::kCtxKlBwd)},
-                        f.Arena(), {});
-    ASSERT_OK(twin);
-    bool held[2] = {false, false};
-    for (int which = 0; which < 2; ++which) {
-      const std::vector<float>& side = which == 0 ? twin->cpu : twin->gpu;
-      const std::string who = label + (which == 0 ? " cpu" : " metal");
-      size_t rest_nans = 0, top_bad = 0, rest_bad = 0, off = 0, top_off = 0;
-      for (uint32_t c = 0; c < f.c; ++c) {
-        const float d = side[f.d_at + c];
-        const bool member = f.Member(0, c);
-        if (member) {
-          top_bad += !std::isfinite(d);
-        } else {
-          held[which] |= side[f.q_at + c] != 0.0f;
-          rest_nans += std::isnan(d);
-          rest_bad += !std::isfinite(d);
+  // ids in z / T: the student's rest mass falls from e^-40 through f32's
+  // least normal and subnormal values (gaps 87 and 104) to far past f64's.
+  // On both backends, whatever their arithmetic does below FLT_MIN, the
+  // loss and every gradient entry are finite and the f64 reference's, the
+  // GPU's within the kernels' bounds of the CPU's; the stored rest mass is
+  // the softmax's own above 2^-80 and the held 2^-81 below. At T = 0.05 the
+  // same gaps come from ordinary logits 2 to 30 apart.
+  for (const float t : {1.0f, 0.05f})
+    for (const float gap : {40.0f, 60.0f, 80.0f, 95.0f, 150.0f, 600.0f}) {
+      const std::string label =
+          "T " + std::to_string(t) + " gap " + std::to_string(gap);
+      CtxKl f = MakeCtxKl(1, 64, 4, t, 2028);
+      ASSERT_TRUE(f.rest[0] >= 0.1f);
+      for (uint32_t c = 0; c < f.c; ++c)
+        f.logits[c] = t * (f.Member(0, c) ? 0.0f : 0.01f * (c % 5) - gap);
+      const CtxKlExact exact = CtxKlReference(f);
+      double q_rest = 0.0;
+      for (uint32_t c = 0; c < f.c; ++c)
+        if (!f.Member(0, c)) q_rest += exact.q[c];
+      auto twin = RunTwin({f.Op(OpCode::kCtxKlFwd), f.Op(OpCode::kCtxKlBwd)},
+                          f.Arena(), {});
+      ASSERT_OK(twin);
+      for (int which = 0; which < 2; ++which) {
+        const std::vector<float>& side = which == 0 ? twin->cpu : twin->gpu;
+        const std::string who = label + (which == 0 ? " cpu" : " metal");
+        const float loss = side[f.loss_at];
+        if (!(std::fabs(loss - exact.loss) <= 1e-5 * exact.loss))
+          ADD_FAILURE(who + ": loss " + std::to_string(loss) + " f64 " +
+                      std::to_string(exact.loss));
+        double held = 0.0;
+        size_t off = 0;
+        for (uint32_t c = 0; c < f.c; ++c) {
+          if (!f.Member(0, c)) held += side[f.q_at + c];
+          const double want = exact.d[c];
+          off += !(std::fabs(side[f.d_at + c] - want) <=
+                   1e-4 * std::fabs(want) + 1e-12 * t);
         }
-        // A probability held below FLT_MIN carries about ten bits here,
-        // and the rest gradient is as good as their quotient: 2e-3 in the
-        // band, the kernels' 1e-4 everywhere else.
-        const double want = exact.d[c];
-        const double tol = (band && !member ? 2e-3 : 1e-4) * std::fabs(want);
-        const bool wrong =
-            std::isfinite(d) && !(std::fabs(d - want) <= tol + 1e-12);
-        off += wrong;
-        top_off += member && wrong;
-      }
-      const float loss = side[f.loss_at];
-      if (top_bad != 0) ADD_FAILURE(who + ": a top-k gradient is not finite");
-      // A kept class's entry, scale * (q_c - p_j), does not pass through
-      // q_R: it holds its value whether the bucket is held or lost.
-      if (top_off != 0)
-        ADD_FAILURE(who + ": " + std::to_string(top_off) +
-                    " top-k gradient entries off the f64 reference");
-      if (held[which]) {
-        if (!std::isfinite(loss) || rest_bad != 0)
-          ADD_FAILURE(who + ": holds the bucket, loss " + std::to_string(loss) +
-                      ", " + std::to_string(rest_bad) +
-                      " rest gradients not finite");
         if (off != 0)
           ADD_FAILURE(who + ": " + std::to_string(off) +
                       " gradient entries off the f64 reference");
-        const double rel = band ? 1e-4 : 1e-5;
-        if (!(std::fabs(loss - exact.loss) <= rel * exact.loss))
-          ADD_FAILURE(who + ": loss " + std::to_string(loss) + " f64 " +
-                      std::to_string(exact.loss));
-      } else if (!(std::isinf(loss) && loss > 0.0f) ||
-                 rest_nans != size_t{f.c - f.k}) {
-        ADD_FAILURE(who + ": lost the bucket, loss " + std::to_string(loss) +
-                    ", " + std::to_string(rest_nans) + " rest gradients NaN");
+        const double want_held = q_rest < 0x1p-80 ? 0x1p-81 : q_rest;
+        if (!(std::fabs(held / want_held - 1.0) <= 1e-4))
+          ADD_FAILURE(who + ": a stored rest mass of " +
+                      std::to_string(std::log2(held)) + " bits");
       }
-    }
-    EXPECT_EQ(held[0], rung.cpu_holds);
-    if (!band) EXPECT_EQ(held[1], rung.gpu_holds == 1);
-    if (rung.gpu_holds == 1) {
-      const double excess =
-          std::max(CtxKlGradExcessVsCpu(f, *twin),
-                   CtxKlGradExcess(f, twin->gpu.data() + f.d_at, exact.d.data(),
-                                   exact.q.data()));
+      const double excess = CtxKlGradExcess(f, twin->gpu.data() + f.d_at,
+                                            exact.d.data(), exact.q.data());
       if (!(excess <= 1.0))
         ADD_FAILURE(label + ": dlogits " + std::to_string(excess) +
                     "x the bound");
-    } else if (band) {
-      std::printf("  %s: metal %s the rest bucket the CPU holds\n",
-                  label.c_str(), held[1] ? "holds" : "loses");
     }
-  }
 }
 
 /// `f` over a language model's logits: a bulk of N(0, 3) and one class 20

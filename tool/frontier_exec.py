@@ -1882,6 +1882,10 @@ def _softmax(x, t):
 
 
 PROB_FLOOR = 1e-12  # kernels::kPickedProbFloor
+# The ctx-kl rest bucket's floor: a rest mass below the first is taken in the
+# log domain, and the row's rest classes stored in shape at the second.
+CTX_KL_REST_FLOOR = 2.0 ** -80  # kernels::kCtxKlRestFloor
+CTX_KL_REST_HELD = 2.0 ** -81   # kernels::kCtxKlRestHeld
 
 
 def _log_probs(x, logits, probs):
@@ -2187,19 +2191,22 @@ def ctx_kl_forward(x, logits, ids, probs, rest, temperature, scale,
 
     `stored_rest` is the instruction's rule for the rest mass q_R (opcode
     59 passes it): the sum over the rest's classes of the q the instruction
-    STORES — f32 — as the kernel and the backward take it, so a rest bucket
-    that underflows whole in f32 against r > 0 is a +inf loss here as on
-    the device, though this backend's own precision could still hold it.
-    Without it q_R is summed at the backend's precision: the mathematics,
-    for the reference tests. (log q_j of a kept id is from the logits either
-    way and has no such floor.)"""
+    STORES — f32 — as the kernel and the backward take it. Without it q_R
+    is summed at the backend's precision: the mathematics, for the
+    reference tests. Either way a q_R below CTX_KL_REST_FLOOR is taken in
+    the log domain, as the kernels take it — the rest's own log-sum-exp less
+    the row's — and q returned with that row's rest classes in shape at mass
+    CTX_KL_REST_HELD, so the backward divides by what it can hold. (log q_j
+    of a kept id is from the logits either way and has no such floor.)"""
     n, c = logits.shape
     member_h, teacher_h = _soft_dense(x.np, ids, probs, c)
     member, teacher = x.host(member_h), x.host(teacher_h)
     r = x.host(x.np.asarray(rest, x.np.float64))
     z = logits / temperature
-    shifted = z - x.max(z, -1)
-    logq = shifted - x.log(x.sum(x.exp(shifted), -1, keepdims=True))
+    row_max = x.max(z, -1)
+    shifted = z - row_max
+    log_sum = x.log(x.sum(x.exp(shifted), -1, keepdims=True))
+    logq = shifted - log_sum
     q = x.exp(logq)
     if stored_rest:
         stored = x.np.asarray(x.to_numpy(q), x.np.float32).astype(
@@ -2221,10 +2228,40 @@ def ctx_kl_forward(x, logits, ids, probs, rest, temperature, scale,
     ones, zeros = x.host(hnp.ones(n)), x.host(hnp.zeros(n))
     top = x.sum(x.where(held, teacher * (
         x.log(x.where(held, teacher, ones_nc)) - logq), zeros_nc), -1)
-    tail = x.where(spill, r * (x.log(x.where(spill, r, ones)) -
-                               x.log(x.where(spill, q_rest, ones))), zeros)
+    # The rest bucket: logged from q_R above the floor, in the log domain
+    # below it (a NaN q_R is not below it, as in the kernels). With k = C
+    # there is no rest class, and r is 0.
+    if ids.shape[-1] < c:
+        low = spill & (q_rest < CTX_KL_REST_FLOOR)
+        log_low, q_low = _rest_in_log_domain(x, z, member, row_max, log_sum)
+        log_q_rest = x.where(low, log_low, x.log(
+            x.where(spill & ~low, q_rest, ones)))
+        q = x.where(low.reshape((n, 1)) & (member <= 0.0), q_low, q)
+    else:
+        log_q_rest = x.log(x.where(spill, q_rest, ones))
+    tail = x.where(spill, r * (x.log(x.where(spill, r, ones)) - log_q_rest),
+                   zeros)
     brackets = top + tail
     return (scale * x.sum(brackets, 0) / n).reshape((1,)), q, brackets
+
+
+def _rest_in_log_domain(x, z, member, row_max, log_sum):
+    """(log q_R [N], the rest classes' q at mass CTX_KL_REST_HELD [N, C]) of
+    rows of z = logits / T, over the classes `member` does not mark — the
+    kernels' RestSoftmax / ctx_hold_rest. A rest of -inf logits holds no
+    mass to share out: log q_R is -inf and its q stays 0."""
+    hnp, (n, c) = x.np, z.shape
+    outside = member <= 0.0
+    zeros, far = x.host(hnp.zeros((n, c))), x.host(hnp.full((n, c), -hnp.inf))
+    rest_max = x.max(x.where(outside, z, far), -1)
+    some = rest_max > -hnp.inf
+    e = x.where(outside & some, x.exp(z - x.where(some, rest_max,
+                                                  x.host(hnp.zeros((n, 1))))),
+                zeros)
+    rest_sum = x.where(some, x.sum(e, -1, keepdims=True),
+                       x.host(hnp.ones((n, 1))))
+    log_q_rest = (rest_max - row_max) + (x.log(rest_sum) - log_sum)
+    return log_q_rest.reshape((n,)), CTX_KL_REST_HELD * (e / rest_sum)
 
 
 def ctx_kl_backward(x, q, ids, probs, rest, temperature, scale, seed):
@@ -3038,37 +3075,23 @@ class Executor:
         return self.mem.loss() * real, real
 
     def _ctx_kl_row_loss(self, tail, real):
-        """The ctx-kl rows' losses, each scored as the forward scores it:
-        log q_j = z_j / T - lse from the row's LOGITS in float64 (not the
-        log of the stored f32 q, which underflows to 0 at a small T while
-        p_j > 0 and the forward's loss is finite), q_R the float64 sum of
-        the stored q over the row's rest classes, the bracket times the
-        plan's f32 scale word."""
+        """The real rows' losses, each scored exactly as the forward scores
+        it, because the forward scores it: its own brackets over those rows'
+        logits and teachers (ctx_kl_forward, in float64), times the plan's
+        f32 scale word. So a kept id, or a whole rest bucket, that f32 q
+        cannot hold keeps its finite loss here too."""
         np = self.mem.np
-        _, q_ref, soft_ref, (c, k, t, scale), logits_ref = tail
+        _, _, soft_ref, (c, k, t, scale), logits_ref = tail
         n = self.plan.batch
-        q = np.asarray(self.x.to_numpy(self.mem.read(q_ref, (n, c))),
-                       np.float64)
-        z = np.asarray(self.x.to_numpy(self.mem.read(logits_ref, (n, c))),
-                       np.float64) / t
-        ids, probs, rest = soft_block(self.mem, soft_ref, n, k)
-        total = 0.0
+        logits = np.asarray(self.x.to_numpy(self.mem.read(logits_ref, (n, c))),
+                            np.float64)[:real]
+        ids, probs, rest = (a[:real]
+                            for a in soft_block(self.mem, soft_ref, n, k))
         with np.errstate(divide="ignore", invalid="ignore"):
-            for r in range(real):
-                top = float(z[r].max())
-                lse = top + math.log(float(np.exp(z[r] - top).sum()))
-                p = probs[r].astype(np.float64)
-                held = ~(p <= 0)  # the kernel's skip: a NaN is not skipped
-                bracket = float(np.sum(p[held] * (
-                    np.log(p[held]) - (z[r, ids[r][held]] - lse))))
-                if not rest[r] <= 0:
-                    others = np.ones(c, bool)
-                    others[ids[r]] = False
-                    bracket += float(rest[r]) * (
-                        math.log(float(rest[r])) -
-                        float(np.log(q[r][others].sum())))
-                total += scale * bracket
-        return total
+            _, _, brackets = ctx_kl_forward(NumpyBackend("float64"), logits,
+                                            ids, probs, rest, t, scale,
+                                            stored_rest=True)
+        return scale * float(brackets.sum())
 
     def evaluate(self, corpus):
         """Eval-program loss over one pass in compiled-batch chunks, as the

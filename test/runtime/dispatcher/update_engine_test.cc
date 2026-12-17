@@ -1885,6 +1885,120 @@ TEST(UpdateEngineTrain, ACtxKlPlanIsBitwiseInvariantAcrossThreadCounts) {
   }
 }
 
+TEST(UpdateEngineTrain, ARestBucketF32CannotHoldTrainsAtAnyThreadCount) {
+  // The regime a cold temperature reaches, through the engine: the teacher
+  // keeps the student's own three likeliest classes and puts 5/8 of its
+  // mass on the rest, whose share of the student at T = 0.002 is far below
+  // what f32 holds. Such a row used to score +inf, which the engine refuses.
+  // It trains, finite; the held mass is 2^-81 in the arena; a ragged
+  // held-out set's tail scores a record as its copies' forward does; and
+  // the curve, the persistent bytes and the score are those of one thread.
+  const int64_t vocab = 257, records = 16, batch = records * kCtxSeq;
+  const uint32_t k = 3;
+  const float T = 0.002f;
+  const size_t C = static_cast<size_t>(vocab);
+  const SmfModel model =
+      seeml::testing::MakeTinyTokenDecoder(vocab, 8, 2, kCtxSeq, 12, 69);
+  const std::vector<uint8_t> plan = CompileCtxKl(model, batch, k, T);
+  ASSERT_FALSE(plan.empty());
+  const UpdateInstruction fwd = EvalCtxKlForward(plan);
+  ASSERT_EQ(fwd.opcode, static_cast<uint16_t>(OpCode::kCtxKlFwd));
+  SoftRecords soft = MakeSoftRecords(records, vocab, k, T, 70);
+  {
+    // The logits of the 16 records, one batch: the teacher does not move
+    // them.
+    UpdateEngine probe;
+    ASSERT_OK(probe.LoadFromMemory(plan.data(), plan.size()));
+    ASSERT_OK_AND_ASSIGN(Dataset all, soft.Pick(soft.All()));
+    ASSERT_OK(probe.Evaluate(all));
+    const auto* logits =
+        reinterpret_cast<const float*>(probe.arena() + RefOffset(fwd.in[0]));
+    for (size_t row = 0; row < static_cast<size_t>(batch); ++row) {
+      const float* z = logits + row * C;
+      std::vector<int32_t> order(C);
+      for (size_t c = 0; c < C; ++c) order[c] = static_cast<int32_t>(c);
+      std::partial_sort(order.begin(), order.begin() + k, order.end(),
+                        [&](int32_t a, int32_t b) { return z[a] > z[b]; });
+      std::sort(order.begin(), order.begin() + k);  // canonical: equal p
+      for (uint32_t j = 0; j < k; ++j) {
+        soft.ids[row * k + j] = order[j];
+        soft.probs[row * k + j] = 0.125f;
+      }
+      soft.rest[row] = 0.625f;
+    }
+  }
+  // Rows of the arena's q whose rest classes hold the stand-in mass.
+  const auto held_rows = [&](UpdateEngine& engine) {
+    const auto* q =
+        reinterpret_cast<const float*>(engine.arena() + RefOffset(fwd.in[3]));
+    size_t rows = 0;
+    for (size_t row = 0; row < static_cast<size_t>(batch); ++row) {
+      const int32_t* ids = soft.ids.data() + row * k;
+      double rest = 0.0;
+      for (size_t c = 0; c < C; ++c)
+        if (std::find(ids, ids + k, static_cast<int32_t>(c)) == ids + k)
+          rest += q[row * C + c];
+      rows += std::fabs(rest / 0x1p-81 - 1.0) < 1e-5;
+    }
+    return rows;
+  };
+  struct Run {
+    std::vector<float> curve;
+    std::vector<uint8_t> persistent;
+    float held_loss = 0.0f, forward = 0.0f, tail = 0.0f;
+    size_t held = 0;
+  };
+  const auto run = [&](size_t threads, Run* out) {
+    SetParallelThreadCount(threads);
+    UpdateEngine engine;
+    ASSERT_OK(engine.LoadFromMemory(plan.data(), plan.size()));
+    auto data = soft.Pick(soft.All());
+    ASSERT_OK(data);
+    TrainOptions options = Quiet();
+    options.record_loss_curve = true;
+    auto report = engine.Train(*data, 4, options);
+    ASSERT_OK(report);
+    out->curve = report->loss_curve;
+    out->persistent.assign(engine.arena(),
+                           engine.arena() + engine.header().persistent_size);
+    auto all = engine.Evaluate(*data);
+    ASSERT_OK(all);
+    out->held_loss = *all;
+    out->held = held_rows(engine);
+    auto copies = soft.Pick(std::vector<uint64_t>(records, 5));
+    ASSERT_OK(copies);
+    auto forward = engine.Evaluate(*copies);
+    ASSERT_OK(forward);
+    out->forward = *forward;
+    auto alone = soft.Pick({5});
+    ASSERT_OK(alone);
+    auto tail = engine.Evaluate(*alone);
+    ASSERT_OK(tail);
+    out->tail = *tail;
+  };
+  Run one, three, wide;
+  run(1, &one);
+  run(3, &three);
+  run(0, &wide);
+  SetParallelThreadCount(0);
+  ASSERT_EQ(one.curve.size(), 4u);
+  for (float loss : one.curve) EXPECT_TRUE(std::isfinite(loss) && loss > 0.0f);
+  EXPECT_TRUE(std::isfinite(one.held_loss) && one.held_loss > 0.0f);
+  EXPECT_GT(one.held, static_cast<size_t>(batch) / 2);
+  EXPECT_NEAR(one.tail, one.forward, 1e-6f * one.forward);
+  for (const Run* r : {&three, &wide}) {
+    ASSERT_EQ(r->curve.size(), one.curve.size());
+    EXPECT_EQ(std::memcmp(r->curve.data(), one.curve.data(),
+                          one.curve.size() * sizeof(float)),
+              0);
+    EXPECT_TRUE(r->persistent == one.persistent);
+    EXPECT_EQ(std::bit_cast<uint32_t>(r->held_loss),
+              std::bit_cast<uint32_t>(one.held_loss));
+    EXPECT_EQ(std::bit_cast<uint32_t>(r->tail),
+              std::bit_cast<uint32_t>(one.tail));
+  }
+}
+
 /// `plan` with operand `in[slot]` of its eval program's `opcode`
 /// instruction re-pointed at `ref`, bound to a source model of hash
 /// `source_hash`, and resealed: the loader's own rules decide it.

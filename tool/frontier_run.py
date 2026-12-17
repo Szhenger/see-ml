@@ -196,11 +196,9 @@ def soft_bucket_kl(torch, logits, ids, probs, rest, temperature):
     its backward makes falls on scattered entries only, which pass no
     gradient to the logits. The mean over rows is the plan's loss.
 
-    Where the two differ, by construction: the device sums q_R from the
-    f32 q it stores, so a rest bucket whose every class underflows f32
-    against r > 0 is a +inf loss there (a refused step), while this
-    log-domain q_R stays finite. The objective is the same; only that
-    failure set is not — a twin compares steps both sides can take."""
+    The device takes q_R in the log domain only where the f32 q it stores
+    cannot hold it (a rest mass below 2^-80; kernels::kCtxKlRestFloor), and
+    from that sum elsewhere: the same objective, finite on the same rows."""
     z = logits / temperature
     lse = torch.logsumexp(z, -1)
     top = (torch.xlogy(probs, probs) -

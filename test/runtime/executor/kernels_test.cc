@@ -605,22 +605,28 @@ CtxKlReference ReferenceCtxKl(const CtxKlCase& c, float T, float scale,
     for (size_t i = 0; i < C; ++i) q[i] = std::exp(x[i] - lse);
     std::vector<bool> in_k(C, false);
     for (size_t j = 0; j < K; ++j) in_k[b.ids[n * K + j]] = true;
-    double q_rest = 0.0;
+    // The rest bucket by its own log-sum-exp: log q_R = rest_lse - lse and
+    // q_c / q_R = exp(x_c - rest_lse), exact at any distance below the max.
+    double rest_max = -INFINITY, rest_sum = 0.0;
     for (size_t i = 0; i < C; ++i)
-      if (!in_k[i]) q_rest += q[i];
+      if (!in_k[i]) rest_max = std::max(rest_max, x[i]);
+    for (size_t i = 0; i < C; ++i)
+      if (!in_k[i]) rest_sum += std::exp(x[i] - rest_max);
+    const double rest_lse = rest_max + std::log(rest_sum);
     double bracket = 0.0;
     for (size_t j = 0; j < K; ++j) {
       const double p = b.probs[n * K + j];
       if (p > 0) bracket += p * (std::log(p) - (x[b.ids[n * K + j]] - lse));
     }
     const double r = b.rest[n];
-    if (r > 0) bracket += r * (std::log(r) - std::log(q_rest));
+    if (r > 0) bracket += r * (std::log(r) - (rest_lse - lse));
     total += bracket;
     const double g =
         static_cast<double>(seed) * scale / (N * static_cast<double>(T));
     for (size_t i = 0; i < C; ++i)
       ref.grad[n * C + i] =
-          g * (q[i] - (r > 0 && !in_k[i] ? r * q[i] / q_rest : 0.0));
+          g *
+          (q[i] - (r > 0 && !in_k[i] ? r * std::exp(x[i] - rest_lse) : 0.0));
     for (size_t j = 0; j < K; ++j)
       ref.grad[n * C + b.ids[n * K + j]] =
           g * (q[b.ids[n * K + j]] - static_cast<double>(b.probs[n * K + j]));
@@ -977,10 +983,66 @@ TEST(CtxKl, ARowWithNoRestMassNeverFormsQR) {
   for (float g : d) EXPECT_TRUE(std::isfinite(g));
 }
 
+TEST(CtxKl, ARestBucketF32CannotHoldIsScoredInTheLogDomain) {
+  // Row 0's rest classes sit `gap` below its top-k in z / T (z spread by
+  // the temperature), row 1 ordinary. Down to a rest mass of 2^-80 (a gap
+  // near 55) the stored q holds it and stays the softmax's own; past that
+  // the row is scored in the log domain, its rest classes stored again in
+  // shape at 2^-81. At every gap and temperature: loss and gradient finite
+  // and the f64 reference's, the row's gradient sums to 0, and the eval
+  // tail, which reads the stored q, reads the forward's loss bit for bit.
+  const size_t N = 2, C = 40, K = 3;
+  for (const float T : {1.0f, 0.25f, 0.05f})
+    for (const float gap : {20.0f, 50.0f, 60.0f, 90.0f, 150.0f, 1e4f}) {
+      const std::string label =
+          "T " + std::to_string(T) + " gap " + std::to_string(gap);
+      CtxKlCase c = MakeCtxKlCase(N, C, K, 123);
+      ASSERT_GT(c.block.rest[0], 0.0f);
+      std::vector<bool> kept(C, false);
+      for (size_t j = 0; j < K; ++j)
+        kept[static_cast<size_t>(c.block.ids[j])] = true;
+      for (size_t i = 0; i < C; ++i)
+        c.logits[i] = T * ((kept[i] ? 0.0f : -gap) + 0.01f * (i % 7));
+      const float scale = T * T, seed = 1.0f;
+      std::vector<float> q(N * C), d(N * C);
+      float loss = 0.0f;
+      k::CtxKlFwd(c.logits.data(), c.soft(), &loss, q.data(), N, C, K, T,
+                  scale);
+      const CtxKlReference ref = ReferenceCtxKl(c, T, scale, seed);
+      if (!(std::fabs(loss - ref.loss) <= 2e-6 * std::fabs(ref.loss)))
+        ADD_FAILURE(label + ": loss " + std::to_string(loss) + ", f64 " +
+                    std::to_string(ref.loss));
+      EXPECT_EQ(static_cast<float>(k::CtxKlRowsLoss(c.logits.data(), q.data(),
+                                                    c.soft(), N, C, K, T) /
+                                   static_cast<double>(N)) *
+                    scale,
+                loss);
+      double held = 0.0;
+      for (size_t i = 0; i < C; ++i)
+        if (!kept[i]) held += q[i];
+      if (gap <= 50.0f) {
+        EXPECT_GT(held, 0x1p-80);
+      } else {
+        EXPECT_NEAR(held / 0x1p-81, 1.0, 1e-6);
+      }
+      k::CtxKlBwd(q.data(), c.soft(), &seed, d.data(), N, C, K, T, scale);
+      double gmax = 0.0, row0 = 0.0;
+      for (double g : ref.grad) gmax = std::max(gmax, std::fabs(g));
+      for (size_t i = 0; i < d.size(); ++i) {
+        if (i < C) row0 += d[i];
+        if (!(std::fabs(d[i] - ref.grad[i]) <= 1e-5 * gmax))
+          ADD_FAILURE(label + ": d[" + std::to_string(i) + "] " +
+                      std::to_string(d[i]) + ", f64 " +
+                      std::to_string(ref.grad[i]));
+      }
+      EXPECT_NEAR(row0, 0.0, 1e-6 * T);
+    }
+}
+
 TEST(CtxKl, NonFiniteValuesPropagate) {
-  // No clamping: a NaN logit is a NaN loss and gradient, and a
-  // row whose rest bucket underflows in the student while the teacher put
-  // mass there is an infinite loss — the gate's to refuse.
+  // No clamping: a NaN logit is a NaN loss. A rest bucket of -inf logits
+  // holds no mass at any precision against a teacher that put some there:
+  // a +inf loss, the gate's to refuse.
   const size_t N = 2, C = 5, K = 2;
   CtxKlCase c = MakeCtxKlCase(N, C, K, 121);
   std::vector<float> q(N * C);
@@ -989,9 +1051,9 @@ TEST(CtxKl, NonFiniteValuesPropagate) {
   k::CtxKlFwd(c.logits.data(), c.soft(), &loss, q.data(), N, C, K, 1.0f, 1.0f);
   EXPECT_TRUE(std::isnan(loss));
   c = MakeCtxKlCase(N, C, K, 122);
-  for (size_t i = 0; i < C; ++i) c.logits[i] = -1e4f;  // row 0's complement ...
-  for (size_t j = 0; j < K; ++j)
-    c.logits[c.block.ids[j]] = 0.0f;  // ... far below
+  for (size_t i = 0; i < C; ++i)
+    c.logits[i] = -std::numeric_limits<float>::infinity();
+  for (size_t j = 0; j < K; ++j) c.logits[c.block.ids[j]] = 0.0f;
   ASSERT_GT(c.block.rest[0], 0.0f);
   k::CtxKlFwd(c.logits.data(), c.soft(), &loss, q.data(), N, C, K, 1.0f, 1.0f);
   EXPECT_TRUE(std::isinf(loss) && loss > 0.0f);

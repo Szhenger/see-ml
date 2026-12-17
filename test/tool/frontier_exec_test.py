@@ -890,6 +890,31 @@ class InterpreterSelfCheck(unittest.TestCase):
         self.assertTrue(math.isfinite(got))
         self.assertLess(abs(got - want) / want, 1e-12)
 
+    def test_the_ctx_kl_tail_scores_a_held_rest_as_the_forward_does(self):
+        """A row whose rest bucket f32 cannot hold keeps a stand-in mass in
+        the stored q (2^-81): the tail must not log it. Row 0's rest sits 40
+        below its kept ids, 800 nats at T = 0.05; over every row the tail is
+        the forward's own total, and over one it is that row's."""
+        t = 0.05
+        logits = np.array([[0.0, 0.1, -40.0, -40.5, -41.0, -42.0],
+                           [0.3, -0.2, 0.1, 0.4, -0.1, 0.0],
+                           [9.0, 8.0, 0.0, 0.0, 0.0, 0.0]], np.float32)
+        ids = np.array([[0, 1], [3, 1], [1, 0]])
+        probs = np.array([[0.5, 0.3], [0.6, 0.1], [0.7, 0.3]])
+        rest = np.array([0.2, 0.3, 0.0])
+        ex = self.ctx_kl_eval(logits, ids, probs, rest, t)
+        q = np.frombuffer(ex.mem.export(), "<f4", 18, 72).reshape(3, 6)
+        self.assertAlmostEqual(q[0, 2:].astype(np.float64).sum() * 2.0 ** 81,
+                               1.0, places=6)
+        tail = ex._eval_tail()
+        self.assertEqual(tail[0], "ctx_kl")
+        everything, rows = ex._real_row_loss(tail, 3)
+        self.assertEqual(rows, 3)
+        self.assertAlmostEqual(everything / 3 / ex.mem.loss(), 1.0, places=6)
+        alone, _ = ex._real_row_loss(tail, 1)
+        self.assertGreater(alone / fx.f32(t * t), 0.2 * 790.0)
+        self.assertLess(alone / fx.f32(t * t), 0.2 * 830.0)
+
     def test_the_ctx_kl_tail_is_named_only_on_the_last_instruction(self):
         """ScanEvalTail names kCtxKl only when the forward closes the eval
         program — the rows are rescored from its logits and its q, which a

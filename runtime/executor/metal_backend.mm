@@ -23,6 +23,7 @@
 
 #include "runtime/executor/kernel_policy.h"
 #include "runtime/executor/metal_kernels.h"
+#include "runtime/executor/update_kernels.h"
 #include "runtime/verifier/plan_validator.h"
 #include "source/parallel/parallel_for.h"
 
@@ -234,9 +235,16 @@ constexpr uint32_t kElementwiseGroup = 256;
 static_assert(kElementwiseGroup % 32 == 0,
               "an elementwise threadgroup is whole simdgroups of 32");
 std::string MetalKernelConstants() {
+  // A float crosses as its bits: no decimal to round, no literal to drift.
+  const auto float_bits = [](float v) {
+    return "as_type<float>(" + std::to_string(std::bit_cast<uint32_t>(v)) +
+           "u)\n";
+  };
   return "#define CTX_KL_MAX_K " + std::to_string(up::kCtxKlMaxK) +
          "u\n#define CTX_KL_ROWS " + std::to_string(kElementwiseGroup / 32) +
-         "u\n";
+         "u\n#define CTX_KL_REST_FLOOR " +
+         float_bits(kernels::kCtxKlRestFloor) + "#define CTX_KL_REST_HELD " +
+         float_bits(kernels::kCtxKlRestHeld);
 }
 constexpr uint32_t kGemmTile = 64;
 constexpr uint32_t kGemmThreads = 128;  // 4 simdgroups of 32

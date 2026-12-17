@@ -60,16 +60,18 @@ struct CtxKlVector {
   /// the two operands. Off the kept classes the entry is scale * q_c *
   /// (1 - r / q_R), which cancels as the student's rest share nears the
   /// teacher's and is only as good as q_R: 1e-4 of the entry and 1e-5 of
-  /// its two terms. (That second allowance was first given to every class,
-  /// which left a kept class unheld wherever r / q_R is large — the
-  /// confident-student cases; review 2026-12-15.)
+  /// its two terms, and r * 2^-45 for what the stored q resolves — a class
+  /// below that share of the rest may be stored as 0 at the smallest mass
+  /// the kernels keep (2^-81 over f32's least normal, 2^-126). Neither
+  /// allowance reaches a kept class: there r / q_R is no part of the entry,
+  /// and where it is large the bound would hold nothing.
   double GradientBound(const std::vector<double>& q, uint32_t i,
                        double scale) const {
     const double entry = 1e-4 * std::fabs(scale * g[i]) + 1e-30;
     const uint32_t j = SlotOf(i);
     if (j < k) return entry + 2e-6 * scale * (q[i] + double{probs[j]});
     const double ratio = rest > 0.0f ? double{rest} / q_rest : 0.0;
-    return entry + 1e-5 * scale * q[i] * (1.0 + ratio);
+    return entry + 1e-5 * scale * q[i] * (1.0 + ratio) + scale * rest * 0x1p-45;
   }
 };
 
