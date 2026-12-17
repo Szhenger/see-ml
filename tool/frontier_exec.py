@@ -424,10 +424,13 @@ def header_enum_violation(h):
 class Plan:
     """A parsed .seeu blob: the header as attributes, the four instruction
     streams, and the byte sections. The device's load contract is checked
-    here (header_violation, header_enum_violation) because nothing
-    downstream re-checks it — this is a build-host tool, but it must
-    neither index outside a file someone handed it nor run a plan the
-    device would refuse."""
+    here — every rule that the header and an instruction's own words decide
+    — because nothing downstream re-checks it: this is a build-host tool,
+    but it must neither index outside a file someone handed it nor run a
+    plan the device would refuse. What an operand's extent decides is held
+    as the bytes are touched (SlotMemory._check, _check_write): the
+    validator's per-opcode extents, and its rule that an instruction's
+    operands do not overlap, have no second copy here."""
 
     def __init__(self, blob, path="<memory>"):
         self.path, self.blob = path, blob
@@ -457,6 +460,7 @@ class Plan:
         self.soft_classes, self.soft_temperature_bits = \
             self._scan_soft_teacher()
         self._check_soft_block_is_staged()
+        self._check_executor_contract()
         # v18 / v20: the instructions a certified relaxed kernel may run —
         # all of them, and the frozen-weight GEMMs among them.
         relaxed = [i for name in ("train", "step") for i in self.sections[name]
@@ -622,6 +626,111 @@ class Plan:
                 f"{self.path}: plan stages the soft teacher block "
                 "(label_kind 3) but its train and eval programs do not both "
                 "carry a ctx_kl")
+
+    # What an opcode's flags word may carry (the validator's FlagsOk): the
+    # bits, the plan version that defined them, the opcodes they are for.
+    _FLAG_RULES = (
+        (formats.FLAG_EPILOGUE_BIAS, 5, (1, 43)),
+        (formats.FLAG_EPILOGUE_ACT_MASK, 5, (1, 29, 43)),
+        (formats.FLAG_GEMM_ADDEND, 14, (1, 2, 3)),
+        (formats.FLAG_Q8_COL_SCALE, 17, (29, 30)),
+        (FLAG_RELAXED, 18, RELAXED_GEMM_OPCODES),
+        (FLAG_RELAXED, 20, RELAXED_ATTENTION_OPCODES),
+        (FLAG_RELAXED, formats.SEEU_TILED_SEGMENT_MASK_VERSION, (57,)))
+
+    def _check_flags(self, ins, where):
+        """Every set bit is one this opcode defines in this plan's version:
+        an interpreter applies, or ignores, the word without asking."""
+        allowed = 0
+        for bits, version, opcodes in self._FLAG_RULES:
+            if self.version >= version and ins.opcode in opcodes:
+                allowed |= bits
+        if ins.flags & ~allowed:
+            raise PlanError(f"{where}: unknown or misplaced instruction flags "
+                            f"{ins.flags} (opcode {ins.opcode})")
+        if ins.flags & formats.FLAG_GEMM_ADDEND and ins.flags & (
+                formats.FLAG_EPILOGUE_BIAS | formats.FLAG_EPILOGUE_ACT_MASK):
+            raise PlanError(f"{where}: GEMM addend combined with a bias / "
+                            "activation epilogue")
+
+    def _check_staged_reads(self, ins, where):
+        """A cross-entropy indexes its rows with raw labels and a gather its
+        table with raw token ids. What is proven of either — every id below
+        the width it indexes — is proven of the staged slot's rows alone, so
+        that is the operand, its rows are the batch, and the plan declares
+        what it stages (contract.cc, SoftmaxLabelsAreStaged and
+        EmbeddingTokensAreStaged). Any other operand reads bytes nothing
+        checked: under --loss xent+ctx-kl, the teacher's ids as labels."""
+        why = None
+        if ins.opcode in (11, 12, 51, 52):
+            masked = bool(self.data_flags & formats.DATA_FLAG_MASKED_LOSS)
+            if ins.opcode in (51, 52) and not masked:
+                why = ("masked cross-entropy in a plan without the "
+                       "masked-loss flag")
+            elif ins.opcode in (11, 12) and masked:
+                why = ("plain cross-entropy in a plan that carries the "
+                       "masked-loss flag")
+            elif self.label_kind not in (1, LABEL_KIND_SOFT_TEACHER):
+                why = "softmax cross-entropy in a plan without class labels"
+            elif ins.src[1] != self.label_ref:
+                why = "softmax labels are not the plan's staged label slot"
+            elif ins.out[0] != self.batch:
+                why = "softmax row count disagrees with the plan batch"
+        elif ins.opcode == 41:
+            if self.input_kind != 1:
+                why = "embedding gather in a plan without token input"
+            elif ins.src[0] != self.input_ref:
+                why = "embedding tokens are not the plan's staged input slot"
+            elif ins.out[0] != self.batch:
+                why = "embedding row count disagrees with the plan batch"
+        if why:
+            raise PlanError(f"{where}: {why}")
+
+    def _check_executor_contract(self):
+        """The executor contract (runtime/loader/contract.cc) and the
+        loader's scans over the programs (plan_loader.cc), in their words:
+        the flags, what a data-dependent read may read, where a relaxed
+        instruction or an optimizer step may stand, the one softmax width
+        the labels are bounded by, and a token plan's geometry."""
+        widths, opcodes = set(), set()
+        for name in SECTIONS:
+            for index, ins in enumerate(self.sections[name]):
+                where = f"{self.path}: {name} #{index}"
+                opcodes.add(ins.opcode)
+                if ins.opcode in (11, 51):
+                    widths.add(ins.out[1])
+                self._check_flags(ins, where)
+                self._check_staged_reads(ins, where)
+                if name in ("eval", "merge"):  # these score or merge
+                    if ins.flags & FLAG_RELAXED:
+                        raise PlanError(f"{where}: a relaxed instruction "
+                                        "outside the train / step programs "
+                                        f"(opcode {ins.opcode})")
+                    if ins.opcode in (17, 18, 58):
+                        raise PlanError(f"{where}: an optimizer step outside "
+                                        "the train / step programs (opcode "
+                                        f"{ins.opcode})")
+        why = None
+        if len(widths) > 1:
+            why = "plan softmax class widths disagree across programs"
+        elif self.label_kind == 1 and not widths:
+            why = ("class-label plan carries no softmax cross-entropy — its "
+                   "labels could never be validated")
+        elif (self.data_flags & formats.DATA_FLAG_MASKED_LOSS
+              and not opcodes & {51, 52}):
+            why = ("plan carries the masked-loss flag but no masked "
+                   "cross-entropy")
+        elif self.input_kind > 1:
+            why = f"unknown plan input kind {self.input_kind}"
+        elif self.input_kind == 1 and not self.vocab():
+            why = ("token plan carries no embedding — its token ids could "
+                   "never be validated")
+        elif self.input_kind == 1 and (not self.seq_len or
+                                       self.batch % self.seq_len):
+            why = ("token plan sequence length must be nonzero and divide "
+                   "the batch")
+        if why:
+            raise PlanError(f"{self.path}: {why}")
 
     def _scan_soft_teacher(self):
         """The loader's scan (A2): every 59/60 of every program names one
@@ -921,6 +1030,18 @@ class Corpus:
                 raise PlanError(f"{path}: a loss mask needs token records")
             if version >= 4:
                 self._soft_header(path, flags, reserved0, reserved1)
+        why = None
+        if not self.num_samples or not self.input_dim:
+            why = "empty dataset"
+        elif self.input_kind > 1 or (version < 2 and self.input_kind):
+            why = "unknown input kind"
+        elif self.input_kind == 1 and (self.label_kind != 1 or self.label_dim):
+            why = ("token corpora derive next-token class labels (label_kind "
+                   "1, label_dim 0)")
+        elif self.label_kind == 2 and not self.label_dim:
+            why = "label dim out of range"
+        if why:
+            raise PlanError(f"{path}: {why}")
         self.masked = bool(flags & formats.SDS_FLAG_MASKED)
         self._raw, self.content_hash, self.split_hash = raw, None, 0
         n, d = self.num_samples, self.input_dim

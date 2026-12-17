@@ -77,10 +77,13 @@
 // every operand it proved written — with one row per opcode, ascending. An
 // operand an instruction both reads and writes (an accumulating GEMM's C,
 // an optimizer step's parameter) counts once, as written. Traffic is the
-// volume a step must move, not the passes a kernel makes over it: it bounds
-// the bandwidth-bound opcodes (losses, adapters, elementwise) the way FLOPs
-// bound the GEMMs. (2026-12-14: a wall-clock ratio on this host moves 30 %
-// with the GPU's power cap; this number cannot.)
+// extents the validator proved, not the passes a kernel makes over them: it
+// bounds from above what the bandwidth-bound opcodes (losses, adapters,
+// elementwise) move, the way FLOPs bound the GEMMs. Two opcodes read less
+// than their extents: embed.fwd is billed its whole table and reads a row a
+// token, and attn.dv.tiled, whose words are the tiled family's, is billed v
+// and does not read it. (2026-12-14: a wall-clock ratio on this host moves
+// 30 % with the GPU's power cap; this number cannot.)
 //
 // The extents come from DescribeInstruction — the bounds proof itself — so
 // the trace can never claim less than the instruction was allowed to write.
@@ -131,6 +134,7 @@
 #include <vector>
 
 #include "runtime/loader/contract.h"
+#include "runtime/loader/plan_loader.h"
 #include "runtime/executor/backend.h"
 #include "runtime/storage/durable_io.h"
 #include "runtime/verifier/plan_validator.h"
@@ -436,12 +440,16 @@ struct Program {
   std::vector<rt::InstructionExtents> extents;  // what each may write
 };
 
-/// Verifies the plan as the engine's loader would (magic, version window,
-/// self-hash, section bounds) and validates every instruction of `section`
-/// before any of them runs. Returns an error message, or empty.
+/// Loads the plan as the engine does — by the engine's own loader
+/// (runtime/loader/plan_loader.cc): the seal, the header and metadata, the
+/// executor contract over every program, the scans over them together — so
+/// a plan the device would refuse never prices or diffs here as if it ran.
+/// `out` is `section`'s instructions with the extents each was proven to
+/// touch. Returns an error message, or empty.
 std::string LoadProgram(const std::vector<uint8_t>& plan,
                         const std::string& section,
                         rt::RelaxedPlanPermit permit, Program* out) {
+  // What is no plan of this build at all, in this tool's own words.
   if (plan.size() < sizeof(up::PlanHeader)) return "plan is truncated";
   up::PlanHeader& h = out->header;
   std::memcpy(&h, plan.data(), sizeof(h));
@@ -451,59 +459,26 @@ std::string LoadProgram(const std::vector<uint8_t>& plan,
   if (up::PlanSelfHash(plan.data(), plan.size(),
                        offsetof(up::PlanHeader, plan_hash)) != h.plan_hash)
     return "plan integrity check failed (plan_hash)";
-  // The engine's contracts, as the engine runs them (CR2 #143 F58): the
-  // header's sections, arena relations, slots and hyperparameters, then
-  // every instruction of every program — the staged slots unwritten, the
-  // softmax and gather provenance, the column scales, the emit table. A
-  // plan the device would refuse must not price or diff here as if it
-  // ran. (The Python plane cannot re-seal a plan, so this refusal has no
-  // Python test; the engine's own tests prove the contracts.)
-  if (auto r = rt::VerifyPlanContract(h, plan.size()); !r) return r.error();
-  {
-    auto decode = [&](uint64_t off, uint64_t count, auto& out) {
-      out.resize(static_cast<size_t>(count));
-      if (count)
-        std::memcpy(out.data(), plan.data() + off,
-                    static_cast<size_t>(count) * sizeof(out[0]));
-    };
-    std::vector<up::UpdateInstruction> train, merge, eval, step;
-    std::vector<up::EmitEntry> emit;
-    decode(h.train_instr_offset, h.train_instr_count, train);
-    decode(h.merge_instr_offset, h.merge_instr_count, merge);
-    decode(h.eval_instr_offset, h.eval_instr_count, eval);
-    decode(h.step_instr_offset, h.step_instr_count, step);
-    decode(h.emit_table_offset, h.emit_count, emit);
-    if (auto r = rt::VerifyExecutorContract(
-            train, merge, eval, step, emit,
-            std::span<const uint8_t>(plan.data() + h.rodata_offset,
-                                     h.rodata_size),
-            h);
-        !r)
-      return r.error();
-    // The device's relaxed rule (F2 #206), under the probe's own permit:
-    // none, or the measurement permission --relaxed-for-measurement names.
-    if (auto r = rt::VerifyRelaxedPermit(h, train, merge, eval, step, permit);
-        !r)
-      return r.error() +
-             " (seeml-plan-probe measures an uncertified "
-             "relaxed plan only under --relaxed-for-measurement)";
-  }
+  auto decoded =
+      rt::DecodePlan(plan.data(), plan.size(),
+                     rt::RelaxedPlanPermit::UncertifiedForMeasurement());
+  if (!decoded) return decoded.error();
+  // The device's relaxed rule (F2 #206), under the probe's own permit:
+  // none, or the measurement permission --relaxed-for-measurement names.
+  if (auto r = rt::VerifyRelaxedPermit(decoded->header, decoded->train,
+                                       decoded->merge, decoded->eval,
+                                       decoded->step, permit);
+      !r)
+    return r.error() +
+           " (seeml-plan-probe measures an uncertified "
+           "relaxed plan only under --relaxed-for-measurement)";
 
-  uint64_t off = h.train_instr_offset, count = h.train_instr_count;
-  if (section == "eval") off = h.eval_instr_offset, count = h.eval_instr_count;
-  if (section == "merge")
-    off = h.merge_instr_offset, count = h.merge_instr_count;
-  if (section == "step") off = h.step_instr_offset, count = h.step_instr_count;
-  uint64_t bytes = 0;
-  if (!rt::MulOk(count, sizeof(up::UpdateInstruction), &bytes) ||
-      !rt::RangeOk(off, bytes, plan.size()) ||
-      !rt::RangeOk(h.rodata_offset, h.rodata_size, plan.size()))
-    return "a plan section lies outside the file";
-  out->instructions.resize(static_cast<size_t>(count));
-  if (count) std::memcpy(out->instructions.data(), plan.data() + off, bytes);
-
-  // The executor contract above decided, program by program, where a
-  // source ref may stand; this pass only recovers the extents it proved.
+  out->instructions = std::move(section == "eval"    ? decoded->eval
+                                : section == "merge" ? decoded->merge
+                                : section == "step"  ? decoded->step
+                                                     : decoded->train);
+  // The contract decided, program by program, where a source ref may
+  // stand; this pass only recovers the extents it proved.
   out->extents.reserve(out->instructions.size());
   for (size_t i = 0; i < out->instructions.size(); ++i) {
     auto e = rt::DescribeInstruction(out->instructions[i], h.arena_size,

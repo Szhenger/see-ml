@@ -22,8 +22,12 @@ one of them. The clock cannot say that. The cost says it in a second.)
 
 What the numbers bound. FLOPs bound the GEMM-bound part of a step; traffic
 bounds the bandwidth-bound part (losses, elementwise maps, optimizer
-steps): the bytes a step must move, not the passes a kernel makes over
-them. Neither is a time. A change that lowers a cost and not the clock has
+steps) from above: the bytes its operands span, not the passes a kernel
+makes over them. Two opcodes read less than they span, so a plan that has
+more of either is billed more than it moves: embed.fwd its whole table,
+whatever the batch (113 MB at SmolLM-135M's 49,152 by 576, a gather;
+--remat on runs it again), and attn.dv.tiled a v it never reads. Neither
+number is a time. A change that lowers a cost and not the clock has
 found work that was free; a change that moves the clock and not a cost has
 changed a kernel, not the plan.
 
