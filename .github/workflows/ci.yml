@@ -165,7 +165,10 @@ jobs:
         run: |
           grep -E '^\[  SKIPPED \] [A-Za-z0-9_]+\.[A-Za-z0-9_]+: ' suites.log > skips.log || true
           cat skips.log
-          if grep -v 'no Metal 4 tensor-op library' skips.log | grep -q .; then
+          # One grep over the file, not a pipe into grep -q: that closes the
+          # pipe at its first match, and past a pipe's buffer (64 KB of
+          # skips) the writer's SIGPIPE, under pipefail, read as "none".
+          if grep -qv 'no Metal 4 tensor-op library' skips.log; then
             echo "::error::a test skipped on the macOS runner for a reason other than the missing tensor-op library"
             exit 1
           fi
