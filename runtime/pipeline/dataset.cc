@@ -4,6 +4,7 @@
 #include "runtime/storage/durable_io.h"
 #include "source/contract/split.h"
 #include "source/identity/hash.h"
+#include "source/plan/instruction.h"
 
 #include <algorithm>
 #include <cmath>
@@ -603,9 +604,11 @@ void Dataset::FillBatch(uint64_t batch, float* input_slot, uint8_t* label_slot,
     // r*S.. of every array — ids and probs S*k wide per record, rest S.
     const uint64_t sk = S * soft_k_;
     uint64_t soft_slot = 0;
-    const bool soft = soft_k_ != 0 && label_slot != nullptr &&
-                      MulU64(batch, 8 + 8 * uint64_t{soft_k_}, &soft_slot) &&
-                      soft_slot == label_bytes;
+    const bool soft =
+        soft_k_ != 0 && label_slot != nullptr &&
+        MulU64(batch, seeml::update::CtxKlSoftWords(soft_k_) * sizeof(int32_t),
+               &soft_slot) &&
+        soft_slot == label_bytes;
     uint8_t* const ids_at = soft ? label_slot + 4 * batch : nullptr;
     uint8_t* const probs_at = soft ? ids_at + 4 * batch * soft_k_ : nullptr;
     uint8_t* const rest_at = soft ? probs_at + 4 * batch * soft_k_ : nullptr;

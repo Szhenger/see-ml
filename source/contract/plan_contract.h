@@ -366,31 +366,24 @@ inline constexpr uint32_t kLabelKindSoftTeacher = 3;
     if (corpus.input_dim != header.seq_len)
       return Violation(
           "dataset sequence length does not match the compiled plan");
-    if (header.input_floats != header.batch)
-      return Violation(
-          "token plan input slot does not hold one id per batch row");
     // A token plan takes class labels (next-token ids), those and the
-    // teacher's block, or none at all (distillation). The label cases
-    // stage a slot to check; a dense-label token plan is a nonsense
-    // configuration.
-    if (header.label_kind == 1) {
-      uint64_t batch_label_bytes = 0;
-      if (!MulOk(header.batch, sizeof(int32_t), &batch_label_bytes) ||
-          batch_label_bytes != header.label_bytes)
-        return Violation(
-            "token plan label slot does not hold one id per batch row");
-    } else if (plan_soft) {
-      // One label and k ids, k probabilities and one rest mass per row:
-      // batch * (8 + 8k) bytes, k the corpus teacher's — multiplied, never
-      // divided, so a slot that is not a whole number of rows cannot pass.
+    // teacher's block, or none at all (distillation); a dense-label token
+    // plan is a nonsense configuration. That the input slot holds one id a
+    // batch row, and a class label slot one label, is the plan's own
+    // contract (PlanHeaderViolation); the teacher's block is sized by the
+    // corpus, so it is held here: one label and k ids, k probabilities and
+    // one rest mass a row, k the corpus teacher's — multiplied, never
+    // divided, so a slot that is not a whole number of rows cannot pass.
+    if (plan_soft) {
       uint64_t slot = 0;
-      if (!MulOk(header.batch, 8 + 8 * uint64_t{corpus.soft_k}, &slot) ||
+      if (!MulOk(header.batch, CtxKlSoftWords(corpus.soft_k) * sizeof(int32_t),
+                 &slot) ||
           slot != header.label_bytes)
         return Violation(
             "the dataset's teacher keeps k = " + std::to_string(corpus.soft_k) +
             " ids per position, but the compiled plan's label slot is not "
             "batch x (8 + 8k) bytes for that k");
-    } else if (header.label_kind != 0) {
+    } else if (header.label_kind != 0 && header.label_kind != 1) {
       return Violation(
           "token plans take class labels or none, not dense labels");
     }

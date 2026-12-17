@@ -1159,8 +1159,10 @@ TEST(MetalBackend, SoftmaxCrossEntropyMatchesCpu) {
   };
   // N = 300 exceeds the 257-float scratch the backend starts with: the
   // forward ends its encoder, grows the scratch and reopens, mid-Execute.
-  for (const Shape s :
-       {Shape{4, 49152}, Shape{5, 301}, Shape{64, 1000}, Shape{300, 64}}) {
+  // N = 20,000 exceeds the pages that scratch was given, so one that was not
+  // grown cannot pass on the padding behind it.
+  for (const Shape s : {Shape{4, 49152}, Shape{5, 301}, Shape{64, 1000},
+                        Shape{300, 64}, Shape{20000, 8}}) {
     const size_t nc = size_t{s.n} * s.c;
     size_t off = 0;
     auto slot = [&](size_t n) {

@@ -1755,6 +1755,60 @@ TEST(UpdateEngineEval, ACtxKlPlanTrainsThenScoresARaggedHeldOutSetExactly) {
   EXPECT_NEAR(got, want, 2e-6 * std::max(1.0, want));
 }
 
+TEST(UpdateEngineEval, TheMixedObjectiveCountsNextTokenAccuracy) {
+  // A teacher's block stands beside the labels (label_kind 3), and
+  // xent+ctx-kl keeps the class softmax in its eval program: its accuracy is
+  // the share of the REAL rows (the set is ragged) whose likeliest class is
+  // the next token, counted here from the logits in the arena. A lone
+  // ctx-kl plan stages the same labels and scores no class: it has none.
+  const int64_t vocab = 13, batch = 2 * kCtxSeq;
+  const uint32_t k = 3;
+  const float T = 2.0f;
+  const size_t C = static_cast<size_t>(vocab), width = kCtxSeq + 1;
+  const SmfModel model =
+      seeml::testing::MakeTinyTokenDecoder(vocab, 8, 2, kCtxSeq, 12, 71);
+  SoftRecords held = MakeSoftRecords(3, vocab, k, T, 72);
+  for (const bool mixed : {false, true}) {
+    UpdateConfig c = BaseConfig(batch);
+    c.loss = mixed ? LossKind::kXEntPlusCtxKl : LossKind::kCtxKl;
+    c.soft_k = k;
+    c.temperature = T;
+    ASSERT_OK_AND_ASSIGN(CompiledUpdate compiled,
+                         UpdateCompiler(c).Compile(model));
+    UpdateEngine engine;
+    ASSERT_OK(
+        engine.LoadFromMemory(compiled.plan.data(), compiled.plan.size()));
+    EXPECT_EQ(engine.MeasuresAccuracy(), mixed);
+    const UpdateInstruction fwd = EvalCtxKlForward(compiled.plan);
+    ASSERT_EQ(fwd.opcode, static_cast<uint16_t>(OpCode::kCtxKlFwd));
+    // A record's last token is a label and no input: the first two records
+    // are given the one the model expects, the third another.
+    size_t hits = 0;
+    for (size_t i = 0; i < 3; ++i) {
+      ASSERT_OK_AND_ASSIGN(Dataset copies, held.Pick({i, i}));
+      ASSERT_OK(engine.Evaluate(copies));
+      const auto* logits =
+          reinterpret_cast<const float*>(engine.arena() + RefOffset(fwd.in[0]));
+      for (int64_t s = 0; s < kCtxSeq; ++s) {
+        const float* z = logits + s * C;
+        const auto likeliest =
+            static_cast<int32_t>(std::max_element(z, z + C) - z);
+        int32_t& next = held.tokens[i * width + static_cast<size_t>(s) + 1];
+        if (s + 1 == kCtxSeq)
+          next =
+              i < 2 ? likeliest : (likeliest + 1) % static_cast<int32_t>(vocab);
+        hits += next == likeliest;
+      }
+    }
+    ASSERT_GE(hits, size_t{2});
+    ASSERT_LT(hits, size_t{12});
+    ASSERT_OK_AND_ASSIGN(Dataset all, held.Pick(held.All()));
+    ASSERT_OK_AND_ASSIGN(auto metrics, engine.EvaluateMetrics(all));
+    EXPECT_EQ(metrics.has_accuracy, mixed);
+    if (mixed) EXPECT_NEAR(metrics.accuracy, hits / 12.0, 1e-6);
+  }
+}
+
 TEST(UpdateEngineEval, ACtxKlTailScoresATopKIdTheStudentRuledOutFromItsLogits) {
   // The tail scores from the logits, through the engine: at T = 0.05, with
   // the head's weights

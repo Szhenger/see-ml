@@ -890,6 +890,49 @@ class InterpreterSelfCheck(unittest.TestCase):
         self.assertTrue(math.isfinite(got))
         self.assertLess(abs(got - want) / want, 1e-12)
 
+    def test_the_ctx_kl_tail_takes_any_number_of_rows(self):
+        """The tail scores its rows a few at a time. Over 40 rows, every
+        seventh with a rest bucket f32 cannot hold, the whole is the
+        forward's own total, and any first rows are those rows' sum."""
+        rng = np.random.default_rng(5)
+        n, c, t = 40, 6, 0.05
+        logits = rng.standard_normal((n, c)).astype(np.float32)
+        ids = np.tile([0, 1], (n, 1))
+        logits[::7, 2:] -= 40.0
+        probs, rest = np.tile([0.5, 0.25], (n, 1)), np.full(n, 0.25)
+        ex = self.ctx_kl_eval(logits, ids, probs, rest, t)
+        tail = ex._eval_tail()
+        _, _, rows = fx.ctx_kl_forward(
+            fx.NumpyBackend("float64"), logits.astype(np.float64), ids, probs,
+            rest, fx.f32(t), 1.0)
+        for real in (1, 15, 16, 17, 33, n):
+            got, counted = ex._real_row_loss(tail, real)
+            self.assertEqual(counted, real)
+            want = fx.f32(t * t) * float(rows[:real].sum())
+            self.assertAlmostEqual(got / want, 1.0, places=6)
+        self.assertAlmostEqual(got / n / ex.mem.loss(), 1.0, places=6)
+
+    def test_the_log_domain_runs_only_where_a_row_needs_it(self):
+        """It is a second softmax over every row of the batch, hundreds of
+        MB at a language model's width."""
+        calls, real = [], fx._rest_in_log_domain
+
+        def counted(*args):
+            calls.append(1)
+            return real(*args)
+        fx._rest_in_log_domain = counted
+        try:
+            for gap, runs in ((5.0, 0), (80.0, 1)):
+                calls.clear()
+                z = np.zeros((3, 6))
+                z[1, 2:] -= gap
+                fx.ctx_kl_forward(
+                    fx.NumpyBackend("float64"), z, np.tile([0, 1], (3, 1)),
+                    np.full((3, 2), 0.375), np.full(3, 0.25), 1.0, 1.0)
+                self.assertEqual(len(calls), runs)
+        finally:
+            fx._rest_in_log_domain = real
+
     def test_the_ctx_kl_tail_scores_a_held_rest_as_the_forward_does(self):
         """A row whose rest bucket f32 cannot hold keeps a stand-in mass in
         the stored q (2^-81): the tail must not log it. Row 0's rest sits 40

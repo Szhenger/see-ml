@@ -1179,19 +1179,14 @@ class Corpus:
             if self.input_dim != plan.seq_len:
                 raise PlanError(f"the corpus holds {self.input_dim}-token "
                                 f"records; the plan wants {plan.seq_len}")
-            if plan.input_floats != plan.batch:
-                raise PlanError("token plan input slot does not hold one id "
-                                "per batch row")
-            if plan.label_kind == 1:
-                if plan.label_bytes != plan.batch * 4:
-                    raise PlanError("token plan label slot does not hold one "
-                                    "id per batch row")
-            elif plan_soft:
+            # (One id, and one class label, a batch row: the plan's own
+            # contract, held when it was read.)
+            if plan_soft:
                 if plan.label_bytes != plan.batch * (8 + 8 * self.soft_k):
                     raise PlanError("token plan label slot does not hold the "
                                     f"dataset's teacher block (k = "
                                     f"{self.soft_k})")
-            elif plan.label_kind != 0:
+            elif plan.label_kind not in (0, 1):
                 raise PlanError("token plans take class labels or none, not "
                                 "dense labels")
             if plan.batch % plan.seq_len:
@@ -2229,16 +2224,15 @@ def ctx_kl_forward(x, logits, ids, probs, rest, temperature, scale,
     top = x.sum(x.where(held, teacher * (
         x.log(x.where(held, teacher, ones_nc)) - logq), zeros_nc), -1)
     # The rest bucket: logged from q_R above the floor, in the log domain
-    # below it (a NaN q_R is not below it, as in the kernels). With k = C
-    # there is no rest class, and r is 0.
-    if ids.shape[-1] < c:
-        low = spill & (q_rest < CTX_KL_REST_FLOOR)
+    # below it (a NaN q_R is not below it, as in the kernels). The second
+    # softmax that takes is run only for a batch with such a row: at a
+    # language model's width it is hundreds of MB that few batches need.
+    low = spill & (q_rest < CTX_KL_REST_FLOOR)
+    log_q_rest = x.log(x.where(spill & ~low, q_rest, ones))
+    if hnp.asarray(x.to_numpy(low)).any():
         log_low, q_low = _rest_in_log_domain(x, z, member, row_max, log_sum)
-        log_q_rest = x.where(low, log_low, x.log(
-            x.where(spill & ~low, q_rest, ones)))
+        log_q_rest = x.where(low, log_low, log_q_rest)
         q = x.where(low.reshape((n, 1)) & (member <= 0.0), q_low, q)
-    else:
-        log_q_rest = x.log(x.where(spill, q_rest, ones))
     tail = x.where(spill, r * (x.log(x.where(spill, r, ones)) - log_q_rest),
                    zeros)
     brackets = top + tail
@@ -3080,18 +3074,21 @@ class Executor:
         logits and teachers (ctx_kl_forward, in float64), times the plan's
         f32 scale word. So a kept id, or a whole rest bucket, that f32 q
         cannot hold keeps its finite loss here too."""
-        np = self.mem.np
+        np, host = self.mem.np, NumpyBackend("float64")
         _, _, soft_ref, (c, k, t, scale), logits_ref = tail
-        n = self.plan.batch
-        logits = np.asarray(self.x.to_numpy(self.mem.read(logits_ref, (n, c))),
-                            np.float64)[:real]
-        ids, probs, rest = (a[:real]
-                            for a in soft_block(self.mem, soft_ref, n, k))
-        with np.errstate(divide="ignore", invalid="ignore"):
-            _, _, brackets = ctx_kl_forward(NumpyBackend("float64"), logits,
-                                            ids, probs, rest, t, scale,
-                                            stored_rest=True)
-        return scale * float(brackets.sum())
+        n, total = self.plan.batch, 0.0
+        logits = self.x.to_numpy(self.mem.read(logits_ref, (n, c)))
+        teacher = soft_block(self.mem, soft_ref, n, k)
+        # A few rows at a time: the forward holds a dozen arrays of its rows
+        # in float64, and a language model's rows are wide.
+        for lo in range(0, real, 16):
+            rows = slice(lo, min(real, lo + 16))
+            with np.errstate(divide="ignore", invalid="ignore"):
+                _, _, brackets = ctx_kl_forward(
+                    host, np.asarray(logits[rows], np.float64),
+                    *(a[rows] for a in teacher), t, scale, stored_rest=True)
+            total += float(brackets.sum())
+        return scale * total
 
     def evaluate(self, corpus):
         """Eval-program loss over one pass in compiled-batch chunks, as the

@@ -24,6 +24,7 @@
 #include "runtime/executor/update_kernels.h"
 #include "runtime/pipeline/batch_pipeline.h"
 #include "runtime/verifier/plan_validator.h"
+#include "source/contract/plan_contract.h"
 #include "source/identity/hash.h"
 #include "source/platform/file_map.h"
 #include "source/platform/memory.h"
@@ -495,12 +496,7 @@ std::expected<EvalMetrics, std::string> UpdateEngine::EvaluateMetricsImpl(
           ? nullptr
           : reinterpret_cast<uint8_t*>(WritePtr(header_.label_ref));
 
-  // Accuracy needs class labels staged in the label slot and a softmax in
-  // the eval program whose row count covers the batch.
-  const bool track_accuracy =
-      header_.label_kind == 1 && label_slot != nullptr &&
-      eval_probs_ref_ != up::kNullRef && eval_softmax_cols_ > 0 &&
-      eval_softmax_rows_ >= header_.batch;
+  const bool track_accuracy = MeasuresAccuracy();
 
   // One pass over the set in compiled-batch chunks (final partial batch
   // wraps — the fixed-shape contract admits no ragged batch). The feeder
@@ -610,6 +606,13 @@ std::expected<EvalMetrics, std::string> UpdateEngine::EvaluateMetricsImpl(
     m.has_accuracy = true;
   }
   return m;
+}
+
+bool UpdateEngine::MeasuresAccuracy() const {
+  return (header_.label_kind == 1 ||
+          header_.label_kind == up::kLabelKindSoftTeacher) &&
+         eval_probs_ref_ != up::kNullRef && eval_softmax_cols_ > 0 &&
+         eval_softmax_rows_ >= header_.batch;
 }
 
 std::expected<TrainReport, std::string> UpdateEngine::Train(

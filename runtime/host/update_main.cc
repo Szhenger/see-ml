@@ -31,6 +31,7 @@
 #include "runtime/profiler/energy_meter.h"
 #include "runtime/profiler/runtime_screen.h"
 #include "runtime/pipeline/dataset.h"
+#include "source/contract/plan_contract.h"
 #include "source/contract/split.h"
 #include "source/identity/hash.h"
 #include "source/language/smf_preamble.h"
@@ -205,7 +206,8 @@ constexpr const char* kUsage =
     "  --min-improvement F: commit only if the gated loss fell by at least\n"
     "  the fraction F of its initial value (default 0: any strict fall).\n"
     "  --require-accuracy: additionally require held-out accuracy not to\n"
-    "  drop (class-label plans with a validation split only).\n"
+    "  drop (class-label plans with a validation split only; loss ctx-kl\n"
+    "  alone scores no class, xent+ctx-kl does).\n"
     "  --report FILE: write the backend, the gate parameters, the loss and\n"
     "  accuracy pairs and the verdict as JSON.\n"
     "  --backend: the executor (default cpu, or $SEEML_BACKEND). cpu is the\n"
@@ -655,7 +657,10 @@ struct Gate {
       return 1;
     }
   }
-  if (require_accuracy && (hdr.label_kind != 1 || val_frac <= 0.0)) {
+  if (require_accuracy &&
+      ((hdr.label_kind != 1 &&
+        hdr.label_kind != seeml::update::kLabelKindSoftTeacher) ||
+       val_frac <= 0.0)) {
     std::fprintf(stderr,
                  "model_update: --require-accuracy needs a class-label plan "
                  "and a validation split (--val-frac > 0)\n");
@@ -1266,6 +1271,16 @@ int main(int argc, char** argv) {
 
   seeml::update_rt::UpdateEngine engine;
   if (auto rc = LoadPlanAndModel(args, engine, &life.load_s)) return *rc;
+  // What the header alone could not say (HoldFlagsToPlan): a plan that
+  // stages a teacher beside the labels scores classes only where the
+  // cross-entropy is in its objective.
+  if (args.require_accuracy && !engine.MeasuresAccuracy()) {
+    std::fprintf(stderr,
+                 "model_update: --require-accuracy: this plan's evaluation "
+                 "scores no class (loss ctx-kl alone), so there is no "
+                 "accuracy to hold\n");
+    return 2;
+  }
 
   const auto t_data0 = std::chrono::steady_clock::now();
   // --data: a pre-tokenized .sds, or raw text (#202 item 2) ingested here

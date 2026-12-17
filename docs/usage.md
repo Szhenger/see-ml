@@ -322,7 +322,7 @@ The runner verifies the plan, trains, gates and commits ([runtime.md](runtime.md
 | `--eval-every N` | a tenth of the run, at least 1 | evaluate every N steps, commit the **best** state; 0: before and after only. Needs a split |
 | `--patience K` | 0 = never | stop after K evaluations without a new best; needs `--eval-every` > 0 and a split |
 | `--min-improvement F` | 0 | the gated loss must fall by this fraction, in [0, 1) |
-| `--require-accuracy` | off | held-out accuracy must not drop; needs class labels and a split |
+| `--require-accuracy` | off | held-out accuracy must not drop; needs class labels and a split (`xent+ctx-kl` counts next-token accuracy, `ctx-kl` alone none) |
 | `--force` | off | commit even if the gate rejects |
 | `--checkpoint FILE` | none | the checkpoint, bound to the plan by hash |
 | `--checkpoint-every N` | 0 = off | steps between checkpoints; needs `--checkpoint` |
