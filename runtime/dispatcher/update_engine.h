@@ -59,6 +59,7 @@
 namespace seeml::update_rt {
 
 struct DurableWriteStats;  // runtime/storage/durable_io.h
+struct CheckpointRecord;   // runtime/storage/checkpoint.h
 
 struct TrainOptions {
   std::string checkpoint_path;    // empty = no checkpointing
@@ -69,9 +70,10 @@ struct TrainOptions {
   // disk and not only its last state. The run itself is untouched — the
   // files are copies of states it passes through. A run is refused where
   // another's kept checkpoints stand: it would replace some and leave the
-  // rest, one trajectory to look at and two in truth. To a resume, "another"
-  // is one of another plan or binding, and past the step it resumes from
-  // one of another horizon too (`steps` given: the schedule is stretched).
+  // rest, one trajectory to look at and two in truth. To a resume, and to a
+  // further Train of the same engine, "another" is one of another plan or
+  // binding, and past the step it goes on from one of another horizon too
+  // (`steps` given: the schedule is stretched).
   bool keep_checkpoints = false;
   uint64_t log_every = 100;  // steps between loss log lines (0 = quiet)
   // Load checkpoint_path before training. Strict (CR4 #221): no file at the
@@ -538,9 +540,13 @@ class UpdateEngine {
     uint64_t corpus_hash = 0;
     uint64_t split_hash = 0;
     uint32_t backend = 0;
+    /// Every field: what a checkpoint of this run is, and all it is.
+    bool operator==(const RunBinding&) const = default;
   } binding_;
   /// The binding a run over these datasets on this backend carries.
   RunBinding BindingOf(const Dataset& data, const Dataset* validation) const;
+  /// The binding a checkpoint carries.
+  static RunBinding BindingOf(const CheckpointRecord& record);
   /// This engine's backend as a checkpoint names it.
   uint32_t CheckpointBackend() const;
   GateState gate_;       // the source model's score, the best state, patience

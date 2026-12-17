@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <expected>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -118,9 +119,11 @@ struct CheckpointRecord {
 /// (TrainOptions::keep_checkpoints) stays under: `<path>.step-<step>`.
 [[nodiscard]] std::string KeptCheckpointPath(const std::string& path,
                                              uint64_t step);
-/// Whether `path` is itself such a name: a run that checkpointed there would
-/// write over a state an earlier one kept.
-[[nodiscard]] bool IsKeptCheckpointPath(const std::string& path);
+/// The checkpoint `path` is a kept copy of — `path` less its `.step-<N>` —
+/// when one stands there: a run that checkpointed at `path` would write over
+/// a state that run kept. Nothing for any other path: the form alone is a
+/// name a run may give its own checkpoint.
+[[nodiscard]] std::optional<std::string> KeptCopyOf(const std::string& path);
 /// The steps kept beside `path`, ascending; empty when there are none.
 [[nodiscard]] std::vector<uint64_t> KeptCheckpointSteps(
     const std::string& path);

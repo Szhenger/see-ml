@@ -204,8 +204,8 @@ constexpr const char* kUsage =
     "  trajectory; its bits do not change. A run is refused where another's\n"
     "  stand, a --resume with --steps N where its own stand past the\n"
     "  checkpoint, on the old schedule. To resume from a kept one, copy it\n"
-    "  to a name of its own first: --checkpoint never takes one, as it would\n"
-    "  be replaced.\n"
+    "  to a name of its own first: --checkpoint refuses one that stands\n"
+    "  beside its run's FILE, as it would be replaced.\n"
     "  --eval-every N: with a validation split, evaluate every N steps and\n"
     "  commit the BEST evaluated state, not the last (default: steps/10,\n"
     "  at least 1; 0 evaluates only before and after and commits the last).\n"
@@ -579,13 +579,12 @@ struct Gate {
   // integrity hash, field bounds, length; the seed / split refusal below
   // reads the same record.
   const std::string checkpoint_path = Arg(argc, argv, "--checkpoint", "");
-  if (seeml::update_rt::IsKeptCheckpointPath(checkpoint_path)) {
+  if (const auto owner = seeml::update_rt::KeptCopyOf(checkpoint_path)) {
     std::fprintf(stderr,
-                 "model_update: --checkpoint '%s': a name ending in .step-<N> "
-                 "is a copy --keep-checkpoints leaves, which no run writes "
-                 "over: give this run's checkpoint another name, and to resume "
-                 "from a kept copy, copy it to that name first\n",
-                 checkpoint_path.c_str());
+                 "model_update: --checkpoint '%s' is a copy kept beside '%s', "
+                 "and this run would write over it: copy it to a name of its "
+                 "own, and resume from that\n",
+                 checkpoint_path.c_str(), owner->c_str());
     return std::unexpected(2);
   }
   const bool resume = Has(argc, argv, "--resume");

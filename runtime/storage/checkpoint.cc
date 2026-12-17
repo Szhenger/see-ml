@@ -234,10 +234,14 @@ std::string KeptCheckpointPath(const std::string& path, uint64_t step) {
   return path + std::string(kKeptInfix) + std::to_string(step);
 }
 
-bool IsKeptCheckpointPath(const std::string& path) {
+std::optional<std::string> KeptCopyOf(const std::string& path) {
   const size_t at = path.rfind(kKeptInfix);
-  return at != std::string::npos &&
-         KeptStep(std::string_view(path).substr(at + kKeptInfix.size()));
+  if (at == std::string::npos ||
+      !KeptStep(std::string_view(path).substr(at + kKeptInfix.size())))
+    return std::nullopt;
+  std::string owner = path.substr(0, at);
+  if (!PeekCheckpointRecord(owner)) return std::nullopt;
+  return owner;
 }
 
 std::vector<uint64_t> KeptCheckpointSteps(const std::string& path) {

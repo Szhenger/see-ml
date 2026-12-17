@@ -397,9 +397,9 @@ TEST(Checkpoint, RoundTripsTheSegmentAndStep) {
 TEST(Checkpoint, TheKeptCopiesNamesAreTheirSteps) {
   ScopedTempDir tmp;
   const std::string path = tmp.File("run");
-  using seeml::update_rt::IsKeptCheckpointPath;
   using seeml::update_rt::KeptCheckpointPath;
   using seeml::update_rt::KeptCheckpointSteps;
+  using seeml::update_rt::KeptCopyOf;
   EXPECT_EQ(KeptCheckpointPath(path, 40), path + ".step-40");
   EXPECT_TRUE(KeptCheckpointSteps(path).empty());
   const uint8_t byte = 1;
@@ -411,11 +411,17 @@ TEST(Checkpoint, TheKeptCopiesNamesAreTheirSteps) {
         "run.step-99999999999999999999999"})
     ASSERT_OK(seeml::update_rt::WriteFileDurable(tmp.File(name), &byte, 1));
   EXPECT_TRUE(KeptCheckpointSteps(path) == (std::vector<uint64_t>{3, 20, 100}));
-  for (const char* kept : {"run.step-0", "a/b.step-12", ".step-7"})
-    EXPECT_TRUE(IsKeptCheckpointPath(kept));
-  for (const char* other : {"", "run", "run.step-", "run.step-1x",
-                            "dir.step-4/run", "run.step-20.tmp.7.0"})
-    EXPECT_FALSE(IsKeptCheckpointPath(other));
+  // A copy is one only beside the checkpoint it was kept from, whether the
+  // copy itself is there or not; `run` is no checkpoint yet.
+  EXPECT_FALSE(KeptCopyOf(path + ".step-3").has_value());
+  const std::vector<uint8_t> seg = Segment();
+  ASSERT_OK(SaveCheckpointFile(path, kPlanHash, 100, seg.data(), kBytes));
+  for (const char* copy : {".step-3", ".step-100", ".step-40"})
+    EXPECT_EQ(KeptCopyOf(path + copy).value_or("none"), path);
+  for (const char* other : {"", ".step-", ".step-1x", ".step-20.tmp.7.0"})
+    EXPECT_FALSE(KeptCopyOf(path + other).has_value());
+  EXPECT_FALSE(KeptCopyOf(tmp.File("other.step-9")).has_value());
+  EXPECT_FALSE(KeptCopyOf(".step-7").has_value());
 }
 
 TEST(Checkpoint, RejectsForeignPlansWithoutTouchingTheArena) {

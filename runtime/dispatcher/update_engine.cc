@@ -679,15 +679,15 @@ std::expected<void, std::string> UpdateEngine::HoldKeptToRun(
   if (kept.empty()) return {};
   const RunBinding now = BindingOf(data, options.validation);
   const auto of_this_run = [&](const CheckpointRecord& r) {
-    return r.plan_hash == header_.plan_hash && r.has_binding &&
-           r.shuffle_origin == now.shuffle_origin &&
-           r.train_samples == now.train_samples &&
-           r.val_samples == now.val_samples &&
-           r.corpus_hash == now.corpus_hash && r.split_hash == now.split_hash &&
-           r.backend == now.backend;
+    return r.plan_hash == header_.plan_hash && BindingOf(r) == now;
   };
-  // Where the run starts, and the horizon DecideStepsAndHorizon will give it.
-  uint64_t start = 0, horizon = header_.default_steps;
+  // Where this call starts — at 0, where an earlier call of this engine left
+  // off, or at the checkpoint a resume loads — and the horizon
+  // DecideStepsAndHorizon will give it.
+  const bool fresh = step_ == 0 && !options.resume;
+  uint64_t start = step_;
+  uint64_t horizon =
+      step_ > 0 && horizon_ > 0 ? horizon_ : header_.default_steps;
   if (options.resume && CheckpointExists(path)) {
     const auto from = PeekCheckpointRecord(path);
     // Not a checkpoint this run can resume: the resume refuses it by name.
@@ -697,13 +697,13 @@ std::expected<void, std::string> UpdateEngine::HoldKeptToRun(
   }
   if (steps != 0) horizon = start + steps;
   if (options.horizon_steps != 0) horizon = options.horizon_steps;
-  // A resume passes the steps after its start again, and on one horizon to
-  // the same bits: a copy of this very run standing there (a kill between
-  // the two writes of RunSteps leaves one) is the one it would write.
+  // A run that goes on passes the steps after its start again, and on one
+  // horizon to the same bits: a copy of this very run standing there (a kill
+  // between the two writes of RunSteps leaves one) is the one it would write.
   std::vector<uint64_t> foreign;
   for (const uint64_t step : kept) {
     const auto record = PeekCheckpointRecord(KeptCheckpointPath(path, step));
-    if (!options.resume || !record || !of_this_run(*record) ||
+    if (fresh || !record || !of_this_run(*record) ||
         (step > start && record->horizon_steps != horizon))
       foreign.push_back(step);
   }
@@ -1334,6 +1334,19 @@ UpdateEngine::RunBinding UpdateEngine::BindingOf(
   return b;
 }
 
+UpdateEngine::RunBinding UpdateEngine::BindingOf(
+    const CheckpointRecord& record) {
+  RunBinding b;
+  b.bound = record.has_binding;
+  b.shuffle_origin = record.shuffle_origin;
+  b.train_samples = record.train_samples;
+  b.val_samples = record.val_samples;
+  b.corpus_hash = record.corpus_hash;
+  b.split_hash = record.split_hash;
+  b.backend = record.backend;
+  return b;
+}
+
 // The strict resume (CR4 #221). The checkpoint is an input: the storage
 // role has verified the file as a file (version, header hash, field bounds,
 // length, plan, payload hashes); here it is held to the RUN — and the two
@@ -1408,6 +1421,8 @@ std::expected<void, std::string> UpdateEngine::ResumeFromCheckpoint(
     return refuse("was written over another validation split (split hash " +
                   hex(binding_.split_hash) + "; this run's is " +
                   hex(now.split_hash) + ", field 'split_hash')");
+  // The whole binding, so a field added to it is held before it is named.
+  if (!(binding_ == now)) return refuse("was written by another run");
   // The fields only the run bounds. A stated horizon on a resume of the
   // remainder must be the run's own; an explicit step count is a request
   // for more steps on a schedule stretched to cover them (E8), which
@@ -1578,13 +1593,7 @@ std::expected<void, std::string> UpdateEngine::LoadCheckpoint(
   if (!record) return std::unexpected(record.error());
   step_ = record->step;
   horizon_ = record->horizon_steps;  // 0: saved outside a run (plan default)
-  binding_.bound = record->has_binding;
-  binding_.shuffle_origin = record->shuffle_origin;
-  binding_.train_samples = record->train_samples;
-  binding_.val_samples = record->val_samples;
-  binding_.corpus_hash = record->corpus_hash;
-  binding_.split_hash = record->split_hash;
-  binding_.backend = record->backend;
+  binding_ = BindingOf(*record);
   windows_ = LossWindows{};
   if (record->has_windows) {
     windows_.window = record->window;

@@ -216,6 +216,14 @@ class Trajectory(unittest.TestCase):
              "--checkpoint-every", str(every), *flags],
             check=True, capture_output=True, text=True)
 
+    def run_update(self, name, *flags):
+        r = subprocess.run(
+            [RUNNER, "--plan", os.path.join(self.package, "update_plan.seeu"),
+             "--model", self.model, "--data", self.file("decoder_corpus.sds"),
+             "--out", self.file(name + ".smf"), "--seed", "5", "--force",
+             *flags], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr[-800:])
+
     def report(self, *args, code=0):
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
@@ -415,11 +423,7 @@ class Trajectory(unittest.TestCase):
         for flags, code, says in (
                 (fresh, 1, "of an earlier run: remove what it kept"),
                 (["--checkpoint", kept, "--resume"], 2,
-                 "copy it to that name first"),
-                # The name decides, so a script learns at its first run and
-                # not at its first resume; nothing says a file was kept.
-                (["--checkpoint", self.file("mine") + ".step-100"], 2,
-                 "give this run's checkpoint another name")):
+                 "copy it to a name of its own")):
             r = subprocess.run(
                 [RUNNER, "--plan",
                  os.path.join(self.package, "update_plan.seeu"), "--model",
@@ -430,6 +434,16 @@ class Trajectory(unittest.TestCase):
             self.assertIn(says, r.stderr)
             with open(kept, "rb") as f:
                 self.assertEqual(f.read(), held)
+
+    def test_a_run_may_name_its_own_checkpoint_like_a_kept_one(self):
+        # `.step-<N>` is a common way to name a checkpoint: with no run's
+        # checkpoint beside it, such a file is the run's own, at its first
+        # start and at every resume.
+        own = self.file("mine") + ".step-100"
+        for flags in ([], ["--resume", "--steps", "2"]):
+            self.run_update("mine", "--checkpoint", own, "--checkpoint-every",
+                            "2", *flags)
+            self.assertTrue(os.path.exists(own))
 
     def test_targets_keep_the_weights_they_name(self):
         whole = self.measured(self.file("one"))

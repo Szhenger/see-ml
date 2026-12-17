@@ -2779,6 +2779,22 @@ TEST(UpdateEngineBest, KeptCheckpointsAreTheRunsTrajectory) {
   ASSERT_OK(again.Train(same, 2, further));
   EXPECT_TRUE(seeml::update_rt::KeptCheckpointSteps(o.checkpoint_path) ==
               (std::vector<uint64_t>{2, 4, 6, 8, 10}));
+  // So does a further Train of one engine, which goes on from its own step
+  // (over the same data; over another corpus it is another run).
+  UpdateEngine twice;
+  ASSERT_OK(twice.LoadFromMemory(plan.data(), plan.size()));
+  Dataset served = TrainSet();
+  TrainOptions in_process = o;
+  in_process.checkpoint_path = tmp.File("twice.ckpt");
+  ASSERT_OK(twice.Train(served, 4, in_process));
+  ASSERT_OK(twice.Train(served, 2, in_process));
+  EXPECT_TRUE(
+      seeml::update_rt::KeptCheckpointSteps(in_process.checkpoint_path) ==
+      (std::vector<uint64_t>{2, 4, 6}));
+  Dataset reshuffled = TrainSet();
+  reshuffled.EnableShuffle(99);
+  EXPECT_ERROR_CONTAINS(twice.Train(reshuffled, 2, in_process),
+                        "of an earlier run");
   // A kill between a period's two writes leaves one copy ahead of the
   // checkpoint, or ahead of none in the first period. A resume that finishes
   // the run goes on and writes the same bytes again; a stretched schedule
