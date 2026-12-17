@@ -90,6 +90,7 @@ test/
     function_length_test.py   no function over 200 lines in compiler/, runtime/ or tool/
     fuzz_seeds_test.py        seeds/ is what make_seeds.py writes today
     gpu_state_test.py         the GPU clock meter never raises
+    lora_dynamics_test.py     a run's adapters over time, every number against the dense matrices
     masked_loss_test.py       masked cross-entropy against PyTorch's ignore_index=-1
     pack_update_test.py       the package assembler, on fabricated packages
     plan_cost_test.py         the cost of the fixture plans, in FLOPs and bytes, against the committed ledger

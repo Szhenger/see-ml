@@ -63,7 +63,15 @@ struct DurableWriteStats;  // runtime/storage/durable_io.h
 struct TrainOptions {
   std::string checkpoint_path;    // empty = no checkpointing
   uint64_t checkpoint_every = 0;  // steps between checkpoints (0 = off)
-  uint64_t log_every = 100;       // steps between loss log lines (0 = quiet)
+  // Keep every periodic checkpoint: the one at step N is also written as
+  // `<checkpoint_path>.step-<N>` (KeptCheckpointPath), which no later save
+  // to checkpoint_path replaces, so the run leaves its whole trajectory on
+  // disk and not only its last state. The run itself is untouched — the
+  // files are copies of states it passes through. A fresh run is refused
+  // where another's kept checkpoints stand: it would replace some and leave
+  // the rest, one trajectory to look at and two in truth.
+  bool keep_checkpoints = false;
+  uint64_t log_every = 100;  // steps between loss log lines (0 = quiet)
   // Load checkpoint_path before training. Strict (CR4 #221): no file at the
   // path is a fresh run; a file that is there and cannot be resumed — not a
   // checkpoint, corrupt, an older format, another plan's, another corpus's,

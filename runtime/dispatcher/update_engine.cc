@@ -668,6 +668,15 @@ std::expected<bool, std::string> UpdateEngine::ResumeIfAsked(
       from_checkpoint = true;
     }
   }
+  // Kept checkpoints are the record of one run (TrainOptions).
+  if (options.keep_checkpoints && !from_checkpoint)
+    if (const auto kept = KeptCheckpointSteps(options.checkpoint_path);
+        !kept.empty())
+      return diag::executing::Error(
+          "'" + KeptCheckpointPath(options.checkpoint_path, kept.front()) +
+          "'" + (kept.size() > 1 ? " and the others beside it are" : " is") +
+          " of an earlier run: remove what it kept, or keep this run's "
+          "checkpoints at another path");
   return from_checkpoint;
 }
 
@@ -816,6 +825,16 @@ std::expected<void, std::string> UpdateEngine::RunSteps(
   // exits inside the loop (non-finite loss, checkpoint failure) leave
   // mutated parameters behind too.
   merged_ = false;
+  // One checkpoint of the present state, its cost added to the report's.
+  const auto save =
+      [&](const std::string& path) -> std::expected<void, std::string> {
+    DurableWriteStats written;
+    if (auto r = SaveCheckpoint(path, &written); !r) return r;
+    ++report->checkpoints;
+    report->checkpoint_bytes += written.bytes;
+    report->checkpoint_fsyncs += written.fsyncs;
+    return {};
+  };
   {
     // The feeder thread stages batch s+1 (shuffle gather + epoch reshuffles)
     // while step s computes; the batch sequence is exactly the serial one, so
@@ -843,12 +862,7 @@ std::expected<void, std::string> UpdateEngine::RunSteps(
         if (!options.checkpoint_path.empty()) {
           if (executed > 0 && !(options.checkpoint_every &&
                                 step_ % options.checkpoint_every == 0)) {
-            DurableWriteStats written;
-            if (auto r = SaveCheckpoint(options.checkpoint_path, &written); !r)
-              return std::unexpected(r.error());
-            ++report->checkpoints;
-            report->checkpoint_bytes += written.bytes;
-            report->checkpoint_fsyncs += written.fsyncs;
+            if (auto r = save(options.checkpoint_path); !r) return r;
           }
           report->stop_checkpointed = executed > 0 || from_checkpoint;
         }
@@ -922,12 +936,14 @@ std::expected<void, std::string> UpdateEngine::RunSteps(
       }
       if (options.checkpoint_every && !options.checkpoint_path.empty() &&
           step_ % options.checkpoint_every == 0) {
-        DurableWriteStats written;
-        if (auto r = SaveCheckpoint(options.checkpoint_path, &written); !r)
-          return std::unexpected(r.error());
-        ++report->checkpoints;
-        report->checkpoint_bytes += written.bytes;
-        report->checkpoint_fsyncs += written.fsyncs;
+        // The kept copy first: a kill between the two leaves the resume at
+        // the checkpoint before, and it passes this step, and writes the
+        // copy, again. The other way round it would be missing for good.
+        if (options.keep_checkpoints)
+          if (auto r = save(KeptCheckpointPath(options.checkpoint_path, step_));
+              !r)
+            return r;
+        if (auto r = save(options.checkpoint_path); !r) return r;
       }
       if (out_of_patience) {
         report->stopped_by_patience = true;

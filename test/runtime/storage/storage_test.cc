@@ -394,6 +394,30 @@ TEST(Checkpoint, RoundTripsTheSegmentAndStep) {
   EXPECT_TRUE(restored == seg);
 }
 
+TEST(Checkpoint, TheKeptCopiesNamesAreTheirSteps) {
+  ScopedTempDir tmp;
+  const std::string path = tmp.File("run");
+  using seeml::update_rt::IsKeptCheckpointPath;
+  using seeml::update_rt::KeptCheckpointPath;
+  using seeml::update_rt::KeptCheckpointSteps;
+  EXPECT_EQ(KeptCheckpointPath(path, 40), path + ".step-40");
+  EXPECT_TRUE(KeptCheckpointSteps(path).empty());
+  const uint8_t byte = 1;
+  // Steps in the order of their numbers; a name that is not a step, another
+  // run's, and a writer's sidecar are none of them.
+  for (const char* name :
+       {"run", "run.step-100", "run.step-20", "run.step-3", "run.step-",
+        "run.step-x", "run.step--5", "run.step-20.tmp.7.0", "other.step-9",
+        "run.step-99999999999999999999999"})
+    ASSERT_OK(seeml::update_rt::WriteFileDurable(tmp.File(name), &byte, 1));
+  EXPECT_TRUE(KeptCheckpointSteps(path) == (std::vector<uint64_t>{3, 20, 100}));
+  for (const char* kept : {"run.step-0", "a/b.step-12", ".step-7"})
+    EXPECT_TRUE(IsKeptCheckpointPath(kept));
+  for (const char* other : {"", "run", "run.step-", "run.step-1x",
+                            "dir.step-4/run", "run.step-20.tmp.7.0"})
+    EXPECT_FALSE(IsKeptCheckpointPath(other));
+}
+
 TEST(Checkpoint, RejectsForeignPlansWithoutTouchingTheArena) {
   ScopedTempDir dir;
   const std::vector<uint8_t> seg = Segment();

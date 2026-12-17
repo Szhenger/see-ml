@@ -326,6 +326,7 @@ The runner verifies the plan, trains, gates and commits ([runtime.md](runtime.md
 | `--force` | off | commit even if the gate rejects |
 | `--checkpoint FILE` | none | the checkpoint, bound to the plan by hash |
 | `--checkpoint-every N` | 0 = off | steps between checkpoints; needs `--checkpoint` |
+| `--keep-checkpoints` | off | keep each periodic checkpoint as `FILE.step-<step>` too, the run's trajectory; needs both flags above |
 | `--resume` | off | continue the run `--checkpoint` holds |
 | `--loss-log curve.csv` | none | the per-step training loss, as CSV |
 | `--report report.json` | none | the run as JSON (schema 3) |
@@ -338,6 +339,16 @@ The runner verifies the plan, trains, gates and commits ([runtime.md](runtime.md
 Each "needs", and a `--steps` inside the warmup, is a usage error (exit 2) found before anything loads; `--val-frac` against a compiled split is exit 2 too, but only after the plan, the model and the corpus are loaded. The runner is less strict than the compiler in two ways: a flag given twice takes its first value, and `--resume` without `--checkpoint` is ignored.
 
 **`--resume` is strict.** No file at the `--checkpoint` path starts a fresh run. A file that *is* there and cannot be resumed — corrupt, truncated, an older format, another plan's, written over another corpus, split, `--seed`, `--val-frac` or backend, or one whose stored losses this run does not re-measure to the bit — is refused, exit 1, and left as it was. Without `--steps` the resume trains exactly the **remainder** of the interrupted run, bit-identical to the uninterrupted run; `--steps N` trains N *further* steps, the schedule stretched to end there. A resume re-measures the gate's starting numbers and runs on the checkpoint's backend.
+
+**`--keep-checkpoints` records the run's trajectory.** A checkpoint file is replaced by the next one; with this flag each periodic checkpoint also stays, as `FILE.step-<step>`. The run does not change by a bit. A kept file is never written over: a fresh run is refused where an earlier one's stand, and `--checkpoint` takes none of them, so to branch from step 40, copy `FILE.step-40` to a name of its own and resume that. `tool/lora_dynamics.py` reads them back as a trajectory — how far each adapter has moved, in how many directions, how straight — and lays two runs side by side ([tool/README.md](../tool/README.md)):
+
+```bash
+model_update --model model.smf --data soft.sds --out tuned.smf \
+  --checkpoint run/state --checkpoint-every 10 --keep-checkpoints
+python3 tool/lora_dynamics.py pkg/ run/state --against other_pkg/ other/state
+```
+
+The tool reads the compile's report (`--report pkg/report.json`) beside the plan for the adapters' names. A kept file is the size of the adapters and their optimizer moments — 36 MB for SmolLM-135M at rank 8 — and twice that when it carries a best state other than its own.
 
 **`--report`** holds the backend, the gate, the loss and accuracy pairs (`validation_loss[1]` is the committed state's), `best_state`, `relaxed_executions`, the runtime screen (`"runtime"`), the verdict and whether the commit landed. **`--loss-log`** is written once training ends, one row per step this run trained, numbered from 1, so a resumed run's log covers the resumed part only.
 

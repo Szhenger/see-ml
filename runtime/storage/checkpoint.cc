@@ -1,19 +1,23 @@
 #include "runtime/storage/checkpoint.h"
 
+#include <algorithm>
 #include <bit>
 #include <cerrno>
+#include <charconv>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <optional>
 #include <span>
+#include <string_view>
 #include <vector>
 
 #include "runtime/storage/checkpoint_format.h"
 #include "runtime/storage/durable_io.h"
 #include "runtime/diagnostics/persisting/error.h"
 #include "source/identity/hash.h"
+#include "source/platform/durable.h"
 
 namespace seeml::update_rt {
 
@@ -23,6 +27,18 @@ namespace {
 
 std::unexpected<std::string> Bad(const std::string& what) {
   return diag::persisting::Error(diag::persisting::kCheckpoint, what);
+}
+
+/// What stands between a checkpoint's name and a kept copy's step.
+constexpr std::string_view kKeptInfix = ".step-";
+
+/// The step a kept copy's name ends in: decimal digits and nothing else.
+std::optional<uint64_t> KeptStep(std::string_view digits) {
+  uint64_t step = 0;
+  const char* end = digits.data() + digits.size();
+  const auto [at, error] = std::from_chars(digits.data(), end, step);
+  if (digits.empty() || error != std::errc{} || at != end) return std::nullopt;
+  return step;
 }
 
 /// The v6 header as it lies in the file: the four parts, packed.
@@ -212,6 +228,31 @@ bool CheckpointExists(const std::string& path) {
     return true;
   }
   return errno != ENOENT && errno != ENOTDIR;
+}
+
+std::string KeptCheckpointPath(const std::string& path, uint64_t step) {
+  return path + std::string(kKeptInfix) + std::to_string(step);
+}
+
+bool IsKeptCheckpointPath(const std::string& path) {
+  const size_t at = path.rfind(kKeptInfix);
+  return at != std::string::npos &&
+         KeptStep(std::string_view(path).substr(at + kKeptInfix.size()));
+}
+
+std::vector<uint64_t> KeptCheckpointSteps(const std::string& path) {
+  const size_t slash = path.find_last_of('/');
+  const std::string prefix =
+      (slash == std::string::npos ? path : path.substr(slash + 1)) +
+      std::string(kKeptInfix);
+  std::vector<uint64_t> steps;
+  for (const std::string& name :
+       platform::ListDirectory(platform::ParentDirectory(path)))
+    if (name.starts_with(prefix))
+      if (auto step = KeptStep(std::string_view(name).substr(prefix.size())))
+        steps.push_back(*step);
+  std::sort(steps.begin(), steps.end());
+  return steps;
 }
 
 std::expected<void, std::string> SaveCheckpointRecord(

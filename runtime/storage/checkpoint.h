@@ -114,6 +114,17 @@ struct CheckpointRecord {
 /// to resume".
 [[nodiscard]] bool CheckpointExists(const std::string& path);
 
+/// The name the checkpoint at step `step` of a run that keeps them
+/// (TrainOptions::keep_checkpoints) stays under: `<path>.step-<step>`.
+[[nodiscard]] std::string KeptCheckpointPath(const std::string& path,
+                                             uint64_t step);
+/// Whether `path` is itself such a name: a run that checkpointed there would
+/// write over a state an earlier one kept.
+[[nodiscard]] bool IsKeptCheckpointPath(const std::string& path);
+/// The steps kept beside `path`, ascending; empty when there are none.
+[[nodiscard]] std::vector<uint64_t> KeptCheckpointSteps(
+    const std::string& path);
+
 /// Loads and fully verifies a checkpoint bound to `plan_hash`, copying its
 /// main payload (which must be exactly `persistent_size` bytes) into `dst`
 /// and returning everything else it carries. `dst` is untouched on any

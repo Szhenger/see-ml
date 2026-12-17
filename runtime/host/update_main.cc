@@ -171,7 +171,8 @@ constexpr const char* kUsage =
     "usage: model_update --model <source.smf> --data <corpus.sds|text.txt|docs.jsonl>"
     " [--out updated.smf] [--steps N] [--seed S]"
     " [--val-frac F] [--checkpoint ckpt] [--checkpoint-every N]"
-    " [--resume] [--loss-log curve.csv] [--backend cpu|metal|auto]"
+    " [--keep-checkpoints] [--resume] [--loss-log curve.csv]"
+    " [--backend cpu|metal|auto]"
     " [--min-improvement F] [--require-accuracy] [--report report.json]"
     " [--eval-every N] [--patience K] [--plan update_plan.seeu]"
     " [--force] [--peak-gflops G] [--threads N] [--help]\n"
@@ -198,6 +199,11 @@ constexpr const char* kUsage =
     "  run on its schedule (its bits are the uninterrupted run's); with\n"
     "  --steps N it trains N MORE steps from the checkpoint's step, the\n"
     "  schedule stretched to end at step + N.\n"
+    "  --keep-checkpoints: with --checkpoint FILE --checkpoint-every N, keep\n"
+    "  each periodic checkpoint as FILE.step-<step> too, the run's whole\n"
+    "  trajectory; its bits do not change. A fresh run is refused where an\n"
+    "  earlier one's stand. To resume from a kept one, copy it to a name of\n"
+    "  its own first: --checkpoint never takes one, as it would be replaced.\n"
     "  --eval-every N: with a validation split, evaluate every N steps and\n"
     "  commit the BEST evaluated state, not the last (default: steps/10,\n"
     "  at least 1; 0 evaluates only before and after and commits the last).\n"
@@ -242,8 +248,9 @@ bool ArgsOk(int argc, char** argv) {
                                             "--plan",
                                             "--peak-gflops",
                                             "--threads"};
-  static const char* const kBoolFlags[] = {"--force", "--resume", "--help",
-                                           "-h", "--require-accuracy"};
+  static const char* const kBoolFlags[] = {
+      "--force", "--resume",           "--help",
+      "-h",      "--require-accuracy", "--keep-checkpoints"};
   for (int i = 1; i < argc; ++i) {
     // Empty argv slots are shell debris (a quoted-but-unset "$VAR"), not
     // typos: nothing can be misread from one, and the pre-strict runner
@@ -436,6 +443,7 @@ struct RunArgs {
   std::string checkpoint_path;
   bool resume = false;
   uint64_t checkpoint_every = 0;
+  bool keep_checkpoints = false;
   // The checkpoint a --resume will continue: set only for one of this plan,
   // past step 0 (HoldFlagsToPlan refuses any other).
   std::optional<seeml::update_rt::CheckpointRecord> resumed_from;
@@ -569,6 +577,14 @@ struct Gate {
   // integrity hash, field bounds, length; the seed / split refusal below
   // reads the same record.
   const std::string checkpoint_path = Arg(argc, argv, "--checkpoint", "");
+  if (seeml::update_rt::IsKeptCheckpointPath(checkpoint_path)) {
+    std::fprintf(stderr,
+                 "model_update: --checkpoint '%s' is a checkpoint a run kept, "
+                 "and this one would write over it: copy it to a name of its "
+                 "own, and resume from that\n",
+                 checkpoint_path.c_str());
+    return std::unexpected(2);
+  }
   const bool resume = Has(argc, argv, "--resume");
   uint64_t checkpoint_every = 0;
   if (!ParseU64(Arg(argc, argv, "--checkpoint-every", "0"),
@@ -608,6 +624,7 @@ struct Gate {
   args.checkpoint_path = checkpoint_path;
   args.resume = resume;
   args.checkpoint_every = checkpoint_every;
+  args.keep_checkpoints = Has(argc, argv, "--keep-checkpoints");
   args.resumed_from = std::move(resumed_from);
   args.resume_refusal = std::move(resume_refusal);
   return args;
@@ -711,6 +728,7 @@ struct Gate {
   flags.has_checkpoint_path = !checkpoint_path.empty();
   flags.checkpoint_every_given = Has(argc, argv, "--checkpoint-every");
   flags.checkpoint_every = checkpoint_every;
+  flags.keep_checkpoints = args.keep_checkpoints;
   flags.eval_every_given = eval_every_text != "auto";
   flags.eval_every = eval_every;
   flags.has_validation =
@@ -1309,6 +1327,7 @@ int main(int argc, char** argv) {
   options.eval_every = args.eval_every;
   options.patience = args.patience;
   options.checkpoint_every = args.checkpoint_every;
+  options.keep_checkpoints = args.keep_checkpoints;
   if (auto rc = RefuseForeignResume(args, &*dataset, val_set, options))
     return *rc;
 

@@ -35,6 +35,7 @@ tool/
   probe_trace.h            the probe's trace format
   frontier_run.py          torch.compile and MLX-LM beside SeeML
   certify_numerics.py      the certifier -> numerics_certificate.json
+  lora_dynamics.py         a run's adapters over time, from kept checkpoints
   gen_unicode_tables.py    regenerates source/tokenizer/unicode_tables.h
   create_next_project.sh   syncs docs/next-project/issues/ with GitHub
   requirements.txt         the floors; requirements-pinned.txt the gated stack
@@ -191,6 +192,20 @@ start image (`seeml_b_columns`: q and k change column order); `--dtype f64
 `--dump-adapters-at` writes the row's adapters in SeeML's layout. Tier 2
 for the framework rows and `synth`; `seeml` and `check` are standard
 library.
+
+**`lora_dynamics.py`** reads the trajectory of a run's adapters from the
+checkpoints `model_update --keep-checkpoints` left behind. A and B are only
+defined up to a change of basis between them, so it measures the update
+itself, `D = scale·A·B`, per adapter and kept step: its norm, its singular
+values and effective rank, how far it moved since the step before, how
+straight its path was, and how far A has left its random start. `--against
+PACKAGE CHECKPOINT` lays a second run beside the first — another objective,
+temperature, seed or learning rate over the same weights — with the cosine
+of the two updates and the overlap of their input and output subspaces,
+beside the overlap chance would give. Every number comes through r × r
+factors, so the k × m products are never formed; the tests hold it to dense
+matrices and to the weights the runner merged. `--json` writes it all for a
+plot. Needs NumPy.
 
 **`certify_numerics.py`** is the gate in front of any relaxed plan: *no
 certificate, no relaxed plan*. Relaxed arithmetic changes bits, so the
