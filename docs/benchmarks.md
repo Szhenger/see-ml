@@ -435,8 +435,9 @@ corpus either: they were not certified in that run.
   (`docs/ledger/ctx-distill-2026-12-14/protocol.md`). The second amendment,
   the GPU-state rule below, was written after blocks A and B and applied to
   them as well: without it the CPU sub-backend's 1.074 reads 1.078 (5 quads),
-  the mixed objective's 1.047 stands on three quads, and no other median
-  moves.
+  the mixed objective's 1.047 stands on three quads, the mask's 1.001 reads
+  0.984 on two (still not established), and the other established medians do
+  not move.
 - **Corpus and teacher:** the 2026-12-10 corpus's 1,062 records; the
   teacher is SmolLM-135M reading each record behind the first 6,000
   characters of `SPECIFICATION.md` (1,896 tokens), k = 32, T = 1. It left a
