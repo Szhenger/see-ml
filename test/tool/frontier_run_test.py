@@ -596,6 +596,61 @@ class SoftLabelsTest(unittest.TestCase):
                      "--seeml-package", os.path.join(self.tmp, "pkg56"),
                      "--report", os.path.join(self.tmp, "never.json")])
 
+    def package(self, name, scale=None, **header):
+        """A hand-built package: a one-instruction plan with `header`'s
+        fields, and a report whose one adapter was compiled at `scale`."""
+        from frontier_exec_test import N, assemble
+        pkg = os.path.join(self.tmp, name)
+        os.makedirs(pkg, exist_ok=True)
+        with open(os.path.join(pkg, "update_plan.seeu"), "wb") as f:
+            f.write(assemble(64, train=[(19, 0, (0, 0, N, N), (4, 0, 0))],
+                             **header))
+        with open(os.path.join(pkg, "report.json"), "w") as f:
+            json.dump({"adapters": [{"weight": "l0.wq", "scale": scale}]}, f)
+        return pkg
+
+    def test_a_package_that_compiled_its_own_split_is_refused(self):
+        # docs/usage.md's own ctx-kl command compiles --val-frac 0.1: the
+        # plan's held-out records are a seeded draw and this row's are the
+        # tail, so the two train on different records.
+        from seeml import formats
+        own = self.package("own-split", data_flags=formats.DATA_FLAG_SPLIT,
+                           val_frac_bits=formats.f32_bits(0.1))
+        fr.refuse_compiled_split(self.package("tail-split"))
+        with self.assertRaisesRegex(SystemExit, "its own held-out split"):
+            fr.refuse_compiled_split(own)
+        # ... and the row runs the check before training anything.
+        with self.assertRaisesRegex(SystemExit, "its own held-out split"), \
+                contextlib.redirect_stdout(io.StringIO()):
+            fr.main(["torch", "--model-dir", self.model, "--corpus",
+                     self.corpus, "--seq-len", str(self.S), "--steps", "1",
+                     "--compile", "0", "--soft-labels", self.soft,
+                     "--seeml-package", own, "--report",
+                     os.path.join(self.tmp, "never.json")])
+
+    def test_a_checkpoint_is_read_at_the_scale_it_was_compiled_with(self):
+        # A and B alone do not say how large the update is: a package of
+        # --lora-alpha 4 under this harness's default --alpha 16 once ran,
+        # its first loss 1.1 % off.
+        pkg = self.package("scaled", scale=0.5)
+        fr.refuse_another_scale(pkg, 0.5)
+        rounded = self.package("rs", scale=5.65685)  # as a report prints it
+        fr.refuse_another_scale(rounded, 16 / 8 ** 0.5)
+        with self.assertRaisesRegex(SystemExit, "l0.wq was compiled at scale "
+                                    "0.5 and this row applies 2"):
+            fr.refuse_another_scale(pkg, 2.0)
+        # ... and the row compares them before it loads the model.
+        real = fr.read_seeml_adapters
+        fr.read_seeml_adapters = lambda *args: (4, [])
+        try:
+            with self.assertRaisesRegex(SystemExit, "compiled at scale 0.5"):
+                fr.main(["torch", "--model-dir", "absent", "--corpus",
+                         "absent", "--alpha", "16", "--rank", "8",
+                         "--seeml-package", pkg, "--seeml-checkpoint",
+                         "absent", "--report", "never.json"])
+        finally:
+            fr.read_seeml_adapters = real
+
     def test_a_twin_run_trains_the_objective_on_seemls_batches(self):
         # The twin options and the soft labels together: SeeML's start
         # values (B = 0, so step 1's logits are the base model's), its feeder

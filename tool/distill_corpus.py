@@ -38,10 +38,15 @@ label was not among the teacher's k, the kept set is the mix's.)
 
 --text takes exactly export_model.py --text-corpus's records (the
 teacher's tokenizer.json, no BOS / EOS, consecutive S + 1-id windows, the
-remainder dropped); --sds an unmasked token corpus (SDS v2 / v3). Beside
-the corpus, <out>.distill.json records the provenance: the teacher's
-files' hashes, the context's hash and length, k, T, the device, the
-records' digest, the counts, the cache check and the library versions.
+remainder dropped); --sds an unmasked token corpus (SDS v2 / v3), whose
+tokenizer, where it names one, must be the teacher's. The context opens as
+the teacher's documents do: a BOS its tokenizer's template adds stays, an
+EOS it adds does not, since the records follow. Beside the corpus,
+<out>.distill.json records the provenance: the teacher's files' hashes and
+stored dtypes, the context's hash and length, k, T, the device, the
+records' digest, the counts, the cache check and the library versions. The
+two files are swapped in together: the corpus never stands beside the
+sidecar of another.
 
 Tier 2: torch, transformers, tokenizers. Exit 0 done, 1 refused, 2 a bad
 command line.
@@ -49,6 +54,7 @@ command line.
 
 import argparse
 import concurrent.futures
+import contextlib
 import copy
 import glob
 import hashlib
@@ -64,6 +70,9 @@ from seeml import content_hash, formats  # noqa: E402
 from seeml import tokenizer_section  # noqa: E402
 
 
+SIDECAR = ".distill.json"  # the provenance, beside the corpus it describes
+
+
 class DistillError(Exception):
     """An input this pass refuses (exit 1)."""
 
@@ -74,6 +83,20 @@ def sha256_file(path):
         for chunk in iter(lambda: f.read(1 << 24), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+def stored_dtypes(model_dir):
+    """The dtypes of the checkpoint's safetensors tensors, by the files' own
+    headers (an 8-byte length, then JSON): what is stored, where a config's
+    torch_dtype is what its author wrote (SmolLM-135M's says bfloat16 over
+    F32 tensors). Empty for a checkpoint with no safetensors file."""
+    found = set()
+    for path in glob.glob(os.path.join(model_dir, "*.safetensors")):
+        with open(path, "rb") as f:
+            header = json.loads(f.read(struct.unpack("<Q", f.read(8))[0]))
+        found |= {tensor["dtype"] for name, tensor in header.items()
+                  if name != "__metadata__"}
+    return sorted(found)
 
 
 def records_digest(records):
@@ -131,9 +154,9 @@ def sds_records(np, path):
 
 
 def load_teacher(torch, model_dir, device):
-    """The teacher in float32 on `device`: a checkpoint stored in bfloat16
-    (SmolLM's) is widened, not run narrow (the sidecar records the
-    parameters' dtypes as loaded)."""
+    """The teacher in float32 on `device`: a checkpoint stored narrower is
+    widened, not run narrow, whatever its config names (the sidecar records
+    the dtypes stored, the config's word and the parameters' as loaded)."""
     from transformers import AutoModelForCausalLM
     model = AutoModelForCausalLM.from_pretrained(
         model_dir, dtype=torch.float32, local_files_only=True)
@@ -287,14 +310,17 @@ def load_records(np, args, tok_path, vocab):
             args.teacher, tok_path, args.text, args.seq_len, vocab)
     else:
         records, tokenizer_hash = sds_records(np, args.sds)
-        # A corpus that names its tokenizer is the teacher's own, or its
-        # ids mean other strings to this teacher (one that names none is
-        # taken on its ids' range, below).
+        # A corpus that names its tokenizer names the teacher's, or its ids
+        # mean other strings to this teacher. Where no section can be built
+        # for the teacher's tokenizer, no corpus can name it, so one that
+        # names any names another. (One that names none is taken on its ids'
+        # range, below.)
         own = teacher_tokenizer_hash(args.teacher)
-        if tokenizer_hash and own and tokenizer_hash != own:
+        if tokenizer_hash and tokenizer_hash != own:
+            teachers = f"{own:016x}" if own else "which no corpus can name"
             raise DistillError(
                 f"{args.sds} names another tokenizer ({tokenizer_hash:016x}) "
-                f"than the teacher's ({own:016x}): its ids would mean other "
+                f"than the teacher's ({teachers}): its ids would mean other "
                 "strings")
     if records.max() >= vocab:
         raise DistillError(f"a record id of {int(records.max())} lies outside "
@@ -302,12 +328,25 @@ def load_records(np, args, tok_path, vocab):
     return records, tokenizer_hash
 
 
+def opening_ids(tok, text):
+    """The ids of `text` as the start of a document: with what the
+    tokenizer's template puts before a text (a BOS), without what it puts
+    after one — an EOS there would tell the teacher, before every record,
+    that the document had ended. (The mask marks the template's tokens
+    alone, not a special token the text itself holds.)"""
+    encoding = tok.encode(text)
+    end = len(encoding.ids)
+    while end and encoding.special_tokens_mask[end - 1]:
+        end -= 1
+    return encoding.ids[:end]
+
+
 def load_context(args, tok, seq_len, max_positions):
     """(bytes, token ids) of --context: not empty, and short enough that a
     record still fits behind it."""
     with open(args.context, "rb") as f:
         raw = f.read()
-    ids = tok.encode(raw.decode("utf-8")).ids
+    ids = opening_ids(tok, raw.decode("utf-8"))
     if not ids:
         raise DistillError(f"{args.context}: the context encodes to no tokens")
     if max_positions and len(ids) + seq_len > max_positions:
@@ -393,6 +432,20 @@ class TeacherPass:
         yield self.finish(work)
 
 
+def write_sidecar(path, sidecar):
+    """The provenance, staged beside its name and renamed into place."""
+    staged = path + ".tmp"
+    try:
+        with open(staged, "w", encoding="utf-8") as f:
+            json.dump(sidecar, f, indent=1, sort_keys=True)
+            f.write("\n")
+        os.replace(staged, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(staged)
+        raise
+
+
 def provenance(np, teach, tok_path, context_bytes, tokenizer_hash):
     """The sidecar: what made the corpus, by hash, and what the pass saw."""
     torch, model, args = teach.torch, teach.model, teach.args
@@ -400,7 +453,7 @@ def provenance(np, teach, tok_path, context_bytes, tokenizer_hash):
     with open(os.path.join(args.teacher, "config.json"), encoding="utf-8") as f:
         config = json.load(f)
     return {
-        "schema": 1, "tool": "tool/distill_corpus.py",
+        "schema": 2, "tool": "tool/distill_corpus.py",
         "teacher": {
             "dir": os.path.abspath(args.teacher),
             "config_sha256": sha256_file(os.path.join(args.teacher,
@@ -411,7 +464,8 @@ def provenance(np, teach, tok_path, context_bytes, tokenizer_hash):
                 for path in sorted(glob.glob(os.path.join(args.teacher,
                                                           pattern)))},
             "tokenizer_sha256": sha256_file(tok_path),
-            "stored_dtype": config.get("torch_dtype", config.get("dtype")),
+            "stored_dtypes": stored_dtypes(args.teacher),
+            "config_dtype": config.get("torch_dtype", config.get("dtype")),
             "run_dtypes": sorted({str(p.dtype).replace("torch.", "")
                                   for p in model.parameters()}),
             "vocab": int(model.config.vocab_size),
@@ -465,15 +519,23 @@ def distill(args):
         args, tok, records.shape[1] - 1, max_positions_of(model))
     teach = TeacherPass(torch, model, context_ids, records, args, temperature)
     threads = concurrent.futures.ThreadPoolExecutor
+
+    def blocks(ahead, pool):
+        """The pass; then, with every block written and the corpus about to
+        be renamed into place, the sidecar of the corpus it replaces goes.
+        A pass that fails or is stopped before here leaves both as they
+        were, and one stopped after leaves a corpus with no sidecar — at no
+        moment one beside another's."""
+        yield from teach.blocks(np, ahead, pool)
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(args.out + SIDECAR)
     with threads(ROW_WORKERS) as pool, threads(1) as ahead:
         export_model.export_token_sds_soft_blocks(
-            records, args.out, args.k, temperature,
-            teach.blocks(np, ahead, pool), tokenizer_hash=tokenizer_hash)
+            records, args.out, args.k, temperature, blocks(ahead, pool),
+            tokenizer_hash=tokenizer_hash)
     sidecar = provenance(np, teach, tok_path, context_bytes, tokenizer_hash)
     sidecar["wall_seconds"] = round(time.time() - start_time, 3)
-    with open(args.out + ".distill.json", "w", encoding="utf-8") as f:
-        json.dump(sidecar, f, indent=1, sort_keys=True)
-        f.write("\n")
+    write_sidecar(args.out + SIDECAR, sidecar)
     print(f"distill_corpus: {len(records)} records x {teach.seq_len} "
           f"positions, k {args.k}, T {temperature:g}, context "
           f"{len(context_ids)} tokens, cache max |delta| "
@@ -503,9 +565,25 @@ def build_parser():
     return p
 
 
+def replaced_input(args):
+    """The file the pass reads that writing --out, or the sidecar beside it,
+    would replace; None where there is none."""
+    inputs = [args.text or args.sds, args.context,
+              *glob.glob(os.path.join(args.teacher, "*"))]
+    for out in (args.out, args.out + SIDECAR):
+        for path in inputs:
+            if os.path.exists(out) and os.path.exists(path) and \
+                    os.path.samefile(out, path):
+                return path
+    return None
+
+
 def parse(argv):
     parser = build_parser()
     args = parser.parse_args(argv)
+    if replaced := replaced_input(args):
+        parser.error(f"--out {args.out} would replace {replaced}, which the "
+                     "pass reads")
     if args.text and (args.seq_len is None or args.seq_len < 1):
         parser.error("--text needs --seq-len S >= 1")
     if args.sds and args.seq_len is not None:
