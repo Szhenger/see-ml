@@ -668,16 +668,51 @@ std::expected<bool, std::string> UpdateEngine::ResumeIfAsked(
       from_checkpoint = true;
     }
   }
-  // Kept checkpoints are the record of one run (TrainOptions).
-  if (options.keep_checkpoints && !from_checkpoint)
-    if (const auto kept = KeptCheckpointSteps(options.checkpoint_path);
-        !kept.empty())
-      return diag::executing::Error(
-          "'" + KeptCheckpointPath(options.checkpoint_path, kept.front()) +
-          "'" + (kept.size() > 1 ? " and the others beside it are" : " is") +
-          " of an earlier run: remove what it kept, or keep this run's "
-          "checkpoints at another path");
   return from_checkpoint;
+}
+
+std::expected<void, std::string> UpdateEngine::HoldKeptToRun(
+    const Dataset& data, uint64_t steps, const TrainOptions& options) const {
+  if (!options.keep_checkpoints) return {};
+  const std::string& path = options.checkpoint_path;
+  const std::vector<uint64_t> kept = KeptCheckpointSteps(path);
+  if (kept.empty()) return {};
+  const RunBinding now = BindingOf(data, options.validation);
+  const auto of_this_run = [&](const CheckpointRecord& r) {
+    return r.plan_hash == header_.plan_hash && r.has_binding &&
+           r.shuffle_origin == now.shuffle_origin &&
+           r.train_samples == now.train_samples &&
+           r.val_samples == now.val_samples &&
+           r.corpus_hash == now.corpus_hash && r.split_hash == now.split_hash &&
+           r.backend == now.backend;
+  };
+  // Where the run starts, and the horizon DecideStepsAndHorizon will give it.
+  uint64_t start = 0, horizon = header_.default_steps;
+  if (options.resume && CheckpointExists(path)) {
+    const auto from = PeekCheckpointRecord(path);
+    // Not a checkpoint this run can resume: the resume refuses it by name.
+    if (!from || !of_this_run(*from)) return {};
+    start = from->step;
+    horizon = from->horizon_steps;
+  }
+  if (steps != 0) horizon = start + steps;
+  if (options.horizon_steps != 0) horizon = options.horizon_steps;
+  // A resume passes the steps after its start again, and on one horizon to
+  // the same bits: a copy of this very run standing there (a kill between
+  // the two writes of RunSteps leaves one) is the one it would write.
+  std::vector<uint64_t> foreign;
+  for (const uint64_t step : kept) {
+    const auto record = PeekCheckpointRecord(KeptCheckpointPath(path, step));
+    if (!options.resume || !record || !of_this_run(*record) ||
+        (step > start && record->horizon_steps != horizon))
+      foreign.push_back(step);
+  }
+  if (foreign.empty()) return {};
+  return diag::executing::Error(
+      "'" + KeptCheckpointPath(path, foreign.front()) + "'" +
+      (foreign.size() > 1 ? " and others beside it are" : " is") +
+      " of an earlier run: remove what it kept, or keep this run's "
+      "checkpoints at another path");
 }
 
 std::expected<uint64_t, std::string> UpdateEngine::DecideStepsAndHorizon(
@@ -937,8 +972,10 @@ std::expected<void, std::string> UpdateEngine::RunSteps(
       if (options.checkpoint_every && !options.checkpoint_path.empty() &&
           step_ % options.checkpoint_every == 0) {
         // The kept copy first: a kill between the two leaves the resume at
-        // the checkpoint before, and it passes this step, and writes the
-        // copy, again. The other way round it would be missing for good.
+        // the checkpoint before, or at the start where this is the first,
+        // and it passes this step, and writes the copy, again
+        // (HoldKeptToRun lets it stand). The other way round it would be
+        // missing for good.
         if (options.keep_checkpoints)
           if (auto r = save(KeptCheckpointPath(options.checkpoint_path, step_));
               !r)
@@ -1011,6 +1048,8 @@ std::expected<TrainReport, std::string> UpdateEngine::TrainImpl(
     if (auto r = ValidateDataset(*options.validation); !r)
       return std::unexpected(r.error());
 
+  if (auto r = HoldKeptToRun(data, steps, options); !r)
+    return std::unexpected(r.error());
   const auto from_checkpoint = ResumeIfAsked(data, options, explicit_steps);
   if (!from_checkpoint) return std::unexpected(from_checkpoint.error());
   const auto decided = DecideStepsAndHorizon(steps, explicit_steps, options);

@@ -60,6 +60,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import frontier_run  # noqa: E402
 from seeml import formats  # noqa: E402
+from seeml.content_hash import content_hash64_np  # noqa: E402
 
 
 class DynamicsError(Exception):
@@ -111,6 +112,24 @@ def binding(path):
         "corpus_hash", "split_hash", "backend"))
 
 
+def verify_payload(np, path):
+    """Hold a checkpoint's segment to the hash its header carries, as the
+    runner does before it resumes one: a damaged file is refused, not
+    measured."""
+    with open(path, "rb") as f:
+        head = f.read(formats.SEKP_HEADER_BYTES)
+        if len(head) < formats.SEKP_HEADER_BYTES:
+            raise DynamicsError(f"{path}: not a checkpoint (no header)")
+        fields = dict(zip(formats.CKPT_HEADER.names,
+                          formats.CKPT_HEADER.unpack_from(head)))
+        size = os.fstat(f.fileno()).st_size - formats.SEKP_HEADER_BYTES
+        if size < fields["persistent_size"]:
+            raise DynamicsError(f"{path}: truncated checkpoint")
+        payload = f.read(fields["persistent_size"])
+    if content_hash64_np(np, payload) != fields["payload_hash"]:
+        raise DynamicsError(f"{path}: its payload is corrupt")
+
+
 class Run:
     """One run's trajectory: its kept steps, and the adapters at any —
     those on the weights `targets` names, all where it names none."""
@@ -149,6 +168,7 @@ class Run:
             np, self.package, self.files[step], self.lora_seed)
         if at != step:
             raise DynamicsError(f"{self.files[step]} holds step {at}")
+        verify_payload(np, self.files[step])
         return [tuple(x.astype(np.float64) for x in pairs[i])
                 for i in self.sites]
 

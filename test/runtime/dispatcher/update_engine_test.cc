@@ -2779,6 +2779,68 @@ TEST(UpdateEngineBest, KeptCheckpointsAreTheRunsTrajectory) {
   ASSERT_OK(again.Train(same, 2, further));
   EXPECT_TRUE(seeml::update_rt::KeptCheckpointSteps(o.checkpoint_path) ==
               (std::vector<uint64_t>{2, 4, 6, 8, 10}));
+  // A kill between a period's two writes leaves one copy ahead of the
+  // checkpoint, or ahead of none in the first period. A resume that finishes
+  // the run goes on and writes the same bytes again; a stretched schedule
+  // would leave the copies past its start beside its own, and another run's
+  // files are refused wherever they stand. A refusal touches no file and
+  // leaves the engine as it was.
+  const std::string run_kept = tmp.File("kept.ckpt");
+  const auto bytes_of = [](const std::string& file) {
+    auto bytes = seeml::update_rt::ReadFileBytes(file);
+    return bytes ? *bytes : std::vector<uint8_t>{};
+  };
+  const auto stage = [&](const std::string& to, uint64_t main,
+                         std::initializer_list<uint64_t> steps) {
+    namespace fs = std::filesystem;
+    if (main != 0)
+      fs::copy_file(run_kept + ".step-" + std::to_string(main), to);
+    for (uint64_t step : steps)
+      fs::copy_file(run_kept + ".step-" + std::to_string(step),
+                    to + ".step-" + std::to_string(step));
+  };
+  const auto resume_at = [&](const std::string& path, uint64_t steps,
+                             uint64_t seed = 3) {  // 3: TrainSet's
+    UpdateEngine e;
+    if (auto r = e.LoadFromMemory(plan.data(), plan.size()); !r)
+      return std::expected<uint64_t, std::string>(std::unexpected(r.error()));
+    Dataset d = PortableSet(8, 101, 7);
+    d.EnableShuffle(seed);
+    const std::vector<uint8_t> before(e.arena(),
+                                      e.arena() + e.header().persistent_size);
+    TrainOptions options = Quiet();
+    options.checkpoint_path = path;
+    options.checkpoint_every = 2;
+    options.keep_checkpoints = true;
+    options.resume = true;
+    auto r = e.Train(d, steps, options);
+    if (!r) {
+      // An EXPECT may return from the lambda: the error carries the verdict.
+      const bool untouched =
+          e.step() == 0 && std::equal(before.begin(), before.end(), e.arena());
+      return std::expected<uint64_t, std::string>(std::unexpected(
+          untouched ? r.error() : "the refusal changed the engine"));
+    }
+    return std::expected<uint64_t, std::string>(r->steps);
+  };
+  stage(tmp.File("mid"), 4, {2, 4, 6});
+  EXPECT_ERROR_CONTAINS(resume_at(tmp.File("mid"), 2), "of an earlier run");
+  EXPECT_TRUE(bytes_of(tmp.File("mid.step-6")) ==
+              bytes_of(run_kept + ".step-6"));
+  ASSERT_OK_AND_ASSIGN(uint64_t finished, resume_at(tmp.File("mid"), 0));
+  EXPECT_EQ(finished, uint64_t{4});
+  for (const char* step : {".step-6", ".step-8"})
+    EXPECT_TRUE(bytes_of(tmp.File("mid") + step) == bytes_of(run_kept + step));
+  stage(tmp.File("first"), 0, {2});
+  EXPECT_ERROR_CONTAINS(resume_at(tmp.File("first"), 4), "of an earlier run");
+  ASSERT_OK_AND_ASSIGN(uint64_t whole, resume_at(tmp.File("first"), 8));
+  EXPECT_EQ(whole, uint64_t{8});
+  for (const char* step : {".step-2", ".step-8"})
+    EXPECT_TRUE(bytes_of(tmp.File("first") + step) ==
+                bytes_of(run_kept + step));
+  stage(tmp.File("foreign"), 0, {2});
+  EXPECT_ERROR_CONTAINS(resume_at(tmp.File("foreign"), 8, 99),
+                        "of an earlier run");
   // The kept copy lands before the checkpoint a resume starts from: where
   // the second write fails (here a directory is in its place), the copy of
   // that step is already there, and no resume can pass a step it lacks.

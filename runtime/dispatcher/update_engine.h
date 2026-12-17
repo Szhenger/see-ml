@@ -67,9 +67,11 @@ struct TrainOptions {
   // `<checkpoint_path>.step-<N>` (KeptCheckpointPath), which no later save
   // to checkpoint_path replaces, so the run leaves its whole trajectory on
   // disk and not only its last state. The run itself is untouched — the
-  // files are copies of states it passes through. A fresh run is refused
-  // where another's kept checkpoints stand: it would replace some and leave
-  // the rest, one trajectory to look at and two in truth.
+  // files are copies of states it passes through. A run is refused where
+  // another's kept checkpoints stand: it would replace some and leave the
+  // rest, one trajectory to look at and two in truth. To a resume, "another"
+  // is one of another plan or binding, and past the step it resumes from
+  // one of another horizon too (`steps` given: the schedule is stretched).
   bool keep_checkpoints = false;
   uint64_t log_every = 100;  // steps between loss log lines (0 = quiet)
   // Load checkpoint_path before training. Strict (CR4 #221): no file at the
@@ -429,6 +431,11 @@ class UpdateEngine {
   /// The training loop itself; Train wraps it with the diagnostics contract.
   [[nodiscard]] std::expected<TrainReport, std::string> TrainImpl(
       Dataset& data, uint64_t steps, const TrainOptions& options);
+  /// keep_checkpoints: refuses a run whose kept checkpoints would stand among
+  /// another's (TrainOptions). Reads headers alone and changes nothing, so it
+  /// runs before anything is loaded.
+  [[nodiscard]] std::expected<void, std::string> HoldKeptToRun(
+      const Dataset& data, uint64_t steps, const TrainOptions& options) const;
   /// TrainImpl's phases, in the order it runs them (S8 #154). Whether a
   /// checkpoint was resumed; the step count of this call, with the run's
   /// horizon decided; the gate's baseline and the first best state; the

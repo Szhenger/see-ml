@@ -392,6 +392,20 @@ class Trajectory(unittest.TestCase):
                                 self.file(f"{name}.step-{step}"))
             self.assertIn(says, self.report(self.file(name), code=1))
 
+    def test_a_damaged_checkpoint_is_refused(self):
+        # One byte of the adapters flipped, and a tail cut off past them:
+        # both would read as adapters, the first as wrong ones.
+        with open(self.file("one.step-2"), "rb") as f:
+            held = f.read()
+        at = formats.SEKP_HEADER_BYTES + 64
+        flipped = held[:at] + bytes([held[at] ^ 0x10]) + held[at + 1:]
+        for name, data, says in (
+                ("flipped", flipped, "its payload is corrupt"),
+                ("cut", held[:-4], "truncated checkpoint")):
+            with open(self.file(f"{name}.step-2"), "wb") as f:
+                f.write(data)
+            self.assertIn(says, self.report(self.file(name), code=1))
+
     def test_the_runner_writes_over_no_kept_checkpoint(self):
         kept = self.file("one") + ".step-4"
         with open(kept, "rb") as f:
@@ -401,7 +415,11 @@ class Trajectory(unittest.TestCase):
         for flags, code, says in (
                 (fresh, 1, "of an earlier run: remove what it kept"),
                 (["--checkpoint", kept, "--resume"], 2,
-                 "is a checkpoint a run kept")):
+                 "copy it to that name first"),
+                # The name decides, so a script learns at its first run and
+                # not at its first resume; nothing says a file was kept.
+                (["--checkpoint", self.file("mine") + ".step-100"], 2,
+                 "give this run's checkpoint another name")):
             r = subprocess.run(
                 [RUNNER, "--plan",
                  os.path.join(self.package, "update_plan.seeu"), "--model",
