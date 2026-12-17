@@ -12,6 +12,7 @@ without them.
 Run: python3 -m unittest discover -s test/tool -p '*_test.py'
 """
 
+import concurrent.futures
 import contextlib
 import io
 import json
@@ -219,6 +220,19 @@ class TeacherPass(unittest.TestCase):
                                                  "transformers", "tokenizers",
                                                  "numpy"})
         self.assertEqual(prov["corpus"]["sha256"], dc.sha256_file(out))
+        # What the teacher left out, as the corpus holds it (in f32 there).
+        rest = corpus.soft_rest.astype(np.float64)
+        for key, value in (("min", rest.min()), ("max", rest.max()),
+                           ("mean", rest.mean())):
+            self.assertAlmostEqual(prov["rest"][key], value, delta=1e-7)
+        self.assertLess(prov["rest"]["min"], prov["rest"]["mean"])
+        self.assertLess(prov["rest"]["mean"], prov["rest"]["max"])
+        with open(os.path.join(self.model, "config.json"),
+                  encoding="utf-8") as f:
+            config = json.load(f)
+        self.assertEqual(prov["teacher"]["stored_dtype"],
+                         config.get("torch_dtype", config.get("dtype")))
+        self.assertIsNotNone(prov["teacher"]["stored_dtype"])
 
     def test_a_distill_weight_stores_the_mixed_target(self):
         """--distill-weight W: every position's stored block is the top-k
@@ -435,10 +449,47 @@ class TeacherPass(unittest.TestCase):
                                      out="nan-middle.sds", code=1)
         finally:
             dc.cached_logits = real
-        self.assertEqual(len(calls), 2)  # refused at the batch it is in
+        self.assertEqual(len(calls), 3)  # the batch after it was under way
         self.assertIn("the teacher's logits are not finite", err)
         self.assertNotIn("cache check", err)
         self.assertFalse(os.path.exists(out))
+
+    def test_a_refusal_is_the_first_batchs_that_has_one(self):
+        """A batch's rows are cut while the next batch's logits are
+        computed, and its refusal still comes before anything the next
+        batch would be refused for: here the last batch but one holds a
+        NaN, and the last one fails its cache check, or its forward."""
+        real, calls = dc.cached_logits, []
+
+        def counted(*args):
+            calls.append(1)
+            return real(*args)
+
+        def two_faults(*args):
+            calls.append(1)
+            if len(calls) == batches and raises:
+                raise RuntimeError("out of memory")
+            logits = real(*args)
+            if len(calls) == batches - 1:
+                logits[0, 1, 2] = float("nan")
+            return logits + (1e-2 if len(calls) == batches else 0.0)
+        try:
+            dc.cached_logits = counted
+            self.run_pass("--verify-records", "1", out="counted.sds")
+            batches = len(calls)
+            self.assertGreater(batches, 2)
+            dc.cached_logits = two_faults
+            for raises in (False, True):
+                with self.subTest(the_last_forward_raises=raises):
+                    calls.clear()
+                    out, err = self.run_pass("--verify-records", "1",
+                                             out="two-faults.sds", code=1)
+                    self.assertEqual(len(calls), batches)
+                    self.assertIn("the teacher's logits are not finite", err)
+                    self.assertNotIn("moved the logits", err)
+                    self.assertFalse(os.path.exists(out))
+        finally:
+            dc.cached_logits = real
 
     def test_a_corpus_of_another_tokenizer_is_refused(self):
         """--sds: a corpus that names its tokenizer names the teacher's."""
@@ -493,16 +544,19 @@ class TeacherPass(unittest.TestCase):
 
     def test_the_post_processing_is_byte_identical_to_the_merged_one(self):
         # sparse_teacher against the merged implementation, every array's
-        # bytes and dtype: random logits; coarse logits whose k-th and
-        # (k + 1)-th probabilities tie in most rows (the row-by-row rule);
-        # a small T whose probabilities underflow to exact zeros past the
-        # top few (ties among zeros at the boundary); k = 1 and k = V; and
-        # more rows than one row block, not a multiple of it.
+        # bytes and dtype, alone and over a pool of threads: random logits;
+        # coarse logits whose k-th and (k + 1)-th probabilities tie in most
+        # rows (the row-by-row rule); a small T whose probabilities
+        # underflow to exact zeros past the top few (ties among zeros at
+        # the boundary); k = 1 and k = V; and more rows than one row block,
+        # not a multiple of it.
         rng = np.random.default_rng(23)
-        n, v = dc.ROW_BLOCK * 2 + 37, 700
+        n, v = dc.ROW_BLOCK * 16 + 37, 700
         fine = (rng.standard_normal((n, v)) * 3).astype(np.float32)
         coarse = np.round(rng.standard_normal((n, v)) * 2).astype(np.float32)
         tied_rows = 0
+        pool = concurrent.futures.ThreadPoolExecutor(dc.ROW_WORKERS)
+        self.addCleanup(pool.shutdown)
         for name, logits, t, ks in (
                 ("fine", fine, 1.0, (1, 32, v)),
                 ("coarse", coarse, 1.0, (1, 5, 32, 256)),
@@ -510,11 +564,13 @@ class TeacherPass(unittest.TestCase):
             for k in ks:
                 with self.subTest(logits=name, k=k):
                     want = reference_sparse_teacher(logits, t, k)
-                    got = dc.sparse_teacher(np, logits, t, k)
-                    for a, b in zip(got, want):
-                        self.assertEqual(a.dtype, b.dtype)
-                        self.assertEqual(a.shape, b.shape)
-                        self.assertEqual(a.tobytes(), b.tobytes())
+                    for executor in (None, pool):
+                        got = dc.sparse_teacher(np, logits, t, k,
+                                                pool=executor)
+                        for a, b in zip(got, want):
+                            self.assertEqual(a.dtype, b.dtype)
+                            self.assertEqual(a.shape, b.shape)
+                            self.assertEqual(a.tobytes(), b.tobytes())
                     if k < v:
                         p = np.sort(want[1], axis=1)
                         z = np.asarray(logits, np.float64) / t
