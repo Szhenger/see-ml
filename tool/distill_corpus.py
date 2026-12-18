@@ -548,20 +548,42 @@ def build_parser():
     p = argparse.ArgumentParser(
         prog="distill_corpus.py",
         description="The context-distillation teacher pass (SDS v4).")
-    p.add_argument("--teacher", required=True, metavar="MODEL_DIR")
-    p.add_argument("--context", required=True, metavar="FILE")
+    p.add_argument("--teacher", required=True, metavar="MODEL_DIR",
+                   help="the Hugging Face causal model that reads [context ; "
+                        "record]")
+    p.add_argument("--context", required=True, metavar="FILE",
+                   help="the context, UTF-8: what the student will not see")
     source = p.add_mutually_exclusive_group(required=True)
-    source.add_argument("--text", metavar="CORPUS.txt")
-    source.add_argument("--sds", metavar="tokens.sds")
-    p.add_argument("--seq-len", type=int, metavar="S")
-    p.add_argument("--out", required=True)
-    p.add_argument("--k", type=int, default=32)
-    p.add_argument("--temperature", type=float, default=1.0)
-    p.add_argument("--distill-weight", type=float, default=1.0, metavar="W")
-    p.add_argument("--device", choices=("cpu", "mps"), default="cpu")
-    p.add_argument("--batch", type=int, default=4)
-    p.add_argument("--verify-records", type=int, default=2)
-    p.add_argument("--cache-tolerance", type=float, default=1e-3)
+    source.add_argument("--text", metavar="CORPUS.txt",
+                        help="a UTF-8 text, cut into the records "
+                             "export_model.py --text-corpus writes")
+    source.add_argument("--sds", metavar="tokens.sds",
+                        help="an unmasked token corpus; the tokenizer it names, "
+                             "if any, must be the teacher's")
+    p.add_argument("--seq-len", type=int, metavar="S",
+                   help="tokens a record of --text")
+    p.add_argument("--out", required=True,
+                   help="the SDS v4 corpus; its provenance goes to "
+                        "OUT.distill.json")
+    p.add_argument("--k", type=int, default=32,
+                   help="the teacher's tokens kept a position, 1 to 256")
+    p.add_argument("--temperature", type=float, default=1.0,
+                   help="the teacher's softmax temperature, stored with the "
+                        "corpus: the plan trains at it")
+    p.add_argument("--distill-weight", type=float, default=1.0, metavar="W",
+                   help="the teacher's share of the stored target; below 1, "
+                        "the rest on each position's next token (temperature "
+                        "1 only; docs/usage.md)")
+    p.add_argument("--device", choices=("cpu", "mps"), default="cpu",
+                   help="where the teacher runs")
+    p.add_argument("--batch", type=int, default=4,
+                   help="records a teacher forward")
+    p.add_argument("--verify-records", type=int, default=2,
+                   help="records of the first and the last batch also run "
+                        "without the context cache, to check it")
+    p.add_argument("--cache-tolerance", type=float, default=1e-3,
+                   help="the largest logit difference the cache check "
+                        "allows")
     return p
 
 

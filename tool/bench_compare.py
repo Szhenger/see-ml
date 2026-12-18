@@ -414,20 +414,7 @@ def loss_fraction(text):
     return value
 
 
-def main():
-    # --host-slug and --cache-key stand alone. They are read first so the
-    # two positionals stay required: optional positionals stop argparse
-    # from reading "BASELINE --option CURRENT" before Python 3.12.
-    pre = argparse.ArgumentParser(add_help=False)
-    pre.add_argument("--host-slug", metavar="REPORT", default=None)
-    pre.add_argument("--cache-key", metavar="REPORT", default=None)
-    early, _ = pre.parse_known_args()
-    for path, render in ((early.host_slug, lambda r: host_slug(host_model(r))),
-                         (early.cache_key, cache_key)):
-        if path is not None:
-            with open(path) as f:
-                print(render(json.load(f)))
-            return 0
+def build_parser():
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("baseline")
@@ -474,7 +461,24 @@ def main():
                    help="print REPORT's rolling-cache key segment (host, "
                         "release, kernel policy, calibration kernel) and "
                         "exit")
-    args = p.parse_args()
+    return p
+
+
+def main():
+    # --host-slug and --cache-key stand alone. They are read first so the
+    # two positionals stay required: optional positionals stop argparse
+    # from reading "BASELINE --option CURRENT" before Python 3.12.
+    pre = argparse.ArgumentParser(add_help=False)
+    pre.add_argument("--host-slug", metavar="REPORT", default=None)
+    pre.add_argument("--cache-key", metavar="REPORT", default=None)
+    early, _ = pre.parse_known_args()
+    for path, render in ((early.host_slug, lambda r: host_slug(host_model(r))),
+                         (early.cache_key, cache_key)):
+        if path is not None:
+            with open(path) as f:
+                print(render(json.load(f)))
+            return 0
+    args = build_parser().parse_args()
     try:
         return gate(args)
     except GateError as e:

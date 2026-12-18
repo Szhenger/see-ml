@@ -307,7 +307,7 @@ def run_build(package_dir: str, cxx: Optional[str]) -> float:
     return elapsed
 
 
-def parse_args(argv: Sequence[str]) -> Options:
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="pack_update.py",
         allow_abbrev=False,
@@ -342,6 +342,11 @@ def parse_args(argv: Sequence[str]) -> Options:
                              f"in [64, 65536] (default {DEFAULT_PAGE_ALIGN})")
     parser.add_argument("--report", metavar="PATH", default=None,
                         help="write a machine-readable JSON summary")
+    return parser
+
+
+def parse_args(argv: Sequence[str]) -> Options:
+    parser = build_parser()
     args = parser.parse_args(list(argv))
 
     align = args.page_align
