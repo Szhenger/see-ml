@@ -329,6 +329,24 @@ inline SoftTeacher SoftTeacherAt(const void* slot, size_t N, size_t k) {
   const auto* floats = static_cast<const float*>(slot);
   return {words, words + N, floats + N + N * k, floats + N + 2 * N * k};
 }
+/// The rest bucket's floor. A student whose rest mass q_R, summed from the
+/// f32 q the forward stores, is below kCtxKlRestFloor has it taken in the
+/// log domain instead: log q_R is the rest's own log-sum-exp over the
+/// logits less the row's, finite at any distance below the row's maximum.
+/// The forward then stores the row's rest classes with their shape at mass
+/// kCtxKlRestHeld, so the backward, which reads only the stored q, divides
+/// by a normal float. The held mass stands in for one below 2^-80, and the
+/// classes holding less than 2^-45 of the rest (f32's least normal over the
+/// held mass) may be stored as 0, which hands their shares, under C 2^-45
+/// together, to the others: no gradient entry moves by more than 2^-80 +
+/// r C 2^-45, times the instruction's scale. Above the floor nothing
+/// changes: each class that matters there is a normal float — the smaller
+/// ones, rounded or flushed, hold under 2^-24 of q_R even over 2^22 classes.
+/// The held mass lies below the floor, so a reader of the stored q (the
+/// eval tail) finds the same rows and scores them as the forward did.
+inline constexpr float kCtxKlRestFloor = 0x1p-80f;
+inline constexpr float kCtxKlRestHeld = 0x1p-81f;
+
 // The KL over k + 1 buckets — each top-k id, and the rest R of the
 // vocabulary — between the teacher (p_j, r) and q = softmax(logits / T):
 //   loss = loss_scale * (1/N) sum_n [ sum_j p_j (log p_j - log q_j)
@@ -337,7 +355,9 @@ inline SoftTeacher SoftTeacherAt(const void* slot, size_t N, size_t k) {
 // rest bucket is empty and log q_R is never formed), log q_c = z_c/T - lse
 // in f64 (lse = the row's max plus the log of RowSoftmax's f64 sum), and
 // q_R summed in f64 over the complement of the top-k, never 1 - sum q_j —
-// over the q the forward stores, the sum the backward takes too.
+// over the q the forward stores, the sum the backward takes too, down to
+// kCtxKlRestFloor; below it, log q_R in the log domain. So the loss and the
+// gradient are finite wherever the logits are.
 // q (f32, every class) is written for the backward:
 //   dlogits = seed * loss_scale * (q - p*) / (N*T),
 //   p*_c = p_j on the top-k (c = i_j), r * q_c / q_R off it,
@@ -352,8 +372,9 @@ void CtxKlBwd(const float* q, const SoftTeacher& soft, const float* seed,
 // One row's bracket, unscaled, exactly as the forward scores the row — log
 // q_j read off the row's logits at temperature T (the same lse, in f64),
 // q_R the f64 sum of the stored q (the forward's output) over the
-// complement — through the one row statement CtxKlFwd itself uses. So a
-// top-k id whose q_j underflowed in f32 while p_j > 0 scores its true,
+// complement, or in the log domain below the floor — through the one row
+// statement CtxKlFwd itself uses. So a top-k id whose q_j underflowed in
+// f32 while p_j > 0, and a rest bucket f32 cannot hold, score their true,
 // finite loss here as in the forward, never log(0). A one-row forward's
 // loss is float(CtxKlRowLoss(...)) * loss_scale, bit for bit. The tests'
 // handle on a single row; the eval tail takes a batch's rows together

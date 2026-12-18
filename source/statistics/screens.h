@@ -207,7 +207,7 @@ inline constexpr StatRow kAnalysisRows[] = {
     {"soft_temperature", "teacher temperature", StatKind::kReal, "",
      "the temperature the teacher's distribution was taken at and the plan "
      "trains at (ctx-kl); the loss is scaled by its square",
-     screens_detail::kO, 4},
+     screens_detail::kO, 6},
     {"rematerialization", "rematerialization", StatKind::kText, "",
      "forward values the backward recomputes instead of keeping"},
     {"narrow_weights", "narrow weights", StatKind::kText, "",

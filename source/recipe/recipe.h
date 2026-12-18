@@ -93,7 +93,7 @@ inline constexpr Field kFields[] = {
     {"loss", "--loss", Kind::kEnum, 0, 0, 0, 0, false, false,
      "xent|mse|kl|xent+kl|ctx-kl|xent+ctx-kl", "the objective"},
     {"distill_weight", "--distill-weight", Kind::kFloat, 0, 0, 0.0, 1.0, false,
-     false, "", "weight of the KL term under xent+kl"},
+     false, "", "weight of the KL term under xent+kl and xent+ctx-kl"},
     {"temperature", "--temperature", Kind::kFloat, 0, 0, kKlTemperatureMin,
      kKlTemperatureMax, false, false, "", "distillation softmax temperature"},
     {"lora_rank", "--lora-rank", Kind::kUInt, 1, kLoraRankMax, 0, 0, false,

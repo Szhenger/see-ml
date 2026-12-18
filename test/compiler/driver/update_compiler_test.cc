@@ -2750,7 +2750,7 @@ TEST(UpdateCompiler, ConfigFloatsAreFiniteAndInRange) {
   EXPECT_OK(UpdateCompiler(xent).Compile(model));
 }
 
-// --- Context distillation (plan v28) -------------------------------------------------
+// --- Context distillation (plan v28) ---------------------------------------
 
 UpdateConfig CtxKlConfig(int64_t batch, LossKind loss, uint32_t k, float T) {
   UpdateConfig c = BaseConfig(batch);
@@ -2860,6 +2860,7 @@ TEST(UpdateCompiler, CtxKlRefusesWhatCannotTrainOnASoftCorpus) {
   const int64_t batch = 8;
   SmfModel model = seeml::testing::MakeTinyTokenDecoder(11, 8, 2, 4, 12, 53);
   SmfModel teacher = seeml::testing::MakeTinyTokenDecoder(11, 8, 2, 4, 12, 54);
+  SmfModel wide = seeml::testing::MakeTinyTokenDecoder(300, 8, 2, 4, 12, 55);
   for (const LossKind loss : {LossKind::kCtxKl, LossKind::kXEntPlusCtxKl}) {
     UpdateConfig c = CtxKlConfig(batch, loss, 3, 2.0f);
     c.soft_k = 0;
@@ -2872,11 +2873,14 @@ TEST(UpdateCompiler, CtxKlRefusesWhatCannotTrainOnASoftCorpus) {
     EXPECT_ERROR_CONTAINS(
         UpdateCompiler(c).Compile(MakeMlp(kInDim, kHidden, kOutDim, 55)),
         "applies to token models alone");
-    for (const uint32_t k : {12u, 257u}) {
-      c.soft_k = k;
-      EXPECT_ERROR_CONTAINS(UpdateCompiler(c).Compile(model),
-                            "the teacher's top-k " + std::to_string(k));
-    }
+    c.soft_k = 12;  // of 11 classes
+    EXPECT_ERROR_CONTAINS(UpdateCompiler(c).Compile(model),
+                          "the teacher's top-k 12");
+    c.soft_k = 257;  // of 300: the bound itself
+    EXPECT_ERROR_CONTAINS(UpdateCompiler(c).Compile(wide),
+                          "the teacher's top-k 257");
+    c.soft_k = 256;
+    EXPECT_OK(UpdateCompiler(c).Compile(wide));
     c = CtxKlConfig(batch, loss, 3, 0.0f);
     EXPECT_ERROR_CONTAINS(
         UpdateCompiler(c).Compile(model),
@@ -3261,18 +3265,28 @@ TEST(UpdateCompiler, ContextDistillationIsNeverSegmentMasked) {
           UpdateCompiler(on).Compile(model),
           "--segment-mask on with a context-distillation loss");
     }
-    // `off` is the plan `auto` chose, byte for byte but the recipe's own
-    // record of the request.
+    // `off` is the plan `auto` chose: the same four programs, word for word.
     UpdateConfig off = cfg;
     off.segment_mask = SegmentMaskKind::kOff;
     ASSERT_OK_AND_ASSIGN(CompiledUpdate forced_off,
                          UpdateCompiler(off).Compile(model));
     EXPECT_EQ(masked_ops(forced_off), 0u);
-    const auto a = TrainProgramOf(automatic), b = TrainProgramOf(forced_off);
-    ASSERT_EQ(a.size(), b.size());
-    EXPECT_EQ(
-        std::memcmp(a.data(), b.data(), a.size() * sizeof(UpdateInstruction)),
-        0);
+    using seeml::update_rt::DecodedPlan;
+    using seeml::update_rt::DecodePlan;
+    ASSERT_OK_AND_ASSIGN(
+        const DecodedPlan a,
+        DecodePlan(automatic.plan.data(), automatic.plan.size()));
+    ASSERT_OK_AND_ASSIGN(
+        const DecodedPlan b,
+        DecodePlan(forced_off.plan.data(), forced_off.plan.size()));
+    for (const auto program : {&DecodedPlan::train, &DecodedPlan::merge,
+                               &DecodedPlan::eval, &DecodedPlan::step}) {
+      ASSERT_EQ((a.*program).size(), (b.*program).size());
+      EXPECT_TRUE(
+          (a.*program).empty() ||
+          std::memcmp((a.*program).data(), (b.*program).data(),
+                      (a.*program).size() * sizeof(UpdateInstruction)) == 0);
+    }
   }
 }
 

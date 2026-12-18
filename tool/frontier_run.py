@@ -109,7 +109,8 @@ def load_records(model_dir, text_path, seq_len):
     reference = Tokenizer.from_file(os.path.join(model_dir, "tokenizer.json"))
     reference.no_truncation()  # the whole text, as the exporter encodes it
     reference.no_padding()
-    ids = reference.encode(open(text_path, encoding="utf-8").read()).ids
+    with open(text_path, encoding="utf-8") as f:  # no BOS / EOS, as there
+        ids = reference.encode(f.read(), add_special_tokens=False).ids
     rec = seq_len + 1
     n = len(ids) // rec
     return np.asarray(ids[: n * rec], dtype=np.int64).reshape(n, rec)
@@ -158,11 +159,11 @@ SEGMENT_MASK_OPCODES = {56: "attn.fwd.seg", 57: "attn.fwd.tiled.seg"}
 
 
 def refuse_segment_mask(package):
-    """A --soft-labels row twins a ctx-kl package only if the package's
-    attention is this row's: unmasked. --loss ctx-kl compiles with --data,
-    and --data lets the default --segment-mask auto turn the mask on for a
-    corpus whose windows hold more than one document — then the two
-    attentions differ for a reason that is not the loss."""
+    """A row beside a package is its twin only if the package's attention is
+    this row's: unmasked. --data lets the default --segment-mask auto turn
+    the mask on for a corpus whose windows hold more than one document (under
+    the cross-entropy; a ctx-kl plan is never masked), and then the two
+    attentions differ for a reason that is not the row's."""
     here = os.path.dirname(os.path.abspath(__file__))
     if here not in sys.path:
         sys.path.insert(0, here)
@@ -196,11 +197,9 @@ def soft_bucket_kl(torch, logits, ids, probs, rest, temperature):
     its backward makes falls on scattered entries only, which pass no
     gradient to the logits. The mean over rows is the plan's loss.
 
-    Where the two differ, by construction: the device sums q_R from the
-    f32 q it stores, so a rest bucket whose every class underflows f32
-    against r > 0 is a +inf loss there (a refused step), while this
-    log-domain q_R stays finite. The objective is the same; only that
-    failure set is not — a twin compares steps both sides can take."""
+    The device takes q_R in the log domain only where the f32 q it stores
+    cannot hold it (a rest mass below 2^-80; kernels::kCtxKlRestFloor), and
+    from that sum elsewhere: the same objective, finite on the same rows."""
     z = logits / temperature
     lse = torch.logsumexp(z, -1)
     top = (torch.xlogy(probs, probs) -
@@ -696,6 +695,35 @@ def cmd_synth(args):
 
 # --- torch --------------------------------------------------------------------
 
+def refuse_another_scale(package, scale):
+    """A checkpoint holds the factors A and B alone, and the update they
+    stand for is scale * A @ B at the scale the package was compiled with:
+    the row's (--alpha, --rank, --scaling) must be that one."""
+    with open(os.path.join(package, "report.json"), encoding="utf-8") as f:
+        adapters = json.load(f)["adapters"]
+    for a in adapters:
+        # (the report prints its scales in six digits)
+        if not math.isclose(a["scale"], scale, rel_tol=1e-5):
+            raise SystemExit(
+                f"frontier_run: --seeml-package {package}: adapter "
+                f"{a['weight']} was compiled at scale {a['scale']:g} and this "
+                f"row applies {scale:g}; give --alpha, --rank and --scaling "
+                "as the compile did")
+
+
+def refuse_compiled_split(package):
+    """This row holds out the records' tail (rule 1). A package that compiled
+    its own split (--val-frac beside --data) trains on other records and is
+    scored on others: no twin of it, whatever the losses say."""
+    if plan_compiled_its_split(package):
+        raise SystemExit(
+            f"frontier_run: --seeml-package {package}: its plan compiled its "
+            "own held-out split and this row holds out the tail of the "
+            "records; recompile without --val-frac and give the fraction to "
+            "the runner (model_update --val-frac), which holds out the same "
+            "tail")
+
+
 def cmd_torch(args):
     import numpy as np
     import torch
@@ -745,6 +773,7 @@ def cmd_torch(args):
             raise SystemExit("frontier_run: --seeml-checkpoint needs --seeml-package")
         start_step, state = read_seeml_adapters(
             np, args.seeml_package, args.seeml_checkpoint, args.lora_seed)
+        refuse_another_scale(args.seeml_package, lora_scale(args))
     t0 = time.perf_counter()
     model = AutoModelForCausalLM.from_pretrained(args.model_dir, torch_dtype=dtype,
                                                  attn_implementation="sdpa")
@@ -781,8 +810,9 @@ def cmd_torch(args):
     # `records` is (the training records are its head, the held-out its tail).
     soft = (load_soft_labels(np, args.soft_labels, records)
             if args.soft_labels else None)
-    if soft is not None and args.seeml_package:
+    if args.seeml_package:
         refuse_segment_mask(args.seeml_package)
+        refuse_compiled_split(args.seeml_package)
     eager = model
     run_model = (torch.compile(model, mode=args.compile_mode, dynamic=False)
                  if args.compile else model)
@@ -1502,9 +1532,11 @@ def build_parser():
                         "--order seeml the first loss is SeeML's next step's, "
                         "from SeeML's own parameters")
     t.add_argument("--seeml-package", default="",
-                   help="the emitted package the checkpoint belongs to (or "
-                        "that a --soft-labels row twins: its plan is checked "
-                        "for a segment mask)")
+                   help="the emitted package the checkpoint belongs to, or "
+                        "that a --soft-labels row twins. Refused where its "
+                        "plan masks attention at document boundaries or "
+                        "compiled its own held-out split: this row does "
+                        "neither")
     t.add_argument("--dump-adapters-at", default="",
                    help="comma-separated steps after which to write every "
                         "adapter's A and B to --dump-dir/adapters_<step>.npz")
@@ -1512,12 +1544,7 @@ def build_parser():
     t.add_argument("--soft-labels", default="", metavar="CORPUS.sds",
                    help="train the context-distillation objective (a ctx-kl "
                         "package's) against this SDS v4 corpus's teacher; its "
-                        "records must be this row's (checked by digest). This "
-                        "row has no segment mask: compile the SeeML side with "
-                        "--segment-mask off (--data turns the default 'auto' "
-                        "on for a corpus whose windows hold several "
-                        "documents); a --seeml-package whose train program "
-                        "masks its attention is refused")
+                        "records must be this row's (checked by digest)")
     t.add_argument("--eval-at", default="",
                    help="comma-separated steps to also evaluate at, in the one "
                         "run (report: val_curve); the trajectory is unchanged")

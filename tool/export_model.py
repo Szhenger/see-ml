@@ -1252,7 +1252,9 @@ def text_corpus_records(tok_path: str, text_path: str, seq_len: int,
     # has, so the reference encodes with both off.
     reference.no_truncation()
     reference.no_padding()
-    ids = np.asarray(reference.encode(text).ids, dtype=np.int64)
+    # No BOS / EOS: a post-processor's template would add them.
+    ids = np.asarray(reference.encode(text, add_special_tokens=False).ids,
+                     dtype=np.int64)
     if ids.size and (ids.min() < 0 or ids.max() >= vocab):
         raise ValueError("tokenizer produced ids outside the model's vocab")
     rec = seq_len + 1

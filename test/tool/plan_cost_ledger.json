@@ -329,6 +329,88 @@
         }
       }
     },
+    "xent_global_clip": {
+      "arena_bytes": 154048,
+      "sections": {
+        "eval": {
+          "attention_flops": 13824,
+          "bytes_read": 175936,
+          "bytes_written": 80452,
+          "gemm_flops": 384000,
+          "instructions": 67,
+          "rodata_bytes_read": 54240,
+          "source_bytes_read": 0
+        },
+        "merge": {
+          "attention_flops": 0,
+          "bytes_read": 14080,
+          "bytes_written": 99840,
+          "gemm_flops": 99840,
+          "instructions": 30,
+          "rodata_bytes_read": 0,
+          "source_bytes_read": 0
+        },
+        "step": {
+          "attention_flops": 0,
+          "bytes_read": 0,
+          "bytes_written": 0,
+          "gemm_flops": 0,
+          "instructions": 0,
+          "rodata_bytes_read": 0,
+          "source_bytes_read": 0
+        },
+        "train": {
+          "attention_flops": 41472,
+          "bytes_read": 447596,
+          "bytes_written": 226052,
+          "gemm_flops": 804096,
+          "instructions": 256,
+          "rodata_bytes_read": 97632,
+          "source_bytes_read": 0
+        }
+      }
+    },
+    "xent_int8_moments": {
+      "arena_bytes": 136320,
+      "sections": {
+        "eval": {
+          "attention_flops": 13824,
+          "bytes_read": 175936,
+          "bytes_written": 80452,
+          "gemm_flops": 384000,
+          "instructions": 67,
+          "rodata_bytes_read": 54240,
+          "source_bytes_read": 0
+        },
+        "merge": {
+          "attention_flops": 0,
+          "bytes_read": 14080,
+          "bytes_written": 99840,
+          "gemm_flops": 99840,
+          "instructions": 30,
+          "rodata_bytes_read": 0,
+          "source_bytes_read": 0
+        },
+        "step": {
+          "attention_flops": 0,
+          "bytes_read": 0,
+          "bytes_written": 0,
+          "gemm_flops": 0,
+          "instructions": 0,
+          "rodata_bytes_read": 0,
+          "source_bytes_read": 0
+        },
+        "train": {
+          "attention_flops": 41472,
+          "bytes_read": 433396,
+          "bytes_written": 190968,
+          "gemm_flops": 804096,
+          "instructions": 195,
+          "rodata_bytes_read": 97632,
+          "source_bytes_read": 0
+        }
+      }
+    },
     "xent_q8": {
       "arena_bytes": 153984,
       "sections": {
@@ -370,6 +452,129 @@
         }
       }
     },
+    "xent_remat": {
+      "arena_bytes": 143680,
+      "sections": {
+        "eval": {
+          "attention_flops": 13824,
+          "bytes_read": 175936,
+          "bytes_written": 80452,
+          "gemm_flops": 384000,
+          "instructions": 67,
+          "rodata_bytes_read": 54240,
+          "source_bytes_read": 0
+        },
+        "merge": {
+          "attention_flops": 0,
+          "bytes_read": 14080,
+          "bytes_written": 99840,
+          "gemm_flops": 99840,
+          "instructions": 30,
+          "rodata_bytes_read": 0,
+          "source_bytes_read": 0
+        },
+        "step": {
+          "attention_flops": 0,
+          "bytes_read": 0,
+          "bytes_written": 0,
+          "gemm_flops": 0,
+          "instructions": 0,
+          "rodata_bytes_read": 0,
+          "source_bytes_read": 0
+        },
+        "train": {
+          "attention_flops": 41472,
+          "bytes_read": 457348,
+          "bytes_written": 228216,
+          "gemm_flops": 804096,
+          "instructions": 205,
+          "rodata_bytes_read": 101952,
+          "source_bytes_read": 0
+        }
+      }
+    },
+    "xent_segment": {
+      "arena_bytes": 153984,
+      "sections": {
+        "eval": {
+          "attention_flops": 13824,
+          "bytes_read": 176080,
+          "bytes_written": 80500,
+          "gemm_flops": 384000,
+          "instructions": 68,
+          "rodata_bytes_read": 54240,
+          "source_bytes_read": 0
+        },
+        "merge": {
+          "attention_flops": 0,
+          "bytes_read": 14080,
+          "bytes_written": 99840,
+          "gemm_flops": 99840,
+          "instructions": 30,
+          "rodata_bytes_read": 0,
+          "source_bytes_read": 0
+        },
+        "step": {
+          "attention_flops": 0,
+          "bytes_read": 0,
+          "bytes_written": 0,
+          "gemm_flops": 0,
+          "instructions": 0,
+          "rodata_bytes_read": 0,
+          "source_bytes_read": 0
+        },
+        "train": {
+          "attention_flops": 41472,
+          "bytes_read": 433540,
+          "bytes_written": 211896,
+          "gemm_flops": 804096,
+          "instructions": 196,
+          "rodata_bytes_read": 97632,
+          "source_bytes_read": 0
+        }
+      }
+    },
+    "xent_sgd": {
+      "arena_bytes": 125824,
+      "sections": {
+        "eval": {
+          "attention_flops": 13824,
+          "bytes_read": 175936,
+          "bytes_written": 80452,
+          "gemm_flops": 384000,
+          "instructions": 67,
+          "rodata_bytes_read": 54240,
+          "source_bytes_read": 0
+        },
+        "merge": {
+          "attention_flops": 0,
+          "bytes_read": 14080,
+          "bytes_written": 99840,
+          "gemm_flops": 99840,
+          "instructions": 30,
+          "rodata_bytes_read": 0,
+          "source_bytes_read": 0
+        },
+        "step": {
+          "attention_flops": 0,
+          "bytes_read": 0,
+          "bytes_written": 0,
+          "gemm_flops": 0,
+          "instructions": 0,
+          "rodata_bytes_read": 0,
+          "source_bytes_read": 0
+        },
+        "train": {
+          "attention_flops": 41472,
+          "bytes_read": 433396,
+          "bytes_written": 183688,
+          "gemm_flops": 804096,
+          "instructions": 195,
+          "rodata_bytes_read": 97632,
+          "source_bytes_read": 0
+        }
+      }
+    },
     "xent_tiled": {
       "arena_bytes": 153216,
       "sections": {
@@ -406,6 +611,47 @@
           "bytes_written": 208008,
           "gemm_flops": 804096,
           "instructions": 191,
+          "rodata_bytes_read": 97632,
+          "source_bytes_read": 0
+        }
+      }
+    },
+    "xent_tiled_segment": {
+      "arena_bytes": 153216,
+      "sections": {
+        "eval": {
+          "attention_flops": 13824,
+          "bytes_read": 176080,
+          "bytes_written": 79732,
+          "gemm_flops": 384000,
+          "instructions": 68,
+          "rodata_bytes_read": 54240,
+          "source_bytes_read": 0
+        },
+        "merge": {
+          "attention_flops": 0,
+          "bytes_read": 14080,
+          "bytes_written": 99840,
+          "gemm_flops": 99840,
+          "instructions": 30,
+          "rodata_bytes_read": 0,
+          "source_bytes_read": 0
+        },
+        "step": {
+          "attention_flops": 0,
+          "bytes_read": 0,
+          "bytes_written": 0,
+          "gemm_flops": 0,
+          "instructions": 0,
+          "rodata_bytes_read": 0,
+          "source_bytes_read": 0
+        },
+        "train": {
+          "attention_flops": 41472,
+          "bytes_read": 441220,
+          "bytes_written": 208056,
+          "gemm_flops": 804096,
+          "instructions": 192,
           "rodata_bytes_read": 97632,
           "source_bytes_read": 0
         }

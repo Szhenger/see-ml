@@ -17,6 +17,7 @@ three implementations answer to one reference instead of to each other.
 Run: python3 -m unittest discover -s test/tool -p '*_test.py'
 """
 
+import itertools
 import math
 import os
 import sys
@@ -74,6 +75,12 @@ class TheCommittedFile(unittest.TestCase):
     def test_every_case_is_whole_and_inside_the_contract(self):
         cases = read_vectors(VECTORS)
         self.assertGreaterEqual(len(cases), 30)
+        # Rest buckets on both sides of the kernels' floor (2^-80), and past
+        # what float32 holds at all.
+        masses = [c["q_rest"] for c in cases if c["rest"] > 0.0]
+        self.assertTrue(any(m > 2.0 ** -80 for m in masses))
+        self.assertGreaterEqual(sum(m < 2.0 ** -80 for m in masses), 6)
+        self.assertGreaterEqual(sum(m < 2.0 ** -149 for m in masses), 3)
         self.assertEqual(len({c["name"] for c in cases}), len(cases))
         for c in cases:
             with self.subTest(case=c["name"]):
@@ -88,11 +95,6 @@ class TheCommittedFile(unittest.TestCase):
                 # those, and 0, negative, inf or NaN for a temperature of
                 # 0, below 0, inf or NaN — a bad file fails, never hangs.
                 self.assertEqual(math.frexp(c["t"])[0], 0.5, c["t"])
-                # Each backend holds the rest bucket: its mass is far above
-                # float32's smallest normal number (docs/compiler.md has
-                # the edges the vectors stay clear of).
-                if c["rest"] > 0.0:
-                    self.assertGreater(c["q_rest"], 1e-30)
                 # A gradient row sums to q's total less the teacher's: 0
                 # when the teacher's mass is whole.
                 mass = sum(c["probs"]) + c["rest"]
@@ -105,16 +107,16 @@ class TheOracle(unittest.TestCase):
 
     def pair(self, backend, case):
         """(loss, gradient) of the oracle's pair for one vector."""
-        dtype = np.float32 if backend.name.endswith("32") else np.float64
-        z = np.asarray([case["z"]], dtype)
+        z = backend.host(np.asarray([case["z"]], np.float64))
         ids = np.asarray([case["ids"]], np.int64)
         probs = np.asarray([case["probs"]], np.float32)
         rest = np.asarray([case["rest"]], np.float32)
         t = case["t"]
         loss, q, _ = fx.ctx_kl_forward(backend, z, ids, probs, rest, t, t * t)
         grad = fx.ctx_kl_backward(backend, q, ids, probs, rest, t, t * t,
-                                  np.array([self.SEED], dtype))
-        return float(np.asarray(loss)[0]), np.asarray(grad, np.float64)[0]
+                                  backend.host(np.array([self.SEED])))
+        return (float(backend.to_numpy(loss)[0]),
+                np.asarray(backend.to_numpy(grad), np.float64)[0])
 
     def test_float64_reproduces_the_reference(self):
         backend = fx.NumpyBackend("float64")
@@ -129,10 +131,22 @@ class TheOracle(unittest.TestCase):
                     grad, self.SEED * t * np.asarray(case["g"]), rtol=1e-9,
                     atol=1e-15)
 
+    def float32_backends(self):
+        """Every float32 backend this host has: each masks, selects and
+        reduces with its own library's operators."""
+        backends = [fx.NumpyBackend("float32")]
+        for make in (lambda: fx.TorchBackend("cpu"),
+                     lambda: fx.MlxBackend(tf32=False)):
+            try:
+                backends.append(make())
+            except (ImportError, fx.PlanError):
+                pass
+        return backends
+
     def test_float32_is_inside_the_kernels_bound(self):
-        backend = fx.NumpyBackend("float32")
-        for case in read_vectors(VECTORS):
-            with self.subTest(case=case["name"]):
+        for backend, case in itertools.product(self.float32_backends(),
+                                               read_vectors(VECTORS)):
+            with self.subTest(case=case["name"], backend=backend.name):
                 t = case["t"]
                 loss, grad = self.pair(backend, case)
                 want = t * t * case["loss"]
@@ -151,9 +165,11 @@ class TheOracle(unittest.TestCase):
                 teacher = np.zeros(case["c"])
                 teacher[case["ids"]] = case["probs"]
                 entry = 1e-4 * np.abs(exact) + 1e-30
+                stored = scale * case["rest"] * 2.0 ** -45
                 bound = np.where(kept,
                                  entry + 2e-6 * scale * (q + teacher),
-                                 entry + 1e-5 * scale * q * (1.0 + ratio))
+                                 entry + 1e-5 * scale * q * (1.0 + ratio) +
+                                 stored)
                 self.assertTrue(np.all(np.abs(grad - exact) <= bound),
                                 f"{np.max(np.abs(grad - exact) / bound):.3f} "
                                 "of the bound")

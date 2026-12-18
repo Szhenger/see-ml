@@ -342,7 +342,10 @@ class ReaderTest(unittest.TestCase):
             base = dict(input_ref=0, input_floats=4, label_kind=1, batch=4,
                         label_ref=16, label_bytes=16, loss_ref=32)
             base.update(fields)
-            return fx.Plan(assemble(64, **base))
+            # (a plan that stages class labels carries the loss they are for)
+            loss = [(11, 0, (N, base["label_ref"], N, N), (4, 8, 0))]
+            return fx.Plan(assemble(
+                64, train=loss if base["label_kind"] == 1 else [], **base))
         plan()  # [0, 16) | [16, 32) | [32, 36): apart
         for fields, says in (
                 (dict(input_ref=8), "input and label slots overlap"),
@@ -382,7 +385,13 @@ class ReaderTest(unittest.TestCase):
                         input_floats=4, label_kind=1, label_ref=80,
                         label_bytes=16, loss_ref=96)
             base.update(fields)
-            return fx.Plan(assemble(128, persistent=bytes(64), **base))
+            # (class labels come with a loss, token ids with a table)
+            ops = [(41, 0, (base["input_ref"], N, N, N), (4, 8 << 32 | 4, 0))
+                   ] if base["input_kind"] == 1 else []
+            if base["label_kind"] == 1:
+                ops.append((11, 0, (N, base["label_ref"], N, N), (4, 8, 0)))
+            return fx.Plan(assemble(128, train=ops, persistent=bytes(64),
+                                    **base))
         plan()
         for fields, says in (
                 (dict(persistent_size=48),
@@ -577,10 +586,8 @@ class InterpreterSelfCheck(unittest.TestCase):
     def run_ops(self, arena_floats, instructions, values, header=None):
         # A plan that stages the soft teacher block (`header`) scores on it
         # too: its eval program carries the train program's first ctx_kl.
-        programs = None
-        if header:
-            programs = {"eval": [next(i for i in instructions
-                                      if i[0] in (59, 60))]}
+        pair = [i for i in instructions if i[0] in (59, 60)]
+        programs = {"eval": pair[:1]} if pair else None
         plan = fx.Plan(assemble(4 * arena_floats, train=instructions,
                                 programs=programs, **(header or {})))
         ex = fx.Executor(plan, fx.NumpyBackend("float64"))
@@ -620,6 +627,13 @@ class InterpreterSelfCheck(unittest.TestCase):
         self.assertLess(np.abs(dx - numeric).max() / scale, tol)
 
     SCRATCH = 3000  # float offset of side outputs (cached statistics, P)
+
+    @staticmethod
+    def labels_at(offset, rows):
+        """The header of a plan that stages `rows` class labels at float
+        `offset`: what a cross-entropy may read as labels."""
+        return dict(label_kind=1, label_ref=4 * offset, label_bytes=4 * rows,
+                    batch=rows)
 
     def test_activations(self):
         x0 = np.linspace(-2.5, 2.5, 12)
@@ -732,7 +746,8 @@ class InterpreterSelfCheck(unittest.TestCase):
                    (rows, classes, 0)),
             lambda dy, x, dx, y: [(12, 0, (4 * (sc + 16), 4 * sc, 4 * dy,
                                            4 * dx), (rows, classes, 0))],
-            rng.standard_normal(n), seed, tol=5e-3)
+            rng.standard_normal(n), seed, tol=5e-3,
+            header=self.labels_at(sc, rows))
         target = {sc: rng.standard_normal(n)}
         self.check_vjp(          # mean squared error
             n, 1,
@@ -778,12 +793,15 @@ class InterpreterSelfCheck(unittest.TestCase):
         labels = np.array([0, 0], "<i4").view("<f4")
         out = self.run_ops(
             sc + 64, [(11, 0, (0, 4 * sc, 4 * 16, 4 * (sc + 16)), (2, 2, 0))],
-            {0: [0.0, 100.0, 0.0, 50.0], sc: labels})
+            {0: [0.0, 100.0, 0.0, 50.0], sc: labels},
+            header=self.labels_at(sc, 2))
         self.assertAlmostEqual(out[16], 75.0, places=4)
         masked = np.array([0, -1, 0], "<i4").view("<f4")
         out = self.run_ops(
             sc + 64, [(51, 0, (0, 4 * sc, 4 * 16, 4 * (sc + 16)), (3, 2, 0))],
-            {0: [0.0, 100.0, 9.0, -9.0, 0.0, 50.0], sc: masked})
+            {0: [0.0, 100.0, 9.0, -9.0, 0.0, 50.0], sc: masked},
+            header=dict(self.labels_at(sc, 3),
+                        data_flags=fx.formats.DATA_FLAG_MASKED_LOSS))
         self.assertAlmostEqual(out[16], 75.0, places=4)
         # KL: a teacher certain of the class the student has ruled out.
         word = fx.f32_bits(1.0) << 32 | fx.f32_bits(1.0)
@@ -889,6 +907,74 @@ class InterpreterSelfCheck(unittest.TestCase):
         want = fx.f32(t * t) * brackets
         self.assertTrue(math.isfinite(got))
         self.assertLess(abs(got - want) / want, 1e-12)
+
+    def test_the_ctx_kl_tail_takes_any_number_of_rows(self):
+        """The tail scores its rows a few at a time. Over 40 rows, every
+        seventh with a rest bucket f32 cannot hold, the whole is the
+        forward's own total, and any first rows are those rows' sum."""
+        rng = np.random.default_rng(5)
+        n, c, t = 40, 6, 0.05
+        logits = rng.standard_normal((n, c)).astype(np.float32)
+        ids = np.tile([0, 1], (n, 1))
+        logits[::7, 2:] -= 40.0
+        probs, rest = np.tile([0.5, 0.25], (n, 1)), np.full(n, 0.25)
+        ex = self.ctx_kl_eval(logits, ids, probs, rest, t)
+        tail = ex._eval_tail()
+        _, _, rows = fx.ctx_kl_forward(
+            fx.NumpyBackend("float64"), logits.astype(np.float64), ids, probs,
+            rest, fx.f32(t), 1.0)
+        for real in (1, 15, 16, 17, 33, n):
+            got, counted = ex._real_row_loss(tail, real)
+            self.assertEqual(counted, real)
+            want = fx.f32(t * t) * float(rows[:real].sum())
+            self.assertAlmostEqual(got / want, 1.0, places=6)
+        self.assertAlmostEqual(got / n / ex.mem.loss(), 1.0, places=6)
+
+    def test_the_log_domain_runs_only_where_a_row_needs_it(self):
+        """It is a second softmax over every row of the batch, hundreds of
+        MB at a language model's width."""
+        calls, real = [], fx._rest_in_log_domain
+
+        def counted(*args):
+            calls.append(1)
+            return real(*args)
+        fx._rest_in_log_domain = counted
+        try:
+            for gap, runs in ((5.0, 0), (80.0, 1)):
+                calls.clear()
+                z = np.zeros((3, 6))
+                z[1, 2:] -= gap
+                fx.ctx_kl_forward(
+                    fx.NumpyBackend("float64"), z, np.tile([0, 1], (3, 1)),
+                    np.full((3, 2), 0.375), np.full(3, 0.25), 1.0, 1.0)
+                self.assertEqual(len(calls), runs)
+        finally:
+            fx._rest_in_log_domain = real
+
+    def test_the_ctx_kl_tail_scores_a_held_rest_as_the_forward_does(self):
+        """A row whose rest bucket f32 cannot hold keeps a stand-in mass in
+        the stored q (2^-81): the tail must not log it. Row 0's rest sits 40
+        below its kept ids, 800 nats at T = 0.05; over every row the tail is
+        the forward's own total, and over one it is that row's."""
+        t = 0.05
+        logits = np.array([[0.0, 0.1, -40.0, -40.5, -41.0, -42.0],
+                           [0.3, -0.2, 0.1, 0.4, -0.1, 0.0],
+                           [9.0, 8.0, 0.0, 0.0, 0.0, 0.0]], np.float32)
+        ids = np.array([[0, 1], [3, 1], [1, 0]])
+        probs = np.array([[0.5, 0.3], [0.6, 0.1], [0.7, 0.3]])
+        rest = np.array([0.2, 0.3, 0.0])
+        ex = self.ctx_kl_eval(logits, ids, probs, rest, t)
+        q = np.frombuffer(ex.mem.export(), "<f4", 18, 72).reshape(3, 6)
+        self.assertAlmostEqual(q[0, 2:].astype(np.float64).sum() * 2.0 ** 81,
+                               1.0, places=6)
+        tail = ex._eval_tail()
+        self.assertEqual(tail[0], "ctx_kl")
+        everything, rows = ex._real_row_loss(tail, 3)
+        self.assertEqual(rows, 3)
+        self.assertAlmostEqual(everything / 3 / ex.mem.loss(), 1.0, places=6)
+        alone, _ = ex._real_row_loss(tail, 1)
+        self.assertGreater(alone / fx.f32(t * t), 0.2 * 790.0)
+        self.assertLess(alone / fx.f32(t * t), 0.2 * 830.0)
 
     def test_the_ctx_kl_tail_is_named_only_on_the_last_instruction(self):
         """ScanEvalTail names kCtxKl only when the forward closes the eval
@@ -1263,9 +1349,11 @@ class StagedSlotTest(unittest.TestCase):
     def test_the_label_slot_too_and_nothing_beside_them(self):
         for backend in (fx.NumpyBackend, self.Slots):
             with self.subTest(backend=backend.__name__):
+                # (the loss the labels are for stands in a program not run)
+                loss = {"eval": [(11, 0, (N, 48, N, N), (1, 8, 0))]}
                 plan = fx.Plan(assemble(64, train=[self.fill(48, 1)],
-                                        label_kind=1, label_ref=48,
-                                        label_bytes=4))
+                                        programs=loss, label_kind=1,
+                                        label_ref=48, label_bytes=4))
                 with self.assertRaisesRegex(fx.PlanError, "writes the staged "
                                             "label slot"):
                     fx.Executor(plan, backend("float64")).execute("train")
@@ -1274,7 +1362,7 @@ class StagedSlotTest(unittest.TestCase):
                 # in order.
                 plan = fx.Plan(assemble(
                     64, train=[self.fill(40, 2), self.fill(56, 2),
-                               self.fill(68, 1)],
+                               self.fill(68, 1)], programs=loss,
                     label_kind=1, label_ref=48, label_bytes=4))
                 ex = fx.Executor(plan, backend("float64"))
                 ex.mem.stage(48, struct.pack("<i", 3))
@@ -1574,6 +1662,120 @@ class DifferentialSuite(unittest.TestCase):
                 self.assertEqual(report["cpp_relaxed_executed"], 0)
                 covered |= set(report["opcodes"])
         self.assertEqual(set(fx.OPCODES.values()) - covered, NEVER_COMPILED)
+
+    def verdicts(self, name, header=None, section=None, opcode=None, **words):
+        """Plan `name` with header fields or one instruction's words altered
+        and the seal renewed, put before both loaders: (the device's
+        refusal, the reference's), None for a plan taken. The device's is
+        the probe's, which loads a plan as the engine does."""
+        from seeml import content_hash
+        with open(self.plans[name][0], "rb") as f:
+            blob = bytearray(f.read())
+        head = dict(zip(fx._HEADER_FIELDS, fx._HEADER.unpack_from(blob, 0)))
+        if section:
+            at, size = head[section + "_instr_offset"], fx._INSTRUCTION.size
+            at = next(a for a in range(at, at + size * head[
+                section + "_instr_count"], size) if struct.unpack_from(
+                    "<H", blob, a)[0] == opcode)
+            # op, flags, imm, then the four refs and the three dimensions
+            fields = list(fx._INSTRUCTION.unpack_from(blob, at))
+            for word, value in words.items():
+                index = {"kind": 0, "flags": 1, "ref0": 3, "ref1": 4,
+                         "rows": 7, "width": 8}[word]
+                fields[index] = value(fields[index], head)
+            blob[at:at + size] = fx._INSTRUCTION.pack(*fields)
+        blob = with_header(blob, plan_hash=0, **(header or {}))
+        blob = with_header(blob, plan_hash=content_hash.content_hash64_np(
+            np, bytes(blob)))
+        path = os.path.join(self.dir, "altered.seeu")
+        with open(path, "wb") as f:
+            f.write(blob)
+        done = subprocess.run([PROBE, "--plan", path, "--section", "train",
+                               "--cost"], stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, text=True)
+        self.assertIn(done.returncode, (0, 1), done.stderr)
+        try:
+            fx.Plan.load(path)
+            reference = None
+        except fx.PlanError as e:
+            reference = str(e)
+        return done.stderr if done.returncode else None, reference
+
+    def test_the_reference_refuses_what_the_device_refuses(self):
+        """One word altered at a time: every rule the plan's header and an
+        instruction's own words decide holds in both loaders, in the same
+        words (a review of 2026-12-17: the reference trained an xent+ctx-kl
+        plan whose cross-entropy read the teacher's ids as labels)."""
+        relaxed, masked = fx.FLAG_RELAXED, fx.formats.DATA_FLAG_MASKED_LOSS
+
+        def to(value):
+            return lambda word, head: value
+        for plan, change, says in (
+                ("dec_xent_ctx_kl_accum", dict(
+                    section="train", opcode=11, ref1=lambda ref, head:
+                    ref + 4 * head["batch"]),
+                 "softmax labels are not the plan's staged label slot"),
+                ("dec_f32", dict(
+                    section="eval", opcode=11, ref1=lambda ref, head:
+                    head["input_ref"]),
+                 "softmax labels are not the plan's staged label slot"),
+                ("dec_f32", dict(section="train", opcode=11, rows=to(6)),
+                 "softmax row count disagrees with the plan batch"),
+                ("dec_f32", dict(section="eval", opcode=11, width=to(39)),
+                 "plan softmax class widths disagree across programs"),
+                ("dec_f32", dict(header=dict(label_kind=2)),
+                 "softmax cross-entropy in a plan without class labels"),
+                ("dec_masked", dict(header=lambda head: dict(
+                    data_flags=head["data_flags"] & ~masked)),
+                 "masked cross-entropy in a plan without the masked-loss flag"),
+                ("dec_f32", dict(header=lambda head: dict(
+                    data_flags=head["data_flags"] | masked)),
+                 "plain cross-entropy in a plan that carries the masked-loss "
+                 "flag"),
+                ("dec_ctx_kl", dict(header=lambda head: dict(
+                    data_flags=head["data_flags"] | masked)),
+                 "plan carries the masked-loss flag but no masked "
+                 "cross-entropy"),
+                ("dec_f32", dict(
+                    section="train", opcode=41, ref0=lambda ref, head:
+                    head["label_ref"]),
+                 "embedding tokens are not the plan's staged input slot"),
+                ("dec_f32", dict(section="eval", opcode=41, rows=to(6)),
+                 "embedding row count disagrees with the plan batch"),
+                ("dec_f32", dict(header=dict(seq_len=5)),
+                 "token plan sequence length must be nonzero and divide the "
+                 "batch"),
+                ("dec_f32", dict(header=dict(input_kind=2)),
+                 "embedding gather in a plan without token input"),
+                ("mlp_unfused", dict(header=dict(input_kind=2)),
+                 "unknown plan input kind 2"),
+                ("dec_tiled", dict(section="eval", opcode=47,
+                                   flags=to(relaxed)),
+                 "a relaxed instruction outside the train / step programs"),
+                # (an SGD step in place of a GELU: the same operand words)
+                ("mlp_unfused", dict(section="eval", opcode=22, kind=to(17)),
+                 "an optimizer step outside the train / step programs (opcode "
+                 "17)"),
+                ("dec_ctx_kl", dict(section="eval", opcode=59,
+                                    flags=to(relaxed)),
+                 "unknown or misplaced instruction flags 32 (opcode 59)"),
+                ("dec_f32", dict(section="train", opcode=3, flags=to(1)),
+                 "unknown or misplaced instruction flags 1 (opcode 3)"),
+                ("mlp_unfused", dict(section="train", opcode=1,
+                                     flags=to(1 | 8)),
+                 "GEMM addend combined with a bias / activation epilogue")):
+            change = dict(change)
+            if callable(change.get("header")):
+                with open(self.plans[plan][0], "rb") as f:
+                    head = fx._HEADER.unpack(f.read(fx._HEADER.size))
+                change["header"] = change["header"](
+                    dict(zip(fx._HEADER_FIELDS, head)))
+            with self.subTest(plan=plan, says=says):
+                device, reference = self.verdicts(plan, **change)
+                self.assertIn(says, device or "(the device takes it)")
+                self.assertIn(says, reference or "(the reference takes it)")
+        for plan in ("dec_f32", "dec_masked", "dec_xent_ctx_kl_accum"):
+            self.assertEqual(self.verdicts(plan), (None, None), plan)
 
     def test_the_corpus_check_mirrors_the_feeder_contract(self):
         """CR2 #143 F47: Corpus.check holds the corpus to every rule the C++

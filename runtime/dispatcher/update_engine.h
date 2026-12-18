@@ -246,6 +246,12 @@ class UpdateEngine {
   uint64_t relaxed_declined() const { return relaxed_declined_; }
   const char* backend_name() const;
   std::string backend_device() const;
+  /// Whether an evaluation counts accuracy: the label slot holds class
+  /// labels — all of it (label_kind 1), or its first word a row beside a
+  /// teacher's block (label_kind 3) — and the eval program runs a class
+  /// softmax over the batch. The mixed objective has both; a lone ctx-kl
+  /// has the labels and no such softmax.
+  [[nodiscard]] bool MeasuresAccuracy() const;
   const std::string& backend_note() const { return backend_note_; }
   /// Instructions the backend has run on a relaxed kernel (plan v18) since
   /// it was selected — ExecutorBackend::relaxed_executions. Zero on the

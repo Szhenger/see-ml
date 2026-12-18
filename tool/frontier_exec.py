@@ -424,10 +424,13 @@ def header_enum_violation(h):
 class Plan:
     """A parsed .seeu blob: the header as attributes, the four instruction
     streams, and the byte sections. The device's load contract is checked
-    here (header_violation, header_enum_violation) because nothing
-    downstream re-checks it — this is a build-host tool, but it must
-    neither index outside a file someone handed it nor run a plan the
-    device would refuse."""
+    here — every rule that the header and an instruction's own words decide
+    — because nothing downstream re-checks it: this is a build-host tool,
+    but it must neither index outside a file someone handed it nor run a
+    plan the device would refuse. What an operand's extent decides is held
+    as the bytes are touched (SlotMemory._check, _check_write): the
+    validator's per-opcode extents, and its rule that an instruction's
+    operands do not overlap, have no second copy here."""
 
     def __init__(self, blob, path="<memory>"):
         self.path, self.blob = path, blob
@@ -457,6 +460,7 @@ class Plan:
         self.soft_classes, self.soft_temperature_bits = \
             self._scan_soft_teacher()
         self._check_soft_block_is_staged()
+        self._check_executor_contract()
         # v18 / v20: the instructions a certified relaxed kernel may run —
         # all of them, and the frozen-weight GEMMs among them.
         relaxed = [i for name in ("train", "step") for i in self.sections[name]
@@ -622,6 +626,111 @@ class Plan:
                 f"{self.path}: plan stages the soft teacher block "
                 "(label_kind 3) but its train and eval programs do not both "
                 "carry a ctx_kl")
+
+    # What an opcode's flags word may carry (the validator's FlagsOk): the
+    # bits, the plan version that defined them, the opcodes they are for.
+    _FLAG_RULES = (
+        (formats.FLAG_EPILOGUE_BIAS, 5, (1, 43)),
+        (formats.FLAG_EPILOGUE_ACT_MASK, 5, (1, 29, 43)),
+        (formats.FLAG_GEMM_ADDEND, 14, (1, 2, 3)),
+        (formats.FLAG_Q8_COL_SCALE, 17, (29, 30)),
+        (FLAG_RELAXED, 18, RELAXED_GEMM_OPCODES),
+        (FLAG_RELAXED, 20, RELAXED_ATTENTION_OPCODES),
+        (FLAG_RELAXED, formats.SEEU_TILED_SEGMENT_MASK_VERSION, (57,)))
+
+    def _check_flags(self, ins, where):
+        """Every set bit is one this opcode defines in this plan's version:
+        an interpreter applies, or ignores, the word without asking."""
+        allowed = 0
+        for bits, version, opcodes in self._FLAG_RULES:
+            if self.version >= version and ins.opcode in opcodes:
+                allowed |= bits
+        if ins.flags & ~allowed:
+            raise PlanError(f"{where}: unknown or misplaced instruction flags "
+                            f"{ins.flags} (opcode {ins.opcode})")
+        if ins.flags & formats.FLAG_GEMM_ADDEND and ins.flags & (
+                formats.FLAG_EPILOGUE_BIAS | formats.FLAG_EPILOGUE_ACT_MASK):
+            raise PlanError(f"{where}: GEMM addend combined with a bias / "
+                            "activation epilogue")
+
+    def _check_staged_reads(self, ins, where):
+        """A cross-entropy indexes its rows with raw labels and a gather its
+        table with raw token ids. What is proven of either — every id below
+        the width it indexes — is proven of the staged slot's rows alone, so
+        that is the operand, its rows are the batch, and the plan declares
+        what it stages (contract.cc, SoftmaxLabelsAreStaged and
+        EmbeddingTokensAreStaged). Any other operand reads bytes nothing
+        checked: under --loss xent+ctx-kl, the teacher's ids as labels."""
+        why = None
+        if ins.opcode in (11, 12, 51, 52):
+            masked = bool(self.data_flags & formats.DATA_FLAG_MASKED_LOSS)
+            if ins.opcode in (51, 52) and not masked:
+                why = ("masked cross-entropy in a plan without the "
+                       "masked-loss flag")
+            elif ins.opcode in (11, 12) and masked:
+                why = ("plain cross-entropy in a plan that carries the "
+                       "masked-loss flag")
+            elif self.label_kind not in (1, LABEL_KIND_SOFT_TEACHER):
+                why = "softmax cross-entropy in a plan without class labels"
+            elif ins.src[1] != self.label_ref:
+                why = "softmax labels are not the plan's staged label slot"
+            elif ins.out[0] != self.batch:
+                why = "softmax row count disagrees with the plan batch"
+        elif ins.opcode == 41:
+            if self.input_kind != 1:
+                why = "embedding gather in a plan without token input"
+            elif ins.src[0] != self.input_ref:
+                why = "embedding tokens are not the plan's staged input slot"
+            elif ins.out[0] != self.batch:
+                why = "embedding row count disagrees with the plan batch"
+        if why:
+            raise PlanError(f"{where}: {why}")
+
+    def _check_executor_contract(self):
+        """The executor contract (runtime/loader/contract.cc) and the
+        loader's scans over the programs (plan_loader.cc), in their words:
+        the flags, what a data-dependent read may read, where a relaxed
+        instruction or an optimizer step may stand, the one softmax width
+        the labels are bounded by, and a token plan's geometry."""
+        widths, opcodes = set(), set()
+        for name in SECTIONS:
+            for index, ins in enumerate(self.sections[name]):
+                where = f"{self.path}: {name} #{index}"
+                opcodes.add(ins.opcode)
+                if ins.opcode in (11, 51):
+                    widths.add(ins.out[1])
+                self._check_flags(ins, where)
+                self._check_staged_reads(ins, where)
+                if name in ("eval", "merge"):  # these score or merge
+                    if ins.flags & FLAG_RELAXED:
+                        raise PlanError(f"{where}: a relaxed instruction "
+                                        "outside the train / step programs "
+                                        f"(opcode {ins.opcode})")
+                    if ins.opcode in (17, 18, 58):
+                        raise PlanError(f"{where}: an optimizer step outside "
+                                        "the train / step programs (opcode "
+                                        f"{ins.opcode})")
+        why = None
+        if len(widths) > 1:
+            why = "plan softmax class widths disagree across programs"
+        elif self.label_kind == 1 and not widths:
+            why = ("class-label plan carries no softmax cross-entropy — its "
+                   "labels could never be validated")
+        elif (self.data_flags & formats.DATA_FLAG_MASKED_LOSS
+              and not opcodes & {51, 52}):
+            why = ("plan carries the masked-loss flag but no masked "
+                   "cross-entropy")
+        elif self.input_kind > 1:
+            why = f"unknown plan input kind {self.input_kind}"
+        elif self.input_kind == 1 and not self.vocab():
+            why = ("token plan carries no embedding — its token ids could "
+                   "never be validated")
+        elif self.input_kind == 1 and (not self.seq_len or
+                                       self.batch % self.seq_len):
+            why = ("token plan sequence length must be nonzero and divide "
+                   "the batch")
+        if why:
+            raise PlanError(f"{self.path}: {why}")
 
     def _scan_soft_teacher(self):
         """The loader's scan (A2): every 59/60 of every program names one
@@ -921,6 +1030,18 @@ class Corpus:
                 raise PlanError(f"{path}: a loss mask needs token records")
             if version >= 4:
                 self._soft_header(path, flags, reserved0, reserved1)
+        why = None
+        if not self.num_samples or not self.input_dim:
+            why = "empty dataset"
+        elif self.input_kind > 1 or (version < 2 and self.input_kind):
+            why = "unknown input kind"
+        elif self.input_kind == 1 and (self.label_kind != 1 or self.label_dim):
+            why = ("token corpora derive next-token class labels (label_kind "
+                   "1, label_dim 0)")
+        elif self.label_kind == 2 and not self.label_dim:
+            why = "label dim out of range"
+        if why:
+            raise PlanError(f"{path}: {why}")
         self.masked = bool(flags & formats.SDS_FLAG_MASKED)
         self._raw, self.content_hash, self.split_hash = raw, None, 0
         n, d = self.num_samples, self.input_dim
@@ -1179,19 +1300,14 @@ class Corpus:
             if self.input_dim != plan.seq_len:
                 raise PlanError(f"the corpus holds {self.input_dim}-token "
                                 f"records; the plan wants {plan.seq_len}")
-            if plan.input_floats != plan.batch:
-                raise PlanError("token plan input slot does not hold one id "
-                                "per batch row")
-            if plan.label_kind == 1:
-                if plan.label_bytes != plan.batch * 4:
-                    raise PlanError("token plan label slot does not hold one "
-                                    "id per batch row")
-            elif plan_soft:
+            # (One id, and one class label, a batch row: the plan's own
+            # contract, held when it was read.)
+            if plan_soft:
                 if plan.label_bytes != plan.batch * (8 + 8 * self.soft_k):
                     raise PlanError("token plan label slot does not hold the "
                                     f"dataset's teacher block (k = "
                                     f"{self.soft_k})")
-            elif plan.label_kind != 0:
+            elif plan.label_kind not in (0, 1):
                 raise PlanError("token plans take class labels or none, not "
                                 "dense labels")
             if plan.batch % plan.seq_len:
@@ -1882,6 +1998,10 @@ def _softmax(x, t):
 
 
 PROB_FLOOR = 1e-12  # kernels::kPickedProbFloor
+# The ctx-kl rest bucket's floor: a rest mass below the first is taken in the
+# log domain, and the row's rest classes stored in shape at the second.
+CTX_KL_REST_FLOOR = 2.0 ** -80  # kernels::kCtxKlRestFloor
+CTX_KL_REST_HELD = 2.0 ** -81   # kernels::kCtxKlRestHeld
 
 
 def _log_probs(x, logits, probs):
@@ -2157,9 +2277,11 @@ def _kl_bwd(m, x, ins, step):
 # the kept ids hold nearly all the mass), and with r = 0 the rest term is
 # skipped, so log q_R is never taken of an empty bucket (k = C). Written
 # from the mathematics as whole-tensor expressions over two dense [N, C]
-# host arrays (the membership and the scattered p), so every reduction
-# runs through the backend's own `sum` — the certifier's relaxed lanes
-# included.
+# host arrays (the membership and the scattered p), so a reduction runs
+# through the backend's own `sum` — the certifier's relaxed lanes included —
+# with one exception: the forward's q_R as opcode 59 takes it
+# (`stored_rest`) is the sum of the f32 q it stores, in float64 in every
+# arm, because the kernel's is and the rows below the floor are found by it.
 
 def _soft_dense(np, ids, probs, classes):
     """(membership, teacher): [N, C] float64 host arrays — 1.0 on each
@@ -2187,19 +2309,22 @@ def ctx_kl_forward(x, logits, ids, probs, rest, temperature, scale,
 
     `stored_rest` is the instruction's rule for the rest mass q_R (opcode
     59 passes it): the sum over the rest's classes of the q the instruction
-    STORES — f32 — as the kernel and the backward take it, so a rest bucket
-    that underflows whole in f32 against r > 0 is a +inf loss here as on
-    the device, though this backend's own precision could still hold it.
-    Without it q_R is summed at the backend's precision: the mathematics,
-    for the reference tests. (log q_j of a kept id is from the logits either
-    way and has no such floor.)"""
+    STORES — f32 — as the kernel and the backward take it. Without it q_R
+    is summed at the backend's precision: the mathematics, for the
+    reference tests. Either way a q_R below CTX_KL_REST_FLOOR is taken in
+    the log domain, as the kernels take it — the rest's own log-sum-exp less
+    the row's — and q returned with that row's rest classes in shape at mass
+    CTX_KL_REST_HELD, so the backward divides by what it can hold. (log q_j
+    of a kept id is from the logits either way and has no such floor.)"""
     n, c = logits.shape
     member_h, teacher_h = _soft_dense(x.np, ids, probs, c)
     member, teacher = x.host(member_h), x.host(teacher_h)
     r = x.host(x.np.asarray(rest, x.np.float64))
     z = logits / temperature
-    shifted = z - x.max(z, -1)
-    logq = shifted - x.log(x.sum(x.exp(shifted), -1, keepdims=True))
+    row_max = x.max(z, -1)
+    shifted = z - row_max
+    log_sum = x.log(x.sum(x.exp(shifted), -1, keepdims=True))
+    logq = shifted - log_sum
     q = x.exp(logq)
     if stored_rest:
         stored = x.np.asarray(x.to_numpy(q), x.np.float32).astype(
@@ -2221,10 +2346,39 @@ def ctx_kl_forward(x, logits, ids, probs, rest, temperature, scale,
     ones, zeros = x.host(hnp.ones(n)), x.host(hnp.zeros(n))
     top = x.sum(x.where(held, teacher * (
         x.log(x.where(held, teacher, ones_nc)) - logq), zeros_nc), -1)
-    tail = x.where(spill, r * (x.log(x.where(spill, r, ones)) -
-                               x.log(x.where(spill, q_rest, ones))), zeros)
+    # The rest bucket: logged from q_R above the floor, in the log domain
+    # below it (a NaN q_R is not below it, as in the kernels). The second
+    # softmax that takes is run only for a batch with such a row: at a
+    # language model's width it is hundreds of MB that few batches need.
+    low = spill & (q_rest < CTX_KL_REST_FLOOR)
+    log_q_rest = x.log(x.where(spill & ~low, q_rest, ones))
+    if hnp.asarray(x.to_numpy(low)).any():
+        log_low, q_low = _rest_in_log_domain(x, z, member, row_max, log_sum)
+        log_q_rest = x.where(low, log_low, log_q_rest)
+        q = x.where(low.reshape((n, 1)) & (member <= 0.0), q_low, q)
+    tail = x.where(spill, r * (x.log(x.where(spill, r, ones)) - log_q_rest),
+                   zeros)
     brackets = top + tail
     return (scale * x.sum(brackets, 0) / n).reshape((1,)), q, brackets
+
+
+def _rest_in_log_domain(x, z, member, row_max, log_sum):
+    """(log q_R [N], the rest classes' q at mass CTX_KL_REST_HELD [N, C]) of
+    rows of z = logits / T, over the classes `member` does not mark — the
+    kernels' RestSoftmax / ctx_hold_rest. A rest of -inf logits holds no
+    mass to share out: log q_R is -inf and its q stays 0."""
+    hnp, (n, c) = x.np, z.shape
+    outside = member <= 0.0
+    zeros, far = x.host(hnp.zeros((n, c))), x.host(hnp.full((n, c), -hnp.inf))
+    rest_max = x.max(x.where(outside, z, far), -1)
+    some = rest_max > -hnp.inf
+    e = x.where(outside & some, x.exp(z - x.where(some, rest_max,
+                                                  x.host(hnp.zeros((n, 1))))),
+                zeros)
+    rest_sum = x.where(some, x.sum(e, -1, keepdims=True),
+                       x.host(hnp.ones((n, 1))))
+    log_q_rest = (rest_max - row_max) + (x.log(rest_sum) - log_sum)
+    return log_q_rest.reshape((n,)), CTX_KL_REST_HELD * (e / rest_sum)
 
 
 def ctx_kl_backward(x, q, ids, probs, rest, temperature, scale, seed):
@@ -3038,37 +3192,26 @@ class Executor:
         return self.mem.loss() * real, real
 
     def _ctx_kl_row_loss(self, tail, real):
-        """The ctx-kl rows' losses, each scored as the forward scores it:
-        log q_j = z_j / T - lse from the row's LOGITS in float64 (not the
-        log of the stored f32 q, which underflows to 0 at a small T while
-        p_j > 0 and the forward's loss is finite), q_R the float64 sum of
-        the stored q over the row's rest classes, the bracket times the
-        plan's f32 scale word."""
-        np = self.mem.np
-        _, q_ref, soft_ref, (c, k, t, scale), logits_ref = tail
-        n = self.plan.batch
-        q = np.asarray(self.x.to_numpy(self.mem.read(q_ref, (n, c))),
-                       np.float64)
-        z = np.asarray(self.x.to_numpy(self.mem.read(logits_ref, (n, c))),
-                       np.float64) / t
-        ids, probs, rest = soft_block(self.mem, soft_ref, n, k)
-        total = 0.0
-        with np.errstate(divide="ignore", invalid="ignore"):
-            for r in range(real):
-                top = float(z[r].max())
-                lse = top + math.log(float(np.exp(z[r] - top).sum()))
-                p = probs[r].astype(np.float64)
-                held = ~(p <= 0)  # the kernel's skip: a NaN is not skipped
-                bracket = float(np.sum(p[held] * (
-                    np.log(p[held]) - (z[r, ids[r][held]] - lse))))
-                if not rest[r] <= 0:
-                    others = np.ones(c, bool)
-                    others[ids[r]] = False
-                    bracket += float(rest[r]) * (
-                        math.log(float(rest[r])) -
-                        float(np.log(q[r][others].sum())))
-                total += scale * bracket
-        return total
+        """The real rows' losses, each scored exactly as the forward scores
+        it, because the forward scores it: its own brackets over those rows'
+        logits and teachers (ctx_kl_forward, in float64), times the plan's
+        f32 scale word. So a kept id, or a whole rest bucket, that f32 q
+        cannot hold keeps its finite loss here too."""
+        np, host = self.mem.np, NumpyBackend("float64")
+        _, _, soft_ref, (c, k, t, scale), logits_ref = tail
+        n, total = self.plan.batch, 0.0
+        logits = self.x.to_numpy(self.mem.read(logits_ref, (n, c)))
+        teacher = soft_block(self.mem, soft_ref, n, k)
+        # A few rows at a time: the forward holds a dozen arrays of its rows
+        # in float64, and a language model's rows are wide.
+        for lo in range(0, real, 16):
+            rows = slice(lo, min(real, lo + 16))
+            with np.errstate(divide="ignore", invalid="ignore"):
+                _, _, brackets = ctx_kl_forward(
+                    host, np.asarray(logits[rows], np.float64),
+                    *(a[rows] for a in teacher), t, scale, stored_rest=True)
+            total += float(brackets.sum())
+        return scale * total
 
     def evaluate(self, corpus):
         """Eval-program loss over one pass in compiled-batch chunks, as the

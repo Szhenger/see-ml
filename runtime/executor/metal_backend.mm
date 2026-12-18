@@ -23,6 +23,7 @@
 
 #include "runtime/executor/kernel_policy.h"
 #include "runtime/executor/metal_kernels.h"
+#include "runtime/executor/update_kernels.h"
 #include "runtime/verifier/plan_validator.h"
 #include "source/parallel/parallel_for.h"
 
@@ -234,9 +235,16 @@ constexpr uint32_t kElementwiseGroup = 256;
 static_assert(kElementwiseGroup % 32 == 0,
               "an elementwise threadgroup is whole simdgroups of 32");
 std::string MetalKernelConstants() {
+  // A float crosses as its bits: no decimal to round, no literal to drift.
+  const auto float_bits = [](float v) {
+    return "as_type<float>(" + std::to_string(std::bit_cast<uint32_t>(v)) +
+           "u)\n";
+  };
   return "#define CTX_KL_MAX_K " + std::to_string(up::kCtxKlMaxK) +
          "u\n#define CTX_KL_ROWS " + std::to_string(kElementwiseGroup / 32) +
-         "u\n";
+         "u\n#define CTX_KL_REST_FLOOR " +
+         float_bits(kernels::kCtxKlRestFloor) + "#define CTX_KL_REST_HELD " +
+         float_bits(kernels::kCtxKlRestHeld);
 }
 constexpr uint32_t kGemmTile = 64;
 constexpr uint32_t kGemmThreads = 128;  // 4 simdgroups of 32
@@ -441,6 +449,11 @@ class MetalBackend final : public ExecutorBackend {
   std::string revalidation_error_;
   bool HazardWithPending(const InstructionExtents& ex) const;
   void RecordPending(const InstructionExtents& ex);
+  /// Room for `rows` floats in the scratch a loss forward leaves its rows
+  /// in. The scratch is bound per encoder, so growing it ends this one and
+  /// opens the next over the new buffer. Where the allocation fails the old
+  /// buffer and its size stand.
+  std::expected<void, std::string> EnsureScratch(uint32_t rows);
   std::expected<void, std::string> EnsureEncoder();
   void Dispatch(Pipe pipe, const KArgs& a, uint32_t threads_x, uint32_t group,
                 bool scratch = false);
@@ -1214,6 +1227,18 @@ void MetalBackend::RecordPending(const InstructionExtents& ex) {
     if (e.rodata || e.source) continue;
     (e.write ? pending_writes_ : pending_reads_).push_back({e.off, e.bytes});
   }
+}
+
+std::expected<void, std::string> MetalBackend::EnsureScratch(uint32_t rows) {
+  if (rows <= scratch_floats_) return {};
+  if (auto r = Flush(); !r) return r;
+  id<MTLBuffer> grown =
+      [device_ newBufferWithLength:size_t{rows} * sizeof(float)
+                           options:MTLResourceStorageModeShared];
+  if (!grown) return std::unexpected("scratch allocation failed");
+  scratch_ = grown;
+  scratch_floats_ = rows;
+  return EnsureEncoder();
 }
 
 std::expected<void, std::string> MetalBackend::EnsureEncoder() {
@@ -2030,15 +2055,7 @@ std::expected<void, std::string> MetalBackend::EncodeLoss(
       ref(3, ins.in[3]);
       a.rows = U32(ins.out[0]);
       a.cols = U32(ins.out[1]);
-      if (a.rows > scratch_floats_) {
-        // The scratch is bound per encoder: end this one, grow, rebind.
-        if (auto r = Flush(); !r) return r;
-        scratch_ = [device_ newBufferWithLength:size_t{a.rows} * sizeof(float)
-                                        options:MTLResourceStorageModeShared];
-        if (!scratch_) return std::unexpected("scratch allocation failed");
-        scratch_floats_ = a.rows;
-        if (auto r = EnsureEncoder(); !r) return r;
-      }
+      if (auto r = EnsureScratch(a.rows); !r) return r;
       Dispatch(kPXentFwd, a, a.rows * 32u, kElementwiseGroup, true);
       Dispatch(kPXentFinish, a, 1, 1, true);
       return {};
@@ -2062,14 +2079,7 @@ std::expected<void, std::string> MetalBackend::EncodeLoss(
       ref(3, ins.in[3]);
       a.rows = U32(ins.out[0]);
       a.cols = U32(ins.out[1]);
-      if (a.rows > scratch_floats_) {
-        if (auto r = Flush(); !r) return r;
-        scratch_ = [device_ newBufferWithLength:size_t{a.rows} * sizeof(float)
-                                        options:MTLResourceStorageModeShared];
-        if (!scratch_) return std::unexpected("scratch allocation failed");
-        scratch_floats_ = a.rows;
-        if (auto r = EnsureEncoder(); !r) return r;
-      }
+      if (auto r = EnsureScratch(a.rows); !r) return r;
       Dispatch(kPXentMaskedFwd, a, a.rows * 32u, kElementwiseGroup, true);
       Dispatch(kPXentMaskedFinish, a, 1, 1, true);
       return {};
@@ -2089,8 +2099,8 @@ std::expected<void, std::string> MetalBackend::EncodeLoss(
     // Context distillation (v28): the row kernel leaves each row's bucket
     // KL in scratch and the finish kernel folds them; the backward is one
     // row kernel. Words: out[0] = N << 32 | C, out[1] = loss scale bits <<
-    // 32 | T bits (a zero high word is 1.0, as the CPU backend reads it),
-    // out[2] = k. Within the static limits (WithinKernelLimits).
+    // 32 | T bits, both as written (CtxKlWordsOf, cpu_backend.cc), out[2] =
+    // k. Within the static limits (WithinKernelLimits).
     case up::OpCode::kCtxKlFwd:
     case up::OpCode::kCtxKlBwd: {
       const bool fwd =
@@ -2113,14 +2123,7 @@ std::expected<void, std::string> MetalBackend::EncodeLoss(
         Dispatch(kPCtxKlBwd, a, a.rows * 32u, kElementwiseGroup);
         return {};
       }
-      if (a.rows > scratch_floats_) {
-        if (auto r = Flush(); !r) return r;
-        scratch_ = [device_ newBufferWithLength:size_t{a.rows} * sizeof(float)
-                                        options:MTLResourceStorageModeShared];
-        if (!scratch_) return std::unexpected("scratch allocation failed");
-        scratch_floats_ = a.rows;
-        if (auto r = EnsureEncoder(); !r) return r;
-      }
+      if (auto r = EnsureScratch(a.rows); !r) return r;
       Dispatch(kPCtxKlFwd, a, a.rows * 32u, kElementwiseGroup, true);
       Dispatch(kPCtxKlFinish, a, 1, 1, true);
       return {};

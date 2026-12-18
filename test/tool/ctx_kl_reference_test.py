@@ -235,14 +235,32 @@ class CtxKlReference(unittest.TestCase):
                 far, np.array([[0, 1]]), np.array([[0.5, 0.5]]),
                 np.array([0.0]), 1.0)).all())
 
-    def test_a_rest_the_student_rules_out_is_infinite(self):
-        # r > 0 where q_R underflows to 0: +inf, unclamped — the gate
-        # refuses a non-finite loss, as it does today.
-        far = np.array([[0.0, 0.0, -1e4, -1e4]])
-        with np.errstate(divide="ignore", invalid="ignore"):
-            loss = self.loss(far, np.array([[0, 1]]), np.array([[0.4, 0.4]]),
-                             np.array([0.2]), 1.0)[0]
+    def test_a_rest_the_student_all_but_rules_out_is_exact(self):
+        # r > 0 where q_R is far past float64's underflow (e^-1e4): the rest
+        # bucket is scored in the log domain, log q_R = -1e4 + log 2 - log 2,
+        # and the gradient shares r out over the rest as the student does.
+        # Only a rest of -inf logits has no finite score.
+        far = np.array([[0.0, 0.0, -1e4, -1e4 - 1.0]])
+        ids, probs = np.array([[0, 1]]), np.array([[0.4, 0.4]])
+        rest = np.array([0.2])
+        share = np.array([1.0, math.exp(-1.0)]) / (1.0 + math.exp(-1.0))
+        log_rest = -1e4 + math.log1p(math.exp(-1.0)) - math.log(2.0)
+        want = 0.8 * (math.log(0.4) - math.log(0.5)) + \
+            0.2 * (math.log(0.2) - log_rest)
+        for t in (1.0, 0.05):
+            with np.errstate(divide="raise", invalid="raise"):
+                loss = self.loss(t * far, ids, probs, rest, t)[0]
+                grad = self.grad(t * far, ids, probs, rest, t)
+            self.assertAlmostEqual(loss, t * t * want, delta=1e-12 * want)
+            np.testing.assert_allclose(
+                grad, t * np.concatenate([[0.1, 0.1], -0.2 * share])[None],
+                rtol=1e-12)
+            self.assertLess(abs(grad.sum()), 1e-15)
+        gone = np.array([[0.0, 0.0, -math.inf, -math.inf]])
+        with np.errstate(divide="ignore"):
+            loss, q, _ = self.loss(gone, ids, probs, rest, 1.0)
         self.assertEqual(loss, math.inf)
+        np.testing.assert_array_equal(q, [[0.5, 0.5, 0.0, 0.0]])
 
     def test_a_mixed_teacher_is_the_composite_objective(self):
         """(1 - w) xent + w ctx-kl at T = 1, and ctx-kl alone against the
@@ -355,13 +373,13 @@ class CtxKlInterpreter(unittest.TestCase):
                                        grad.ravel(),
                                        atol=1e-7 * np.abs(grad).max())
 
-    def test_59_sums_the_rest_from_the_q_it_stores(self):
+    def test_59_holds_the_rest_that_f32_cannot_store(self):
         """The rest mass is the stored f32 q's — the kernels' rule, and what
-        the backward reads back. Where every rest class's q underflows in
-        f32 against a teacher that put mass there, the instruction's loss
-        is +inf, as on the device, though this float64 backend could still
-        hold the sum; the mathematics (ctx_kl_forward by itself) scores the
-        same row finite. A kept id that far down is NOT a floor: its log q
+        the backward reads back — down to 2^-80. Below it the instruction
+        scores the rest in the log domain, the mathematics' value, and
+        stores its classes in shape at 2^-81, where the stored q (the
+        softmax itself above the floor) is a normal float for the backward
+        to divide by. A kept id that far down has no such floor: its log q
         is read off the logits."""
         from frontier_exec_test import assemble
         n, c, k, t = 1, 6, 2, 1.0
@@ -385,19 +403,24 @@ class CtxKlInterpreter(unittest.TestCase):
                                            soft: block.tobytes()},
                                     fx.NumpyBackend("float64"))
             return out[loss // 4], out[q // 4:q // 4 + c]
-        # Rest classes 110 nats down: e^-110 is below f32's least subnormal.
-        far = np.array([[0.0, 0.0, -110.0, -110.0, -110.0, -110.0]])
-        got, stored_q = instruction(far)
-        self.assertEqual(got, math.inf)
-        self.assertEqual(list(stored_q[2:]), [0.0] * 4)
-        exact = float(fx.ctx_kl_forward(fx.NumpyBackend("float64"), far, ids,
-                                        probs, rest, t, t * t)[0][0])
-        self.assertTrue(math.isfinite(exact))
-        self.assertAlmostEqual(
-            exact, 2 * 0.45 * (math.log(0.45) - math.log(0.5)) +
-            float(rest[0]) * (math.log(float(rest[0])) -
-                              (math.log(4.0) - 110.0 - math.log(2.0))),
-            delta=1e-6)
+        for gap, f32_holds in ((50.0, True), (70.0, False), (110.0, False),
+                               (800.0, False)):
+            far = np.full((1, c), -gap)
+            far[0, :k] = 0.0
+            far[0, 3] -= 1.0  # so the rest has a shape to keep
+            got, stored_q = instruction(far)
+            exact = float(fx.ctx_kl_forward(fx.NumpyBackend("float64"), far,
+                                            ids, probs, rest, t, t * t)[0][0])
+            share = np.exp(far[0, k:] + gap)
+            log_rest = -gap + math.log(share.sum()) - math.log(2.0)
+            self.assertAlmostEqual(
+                exact, 2 * 0.45 * (math.log(0.45) - math.log(0.5)) +
+                float(rest[0]) * (math.log(float(rest[0])) - log_rest),
+                delta=1e-6)
+            self.assertAlmostEqual(got, exact, delta=2e-7 * exact)
+            mass = math.exp(log_rest) if f32_holds else 2.0 ** -81
+            np.testing.assert_allclose(stored_q[k:],
+                                       mass * share / share.sum(), rtol=1e-6)
         # The same distance on a KEPT id is finite through the instruction.
         kept_far = np.array([[0.0, -110.0, 0.0, 0.0, 0.0, 0.0]])
         got, stored_q = instruction(kept_far)
@@ -483,15 +506,24 @@ class CtxKlInterpreter(unittest.TestCase):
         # each row's rest mass again in float64 (loss.cc, RestOf), which is
         # the table's rule for a site.
         import certify_numerics as cn
-        rng = np.random.default_rng(59)
-        plan, values, _, _ = self.plan_and_block(2, rng)
-        ex = cn.LockstepExecutor(plan, 8)
-        for off, raw in values.items():
-            ex.mem.stage(off, raw)
-        ex.execute("train")
-        for site in ("ctx_kl.fwd", "ctx_kl.bwd"):
-            self.assertEqual(ex.sites[site]["instances"], 1)
-            self.assertLess(ex.sites[site]["observed_rel"], 1e-5)
+        worst = {"ctx_kl.fwd": 0.0, "ctx_kl.bwd": 0.0}
+        for seed in range(59, 67):
+            plan, values, _, _ = self.plan_and_block(
+                2, np.random.default_rng(seed))
+            ex = cn.LockstepExecutor(plan, 8)
+            for off, raw in values.items():
+                ex.mem.stage(off, raw)
+            ex.execute("train")
+            for site in worst:
+                stat = ex.sites[site]
+                self.assertEqual(stat["instances"], 1)
+                self.assertLessEqual(stat["observed_rel"], stat["bound_rel"])
+                self.assertLess(stat["observed_rel"], 1e-5)
+                worst[site] = max(worst[site], stat["observed_rel"])
+        # Something was relaxed: an arm that reduces exactly measures 0 on
+        # every block (one of a few rows can round to the exact sum).
+        for site, observed in worst.items():
+            self.assertGreater(observed, 0.0, site)
         self.assertIn(60, cn.SITES)
         self.assertNotIn(60, cn.NOT_SITES)
 

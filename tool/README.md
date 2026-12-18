@@ -154,9 +154,13 @@ same for every record, so its keys and values are computed once and
 each batch starts from a copy of that cache; a sample of records also
 runs uncached, and the largest logit difference is reported and held to
 `--cache-tolerance` (a NaN on either path is a refusal, not a zero).
+A batch's rows are cut on four threads while the device computes the next
+batch's logits; the corpus is the same bytes at any thread count.
 `<out>.distill.json` records the provenance: the hashes of the
-teacher's files and of the context, k, T, the device, the records'
-digest and the library versions. Tier 2.
+teacher's files and of the context, the dtypes stored, k, T, the device,
+the records' digest and the library versions; a corpus never stands beside
+another's. A `--sds` corpus that names its tokenizer must name the
+teacher's, and `--out` may not be a file the pass reads. Tier 2.
 
 **`frontier_run.py`** is the frontier harness: `torch.compile` (eager or
 compiled, CPU or MPS, f32 or bf16) and MLX-LM LoRA (bf16 or true f32) on the

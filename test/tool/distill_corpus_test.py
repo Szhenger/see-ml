@@ -12,6 +12,7 @@ without them.
 Run: python3 -m unittest discover -s test/tool -p '*_test.py'
 """
 
+import concurrent.futures
 import contextlib
 import io
 import json
@@ -219,12 +220,22 @@ class TeacherPass(unittest.TestCase):
                                                  "transformers", "tokenizers",
                                                  "numpy"})
         self.assertEqual(prov["corpus"]["sha256"], dc.sha256_file(out))
+        # What the teacher left out, as the corpus holds it (in f32 there).
+        rest = corpus.soft_rest.astype(np.float64)
+        for key, value in (("min", rest.min()), ("max", rest.max()),
+                           ("mean", rest.mean())):
+            self.assertAlmostEqual(prov["rest"][key], value, delta=1e-7)
+        self.assertLess(prov["rest"]["min"], prov["rest"]["mean"])
+        self.assertLess(prov["rest"]["mean"], prov["rest"]["max"])
+        self.assertEqual((prov["teacher"]["stored_dtypes"],
+                          prov["teacher"]["config_dtype"]),
+                         (["F32"], "float32"))
 
     def test_a_distill_weight_stores_the_mixed_target(self):
         """--distill-weight W: every position's stored block is the top-k
         and rest of W * teacher + (1 - W) * onehot(next token), mixed before
-        the cut — so the label is always kept, with at least 1 - W — and
-        the sidecar says so. W = 1 is the pass without the flag, byte for
+        the cut — so the label is kept, with at least 1 - W, for every W up
+        to k / (k + 1) — and the sidecar says so. W = 1 is the pass without the flag, byte for
         byte. Below 1 the temperature must be 1."""
         plain, _ = self.run_pass("--temperature", "1", out="t1.sds")
         same, _ = self.run_pass("--temperature", "1", "--distill-weight",
@@ -287,9 +298,9 @@ class TeacherPass(unittest.TestCase):
         records, _ = em.text_corpus_records(
             os.path.join(self.model, "tokenizer.json"), self.text, S, 320)
         # The corpus names the teacher's own tokenizer (another's is
-        # refused, below) — or, where no section can be built for this
-        # tokenizer, any name, which the pass cannot hold it to.
-        named = dc.teacher_tokenizer_hash(self.model) or 0xABC
+        # refused, below).
+        named = dc.teacher_tokenizer_hash(self.model)
+        self.assertTrue(named)
         with contextlib.redirect_stdout(io.StringIO()):
             em.export_token_sds(records, sds, tokenizer_hash=named)
         out, _ = self.run_pass(source=["--sds", sds], out="from_sds.sds")
@@ -435,28 +446,200 @@ class TeacherPass(unittest.TestCase):
                                      out="nan-middle.sds", code=1)
         finally:
             dc.cached_logits = real
-        self.assertEqual(len(calls), 2)  # refused at the batch it is in
+        self.assertEqual(len(calls), 3)  # the batch after it was under way
         self.assertIn("the teacher's logits are not finite", err)
         self.assertNotIn("cache check", err)
         self.assertFalse(os.path.exists(out))
 
+    def test_a_refusal_is_the_first_batchs_that_has_one(self):
+        """A batch's rows are cut while the next batch's logits are
+        computed, and its refusal still comes before anything the next
+        batch would be refused for: here the last batch but one holds a
+        NaN, and the last one fails its cache check, or its forward."""
+        real, calls = dc.cached_logits, []
+
+        def counted(*args):
+            calls.append(1)
+            return real(*args)
+
+        def two_faults(*args):
+            calls.append(1)
+            if len(calls) == batches and raises:
+                raise RuntimeError("out of memory")
+            logits = real(*args)
+            if len(calls) == batches - 1:
+                logits[0, 1, 2] = float("nan")
+            return logits + (1e-2 if len(calls) == batches else 0.0)
+        try:
+            dc.cached_logits = counted
+            self.run_pass("--verify-records", "1", out="counted.sds")
+            batches = len(calls)
+            self.assertGreater(batches, 2)
+            dc.cached_logits = two_faults
+            for raises in (False, True):
+                with self.subTest(the_last_forward_raises=raises):
+                    calls.clear()
+                    out, err = self.run_pass("--verify-records", "1",
+                                             out="two-faults.sds", code=1)
+                    self.assertEqual(len(calls), batches)
+                    self.assertIn("the teacher's logits are not finite", err)
+                    self.assertNotIn("moved the logits", err)
+                    self.assertFalse(os.path.exists(out))
+        finally:
+            dc.cached_logits = real
+
     def test_a_corpus_of_another_tokenizer_is_refused(self):
-        """--sds: a corpus that names its tokenizer names the teacher's."""
+        """--sds: a corpus that names its tokenizer names the teacher's,
+        and no corpus names one no section can be built for (Qwen2.5's, or
+        here one with a template): one that names any is another's there."""
         own = dc.teacher_tokenizer_hash(self.model)
+        unnamed = self.templated("no-section")
+        self.assertTrue(own)
+        self.assertEqual(dc.teacher_tokenizer_hash(unnamed), 0)
         records, _ = em.text_corpus_records(
             os.path.join(self.model, "tokenizer.json"), self.text, S, 320)
         named = os.path.join(self.tmp, "named.sds")
+        for teacher, name, code in (
+                (self.model, own ^ 0x5A5A, 1), (self.model, own, 0),
+                (self.model, 0, 0), (unnamed, own, 1), (unnamed, 0, 0)):
+            with self.subTest(teacher=os.path.basename(teacher), name=name):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    em.export_token_sds(records, named, tokenizer_hash=name)
+                _, err = self.run_pass("--teacher", teacher, code=code,
+                                       source=["--sds", named],
+                                       out="named-out.sds")
+                if code:
+                    self.assertIn("names another tokenizer", err)
+
+    def templated(self, name):
+        """A copy of the teacher whose tokenizer puts a token before and
+        after every text it encodes, as a BOS / EOS template does."""
+        from tokenizers import Tokenizer, processors
+        out = os.path.join(self.tmp, name)
+        shutil.copytree(self.model, out, dirs_exist_ok=True)
+        path = os.path.join(out, "tokenizer.json")
+        tok = Tokenizer.from_file(path)
+        mark = tok.id_to_token(7)
+        tok.post_processor = processors.TemplateProcessing(
+            single=f"{mark} $A {mark}", special_tokens=[(mark, 7)])
+        tok.save(path)
+        return out
+
+    def test_a_template_opens_the_context_and_enters_no_record(self):
+        """The records are the text's own ids — what --text-corpus says and
+        the device's ingest does — and the context keeps the BOS its
+        teacher's documents open with, without the EOS that would close it
+        before every record."""
+        teacher = self.templated("templated")
+        tok, _ = dc.encoder(teacher)
+        plain, _ = dc.encoder(self.model)
+        with open(self.context, encoding="utf-8") as f:
+            text = f.read()
+        ids = plain.encode(text).ids
+        self.assertEqual(tok.encode(text).ids, [7, *ids, 7])
+        self.assertEqual(dc.opening_ids(tok, text), [7, *ids])
+        self.assertEqual(dc.opening_ids(plain, text), ids)
+        self.assertEqual(dc.opening_ids(tok, ""), [])
+        want, _ = self.run_pass(out="plain-template.sds")
+        got, _ = self.run_pass("--teacher", teacher, out="templated.sds")
+        np.testing.assert_array_equal(fx.Corpus(np, got).tokens,
+                                      fx.Corpus(np, want).tokens)
+        np.testing.assert_array_equal(
+            fr.load_records(teacher, self.text, S),
+            fr.load_records(self.model, self.text, S))
+        with open(got + dc.SIDECAR, encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["context"]["tokens"], len(ids) + 1)
+
+    def test_the_sidecar_says_what_is_stored_beside_the_configs_word(self):
+        """SmolLM-135M's config says bfloat16 over F32 tensors."""
+        teacher = os.path.join(self.tmp, "says-bfloat16")
+        shutil.copytree(self.model, teacher, dirs_exist_ok=True)
+        path = os.path.join(teacher, "config.json")
+        with open(path, encoding="utf-8") as f:
+            config = json.load(f)
+        config["dtype"] = "bfloat16"
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(config, f)
+        out, _ = self.run_pass("--teacher", teacher, out="says.sds")
+        with open(out + dc.SIDECAR, encoding="utf-8") as f:
+            teacher = json.load(f)["teacher"]
+        self.assertEqual((teacher["stored_dtypes"], teacher["config_dtype"],
+                          teacher["run_dtypes"]),
+                         (["F32"], "bfloat16", ["float32"]))
+
+    def test_a_corpus_never_stands_beside_anothers_sidecar(self):
+        """A refused pass leaves the corpus and the sidecar that stood; one
+        stopped after the corpus is in place, while it hashes or writes the
+        sidecar, leaves the new corpus with none."""
+        def files(out):
+            found = []
+            for path in (out, out + dc.SIDECAR):
+                found.append(None)
+                if os.path.exists(path):
+                    with open(path, "rb") as f:
+                        found[-1] = f.read()
+            return found
+        out, _ = self.run_pass(out="pair.sds")
+        first = files(out)
+        self.assertNotIn(None, first)
+        real = dc.cached_logits
+        dc.cached_logits = lambda *args: real(*args) * float("nan")
+        try:
+            self.run_pass("--k", "3", out="pair.sds", code=1)
+        finally:
+            dc.cached_logits = real
+        self.assertEqual(files(out), first)
+
+        standing = []  # the sidecar's name at the instant of the stop
+
+        def stopped(*args, **kwargs):
+            standing.append(files(out)[1])
+            raise KeyboardInterrupt
+        for module, name in ((dc, "sha256_file"), (dc.json, "dump")):
+            with self.subTest(stopped_in=name):
+                real = getattr(module, name)
+                setattr(module, name, stopped)
+                try:
+                    with self.assertRaises(KeyboardInterrupt):
+                        self.run_pass("--k", "3", out="pair.sds")
+                finally:
+                    setattr(module, name, real)
+                corpus, sidecar = files(out)
+                self.assertNotEqual(corpus, first[0])
+                self.assertIsNone(sidecar)
+                self.assertFalse(os.path.exists(out + dc.SIDECAR + ".tmp"))
+                self.run_pass(out="pair.sds")  # the pair again
+                self.assertEqual(files(out)[0], first[0])
+                self.assertIsNotNone(files(out)[1])
+        self.assertEqual(standing, [None, None])  # nor half of one
+
+    def test_out_may_not_replace_what_the_pass_reads(self):
+        sds = os.path.join(self.tmp, "reads.sds")
+        records, _ = em.text_corpus_records(
+            os.path.join(self.model, "tokenizer.json"), self.text, S, 320)
         with contextlib.redirect_stdout(io.StringIO()):
-            em.export_token_sds(records, named, tokenizer_hash=own ^ 0x5A5A)
-        _, err = self.run_pass(source=["--sds", named], out="other.sds",
-                               code=1 if own else 0)
-        if own:
-            self.assertIn("names another tokenizer", err)
-        # One that names the teacher's, or none, is taken.
-        for good in (own, 0):
-            with contextlib.redirect_stdout(io.StringIO()):
-                em.export_token_sds(records, named, tokenizer_hash=good)
-            self.run_pass(source=["--sds", named], out="same.sds")
+            em.export_token_sds(records, sds)
+        link = os.path.join(self.tmp, "link.sds")
+        os.symlink(sds, link)
+        context = os.path.join(self.tmp, "noted.sds" + dc.SIDECAR)
+        shutil.copy(self.context, context)
+        from_sds = ["--sds", sds]
+        for out, source, extra, read in (
+                (sds, from_sds, (), sds), (link, from_sds, (), sds),
+                (self.text, None, (), self.text),
+                (self.context, None, (), self.context),
+                (os.path.join(self.model, "config.json"), None, (),
+                 os.path.join(self.model, "config.json")),
+                # ... and the sidecar is written too
+                (context[:-len(dc.SIDECAR)], None, ("--context", context),
+                 context)):
+            with self.subTest(out=os.path.basename(out)):
+                with open(read, "rb") as f:
+                    before = f.read()
+                _, err = self.run_pass(*extra, out=out, source=source, code=2)
+                self.assertIn("which the pass reads", err)
+                with open(read, "rb") as f:
+                    self.assertEqual(f.read(), before)
 
     def test_a_nan_on_the_uncached_path_is_refused(self):
         # The cache check compares the uncached pass with the cached one,
@@ -493,16 +676,19 @@ class TeacherPass(unittest.TestCase):
 
     def test_the_post_processing_is_byte_identical_to_the_merged_one(self):
         # sparse_teacher against the merged implementation, every array's
-        # bytes and dtype: random logits; coarse logits whose k-th and
-        # (k + 1)-th probabilities tie in most rows (the row-by-row rule);
-        # a small T whose probabilities underflow to exact zeros past the
-        # top few (ties among zeros at the boundary); k = 1 and k = V; and
-        # more rows than one row block, not a multiple of it.
+        # bytes and dtype, alone and over a pool of threads: random logits;
+        # coarse logits whose k-th and (k + 1)-th probabilities tie in most
+        # rows (the row-by-row rule); a small T whose probabilities
+        # underflow to exact zeros past the top few (ties among zeros at
+        # the boundary); k = 1 and k = V; and more rows than one row block,
+        # not a multiple of it.
         rng = np.random.default_rng(23)
-        n, v = dc.ROW_BLOCK * 2 + 37, 700
+        n, v = dc.ROW_BLOCK * 16 + 37, 700
         fine = (rng.standard_normal((n, v)) * 3).astype(np.float32)
         coarse = np.round(rng.standard_normal((n, v)) * 2).astype(np.float32)
         tied_rows = 0
+        pool = concurrent.futures.ThreadPoolExecutor(dc.ROW_WORKERS)
+        self.addCleanup(pool.shutdown)
         for name, logits, t, ks in (
                 ("fine", fine, 1.0, (1, 32, v)),
                 ("coarse", coarse, 1.0, (1, 5, 32, 256)),
@@ -510,11 +696,13 @@ class TeacherPass(unittest.TestCase):
             for k in ks:
                 with self.subTest(logits=name, k=k):
                     want = reference_sparse_teacher(logits, t, k)
-                    got = dc.sparse_teacher(np, logits, t, k)
-                    for a, b in zip(got, want):
-                        self.assertEqual(a.dtype, b.dtype)
-                        self.assertEqual(a.shape, b.shape)
-                        self.assertEqual(a.tobytes(), b.tobytes())
+                    for executor in (None, pool):
+                        got = dc.sparse_teacher(np, logits, t, k,
+                                                pool=executor)
+                        for a, b in zip(got, want):
+                            self.assertEqual(a.dtype, b.dtype)
+                            self.assertEqual(a.shape, b.shape)
+                            self.assertEqual(a.tobytes(), b.tobytes())
                     if k < v:
                         p = np.sort(want[1], axis=1)
                         z = np.asarray(logits, np.float64) / t

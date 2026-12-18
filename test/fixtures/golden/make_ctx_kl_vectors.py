@@ -25,10 +25,9 @@ A kernel's loss is T^2 L for a batch of this one row, and its gradient
 seed * T * g. Temperatures are powers of two, so z / T is exact in float32
 and the reference does not depend on how a kernel forms it.
 
-What the cases cover is in CASES below; what they leave out, on purpose: a
-rest bucket whose stored mass underflows float32 (each backend's own edge:
-docs/compiler.md) and rows as long as a language model's head (the
-dedicated Metal cases generate those). Every case here has one answer.
+What the cases cover is in CASES below; what they leave out, on purpose:
+rows as long as a language model's head (the dedicated Metal cases generate
+those). Every case here has one answer.
 
 Standard library only, and only operations that give the same bits on
 every platform and every Python: the stream is random.Random.random()
@@ -219,6 +218,23 @@ def cases():
         probs, r = teacher(rng, 8, 0.3)
         add(f"shifted_{shift:g}", 64, 8, 1.0, r, ids_random(rng, 64, 8), probs,
             [x + shift for x in logits(64)])
+    # A rest bucket no float32 sum holds: past 2^-80, where the kernels go to
+    # the log domain, through float32's least normal and subnormal values,
+    # and far past them; then ordinary logits, the kept classes 8 above the
+    # rest, at temperatures that stretch that to 32, 128 and 512.
+    for gap in (70.0, 95.0, 200.0, 600.0):
+        ids = ids_random(rng, 64, 4)
+        probs, r = teacher(rng, 4, 0.3)
+        z = [normal(rng, 0.5) - (0.0 if i in ids else gap) for i in range(64)]
+        add(f"rest_lost_{gap:g}", 64, 4, 1.0, r, ids, probs, z)
+    for t in (0.25, 0.0625, 0.015625):
+        ids = ids_random(rng, 97, 8)
+        probs, r = teacher(rng, 8, 0.4)
+        z = logits(97, 1.0)
+        top = max(z)
+        for i in ids:
+            z[i] = top + 8.0 + normal(rng, 0.25)
+        add(f"rest_cold_t{t:g}", 97, 8, t, r, ids, probs, z)
     return out
 
 

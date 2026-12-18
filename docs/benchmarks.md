@@ -431,8 +431,13 @@ corpus either: they were not certified in that run.
 - **Conditions:** the same Apple M5, **on battery, Low Power Mode on**, and
   in interactive use; SmolLM-135M only, one LoRA step, rank 8, 4 × 128
   tokens over 49,152 classes; the runner's step clock. The protocol was
-  written before the first timing and amended three times, each before the
-  runs it governs (`docs/ledger/ctx-distill-2026-12-14/protocol.md`).
+  written before the first timing and amended three times
+  (`docs/ledger/ctx-distill-2026-12-14/protocol.md`). The second amendment,
+  the GPU-state rule below, was written after blocks A and B and applied to
+  them as well: without it the CPU sub-backend's 1.074 reads 1.078 (5 quads),
+  the mixed objective's 1.047 stands on three quads, the mask's 1.001 reads
+  0.984 on two (still not established), and the other established medians do
+  not move.
 - **Corpus and teacher:** the 2026-12-10 corpus's 1,062 records; the
   teacher is SmolLM-135M reading each record behind the first 6,000
   characters of `SPECIFICATION.md` (1,896 tokens), k = 32, T = 1. It left a
@@ -475,14 +480,17 @@ plan, differ by less than the run-to-run spread and commit the same bits.
 records; `blocks/Q3_metal.txt`): SeeML's step is 1.21× faster on the
 cross-entropy (222.9 against 270.4 ms; 1.197 on 2026-12-10) and 1.34× on
 the sparse objective (226.6 against 303.3 ms). PyTorch pays 12 % for the
-objective, written as two log-sum-exps and a scatter; SeeML 1.7 %. One
-round is an indication, not an interval, and the CPU round was not run.
+objective, written as two log-sum-exps and a scatter; SeeML 1.7 %. One of
+the round's two SeeML runs of the sparse objective had `launchd` at 50.4 %
+CPU, which the rule above would discard; without it SeeML's step is 225.7 ms,
+the ratio the same 1.34× and SeeML's cost 1.2 %. One round is an indication,
+not an interval, and the CPU round was not run.
 
 **The same arithmetic** (`twin/`). A PyTorch twin — the same adapter draw,
 record order and teacher — and SeeML's Metal run agree on the training loss
 within 5.2e-5 relative over all 120 steps, with no separation, and on the
-held-out loss to 6e-7 before training and 4e-7 after (0.44537941 against
-0.44537966; 0.16838062 against 0.16838024). The protocol's first-step line,
+held-out loss to 6e-7 relative before training and 2.3e-6 after (0.44537941
+against 0.44537966; 0.16838062 against 0.16838024). The protocol's first-step line,
 1e-5 relative, was **missed** at 1.22e-5 (3.8e-6 absolute on a loss of
 0.31). It was put down that day to the line's scale. That was wrong: the
 miss was a defect in the Metal loss kernels, found and fixed the next day
@@ -574,6 +582,29 @@ and 1e-5 at 151,936; on the first training step of real data it sat 5.0e-6
 runs a side: 0.999 at both vocabulary sizes (the medians, in a noisy hour,
 1.015 and 1.003); no step-level timing was taken. Every committed Metal
 cross-entropy bit moves with it; the CPU's, and every plan's bytes, do not.
+
+## Context distillation at cold temperatures, and the teacher pass (2026-12-17)
+
+Raw records: [`docs/ledger/ctx-function-2026-12-17/`](ledger/ctx-function-2026-12-17/README.md).
+The same host on battery in Low Power Mode, so ratios only.
+
+**Cold temperatures train.** With a teacher at T = 0.1, the base SmolLM-135M
+leaves the rest bucket less than 2⁻⁸⁰ of its mass at 21,944 of the corpus's
+135,936 positions, and less than f32 can hold at 522: an infinite loss, which
+stopped the update at step 1 on both backends. Scored in the log domain
+([compiler.md](compiler.md)), the same run trains, bit for bit the same at 3
+and 10 threads, run to run on Metal and across a resume, and the two backends
+agree to seven digits on the held-out loss. At T = 1 no position is near the
+floor, and the committed bytes are main's.
+
+**The teacher pass is 1.4 and 1.9 times faster on the GPU** (SmolLM-135M:
+76 → 55 s for 1,062 records; Qwen2.5-0.5B: 227 → 118 s for 1,002; on the CPU,
+its default device, 1.2 times), and writes the same bytes. Half of it was the softmax and the rest sums in float64 on one thread,
+while the GPU waited; they now run on four threads while the GPU computes the
+next batch. The device is then what the pass waits for, and more threads gain
+nothing. The gain is less than the two halves promise: the forward itself took
+longer beside the threads (496 → 716 ms a batch on SmolLM), for a reason not
+established. On AC power nothing was measured.
 
 ## History
 

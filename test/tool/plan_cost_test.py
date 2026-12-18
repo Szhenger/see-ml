@@ -323,9 +323,11 @@ class ProbeCostTest(Fixtures):
                     self.assertEqual(cost["attention_flops"], attention)
                     seen_attention |= {fx.OPCODES[i.opcode] for i in stream
                                        if fx.OPCODES[i.opcode].startswith("attn.")}
-        # Both attention families were priced, forward and backward.
+        # Both attention families were priced, forward and backward, and
+        # both masked forwards, whose geometry is packed another way.
         self.assertLessEqual({"attn.fwd", "attn.dq", "attn.fwd.tiled",
-                              "attn.dq.tiled", "attn.dk.tiled"}, seen_attention)
+                              "attn.dq.tiled", "attn.dk.tiled", "attn.fwd.seg",
+                              "attn.fwd.tiled.seg"}, seen_attention)
         self.assertGreater(self.cost["xent"]["train"]["gemm_flops"], 0)
 
     def test_written_bytes_are_the_executed_traces(self):
@@ -434,6 +436,36 @@ class CostRelationTest(Fixtures):
             self.totals("xent_adapter_only", "train")["source_bytes_read"], 0)
         self.assertEqual(
             self.totals("xent_adapter_only", "train")["rodata_bytes_read"], 0)
+
+    def test_the_segment_mask_does_the_same_work_behind_its_starts(self):
+        """A masked plan is the unmasked one with each program's starts
+        written once and read by every forward: the same FLOPs, one
+        instruction more where a forward runs."""
+        for masked, plain in (("xent_segment", "xent"),
+                              ("xent_tiled_segment", "xent_tiled")):
+            for section_name in ("train", "eval"):
+                with self.subTest(plan=masked, section=section_name):
+                    self.assert_same_but(masked, plain, section_name,
+                                         ("instructions", "bytes_read",
+                                          "bytes_written"))
+                    rows = self.rows(masked, section_name)
+                    self.assertEqual(rows["segment.starts"][0], 1)
+                    self.assertEqual(
+                        self.totals(masked, section_name)["instructions"],
+                        self.totals(plain, section_name)["instructions"] + 1)
+
+    def test_each_fixture_is_another_plan(self):
+        """A fixture whose flags change nothing holds nothing. ("defaults"
+        is the plain plan for as long as the compiler's defaults are.)"""
+        seen = {}
+        for name in tool.FIXTURES:
+            if name == "defaults":
+                continue
+            key = json.dumps([(self.rows(name, s), self.totals(name, s))
+                              for s in plan_cost.SECTIONS], sort_keys=True)
+            self.assertFalse(key in seen, f"{name} costs what "
+                                          f"{seen.get(key)} does")
+            seen[key] = name
 
     def test_accumulation_moves_the_optimizer_to_the_step_program(self):
         """A micro-batch pass does the same arithmetic; each optimizer step

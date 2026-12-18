@@ -251,7 +251,9 @@ SITES = {
     57: "attn.fwd.tiled.seg",
     # The context-distillation pair (v28). The forward reduces each row's
     # softmax denominator, its rest mass and the batch's brackets in
-    # float64; and the backward, unlike the other loss backwards, does not
+    # float64 (the relaxed arm takes the first and the last in lanes; the
+    # rest mass stays the sum of the stored q: frontier_exec.py,
+    # ctx_kl_forward); and the backward, unlike the other loss backwards, does not
     # only scale: it sums each row's rest mass q_R again, in float64, to
     # complete the teacher over the rest's classes (loss.cc, RestOf).
     59: "ctx_kl.fwd", 60: "ctx_kl.bwd",

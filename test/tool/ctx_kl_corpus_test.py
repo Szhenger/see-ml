@@ -64,10 +64,12 @@ def token_plan(k=K, batch_records=2, soft=True, version=None, ops=(),
     label = n * (8 + 8 * k) if soft else 4 * n
     word = fx.f32_bits(t * t) << 32 | fx.f32_bits(t)
     loss, q, label_ref = 0, 64, 64 + 4 * n * classes
-    embed = (41, 0, (fx.NULL_REF, fx.NULL_REF, fx.NULL_REF, fx.NULL_REF),
-             (n, VOCAB << 32 | 4, 0))
+    embed = (41, 0, (label_ref + label, fx.NULL_REF, fx.NULL_REF,
+                     fx.NULL_REF), (n, VOCAB << 32 | 4, 0))
     eval_ops = list(ops) or [(59, 0, (fx.NULL_REF, label_ref, loss, q),
                               (n << 32 | classes, word, k))]
+    if not soft:  # class labels come with the loss that bounds them
+        eval_ops = [(11, 0, (fx.NULL_REF, label_ref, loss, q), (n, classes, 0))]
     size = label_ref + label + 4 * n  # the input slot last
     fields = dict(input_kind=1, seq_len=S, batch=n, input_floats=n,
                   input_ref=label_ref + label, loss_ref=loss,
@@ -77,8 +79,7 @@ def token_plan(k=K, batch_records=2, soft=True, version=None, ops=(),
     # A plan that stages the block trains on it too (the executor
     # contract): the train program carries the eval program's ctx_kl.
     blob = assemble(size, train=eval_ops[:1] if soft else [],
-                    programs={"eval": eval_ops if soft else [],
-                              "merge": [embed]}, **fields)
+                    programs={"eval": eval_ops, "merge": [embed]}, **fields)
     if version is not None:
         blob[4:8] = struct.pack("<I", version)
     return fx.Plan(blob)
@@ -195,6 +196,44 @@ class SoftCorpus(unittest.TestCase):
         with open(path, "wb") as f:
             f.write(raw)
         return fx.Corpus(np, path)
+
+    def test_the_reader_refuses_a_header_the_device_refuses(self):
+        """Dataset::LoadFromFile's rules on the first 40 bytes, in its words
+        (a review of 2026-12-17: a label_dim of 7 and a corpus of no record
+        were read). Every kind of corpus goes through them."""
+        at = dict(zip(formats.SDS_HEADER.names, range(7)))
+
+        def altered(**words):
+            def mutate(raw):
+                head = list(formats.SDS_HEADER.unpack_from(raw))
+                for name, value in words.items():
+                    head[at[name]] = value
+                formats.SDS_HEADER.struct.pack_into(raw, 0, *head)
+            return mutate
+        for words, says in (
+                (dict(label_dim=7), r"label_kind 1, label_dim 0"),
+                (dict(num_samples=0), "empty dataset"),
+                (dict(input_dim=0), "empty dataset"),
+                (dict(input_kind=2), "")):
+            with self.subTest(**words), \
+                    self.assertRaisesRegex(fx.PlanError, says):
+                self.corrupt(altered(**words))
+        plain = os.path.join(self.dir, "rows.sds")
+        with contextlib.redirect_stdout(io.StringIO()):
+            em.export_sds(np.zeros((4, 3), "<f4"), np.zeros(4, "<i4"), plain)
+        with open(plain, "rb") as f:
+            good = f.read()
+        for words, says in ((dict(num_samples=0), "empty dataset"),
+                            (dict(input_kind=2), "unknown input kind"),
+                            (dict(label_kind=2, label_dim=0),
+                             "label dim out of range")):
+            raw = bytearray(good)
+            altered(**words)(raw)
+            with open(plain, "wb") as f:
+                f.write(raw)
+            with self.subTest(**words), \
+                    self.assertRaisesRegex(fx.PlanError, says):
+                fx.Corpus(np, plain)
 
     def test_the_reader_refuses_every_invalid_file(self):
         rec = 4 * (S + 1) + formats.sds_soft_bytes(S, K)
@@ -369,8 +408,12 @@ class SoftCorpus(unittest.TestCase):
         rows = np.random.default_rng(3).standard_normal((n, classes)) * 2
         fwd = (59, 0, (logits, label_ref, loss, q),
                (n << 32 | classes, word, K))
+        # (a token plan has a table to bound its ids: here in the merge
+        # program, which does not run)
+        embed = (41, 0, (label_ref + label, fx.NULL_REF, fx.NULL_REF,
+                         fx.NULL_REF), (n, VOCAB << 32 | 4, 0))
         plan = fx.Plan(assemble(label_ref + label + 4 * n, train=[fwd],
-                                programs={"eval": [fwd]},
+                                programs={"eval": [fwd], "merge": [embed]},
             input_kind=1, seq_len=S, batch=n, input_floats=n,
             input_ref=label_ref + label, loss_ref=loss,
             label_kind=fx.LABEL_KIND_SOFT_TEACHER, label_ref=label_ref,
