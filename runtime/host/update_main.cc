@@ -188,7 +188,8 @@ constexpr const char* kUsage =
     "  embedded plan reads update_plan.seeu beside this executable; --plan\n"
     "  names another file (and overrides an embedded plan). Either way the\n"
     "  plan is validated in full — version, seal, source-model hash.\n"
-    "  --checkpoint FILE --resume: continue the run FILE holds. Strict: no\n"
+    "  --checkpoint FILE --resume: continue the run FILE holds (--resume\n"
+    "  without --checkpoint is a usage error, exit 2). Strict: no\n"
     "  file there starts a fresh run; a file that is there and cannot be\n"
     "  resumed (corrupt, truncated, an older format, another plan's, corpus's,\n"
     "  split's, seed's or backend's, or one whose stored losses this run does\n"
@@ -221,7 +222,9 @@ constexpr const char* kUsage =
 /// Every argv slot must be a known flag or a known flag's value: the
 /// compiler CLI treats unconsumed arguments as hard errors, and the device
 /// runner follows the same rule — a typo'd --val-frc must not silently
-/// train with the default.
+/// train with the default. And every flag appears once: Arg() and Has()
+/// read the first occurrence, so a repeated `--steps 100 --steps 300` ran
+/// 100 steps without a word; the compiler CLI refuses a repeat too.
 bool ArgsOk(int argc, char** argv) {
   static const char* const kValueFlags[] = {"--model",
                                             "--data",
@@ -242,13 +245,16 @@ bool ArgsOk(int argc, char** argv) {
                                             "--threads"};
   static const char* const kBoolFlags[] = {"--force", "--resume", "--help",
                                            "-h", "--require-accuracy"};
+  // The flags seen so far, by their entry in the tables above (so pointer
+  // equality is name equality).
+  std::vector<const char*> seen;
   for (int i = 1; i < argc; ++i) {
     // Empty argv slots are shell debris (a quoted-but-unset "$VAR"), not
     // typos: nothing can be misread from one, and the pre-strict runner
     // accepted them — rejecting them would break existing wrappers for
     // zero safety gain. They stay ignorable.
     if (argv[i][0] == '\0') continue;
-    bool known = false;
+    const char* flag = nullptr;
     for (const char* f : kValueFlags) {
       if (std::strcmp(argv[i], f) != 0) continue;
       // A '-'-prefixed value is a flag that swallowed its neighbor
@@ -260,21 +266,29 @@ bool ArgsOk(int argc, char** argv) {
         std::fprintf(stderr, "model_update: %s requires a value\n", argv[i]);
         return false;
       }
-      known = true;
+      flag = f;
       ++i;
       break;
     }
-    if (!known)
+    if (flag == nullptr)
       for (const char* f : kBoolFlags)
         if (std::strcmp(argv[i], f) == 0) {
-          known = true;
+          flag = f;
           break;
         }
-    if (!known) {
+    if (flag == nullptr) {
       std::fprintf(stderr, "model_update: unknown argument '%s' (see --help)\n",
                    argv[i]);
       return false;
     }
+    if (std::find(seen.begin(), seen.end(), flag) != seen.end()) {
+      std::fprintf(stderr,
+                   "model_update: %s is given more than once (each flag is "
+                   "read once)\n",
+                   flag);
+      return false;
+    }
+    seen.push_back(flag);
   }
   return true;
 }
@@ -568,6 +582,16 @@ struct Gate {
   // reads the same record.
   const std::string checkpoint_path = Arg(argc, argv, "--checkpoint", "");
   const bool resume = Has(argc, argv, "--resume");
+  // --resume names no file of its own: without --checkpoint there is never
+  // anything to resume, and the run started fresh without a word. A usage
+  // error, before anything loads. (No file AT --checkpoint is different: a
+  // restart loop passes both on every launch, and the first starts fresh.)
+  if (resume && checkpoint_path.empty()) {
+    std::fprintf(stderr,
+                 "model_update: --resume needs --checkpoint FILE, the "
+                 "checkpoint to resume from\n");
+    return std::unexpected(2);
+  }
   uint64_t checkpoint_every = 0;
   if (!ParseU64(Arg(argc, argv, "--checkpoint-every", "0"),
                 &checkpoint_every)) {
@@ -944,9 +968,15 @@ void ReportTraining(const seeml::update_rt::UpdateEngine& engine,
                  report->val_initial_accuracy, report->val_final_accuracy);
 }
 
-/// --loss-log: the curve as CSV. False when it could not be written.
+/// --loss-log: the curve as CSV. False when it could not be written. A
+/// resumed run's rows carry the run's own step numbers (`first_step`, the
+/// checkpoint's step, + 1 onward), so its log continues the interrupted
+/// one's — the same rows the uninterrupted run writes for those steps. Each
+/// loss in nine significant digits, which round-trips a float: six decimals
+/// left a loss below 0.1 with too few to compare at 1e-5.
 [[nodiscard]] bool WriteLossLog(const std::string& loss_log,
-                                const seeml::update_rt::TrainReport* report) {
+                                const seeml::update_rt::TrainReport* report,
+                                uint64_t first_step) {
   bool outputs_ok = true;
   if (!loss_log.empty()) {
     std::FILE* f = seeml::platform::OpenStreamForWrite(loss_log);
@@ -957,7 +987,9 @@ void ReportTraining(const seeml::update_rt::UpdateEngine& engine,
     } else {
       std::fprintf(f, "step,loss\n");
       for (size_t i = 0; i < report->loss_curve.size(); ++i)
-        std::fprintf(f, "%zu,%.6f\n", i + 1, report->loss_curve[i]);
+        std::fprintf(f, "%llu,%.9g\n",
+                     static_cast<unsigned long long>(first_step + i + 1),
+                     static_cast<double>(report->loss_curve[i]));
       const bool bad = std::ferror(f) != 0;
       if (std::fclose(f) != 0 || bad) {
         std::fprintf(stderr, "seeml-update: failed writing --loss-log '%s'\n",
@@ -1318,7 +1350,8 @@ int main(int argc, char** argv) {
   // Every requested output is checked (CR4 #145 F66): a full disk used to
   // leave a truncated file and exit 0. A failed output after a commit is
   // exit 4 — the model is updated, the record is not — never a silent 0.
-  const bool outputs_ok = WriteLossLog(args.loss_log, &*report);
+  const bool outputs_ok = WriteLossLog(
+      args.loss_log, &*report, args.resumed_from ? args.resumed_from->step : 0);
   const Gate gate = WeighGate(args, engine, &*report, stopped);
 
   // The runtime screen (S0 #146): the plan's own numbers — the memory the

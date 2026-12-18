@@ -42,6 +42,14 @@ def sha256(path):
         return hashlib.sha256(f.read()).hexdigest()
 
 
+def loss_rows(path):
+    """A --loss-log's rows as (step, the loss as written)."""
+    with open(path) as f:
+        lines = f.read().split()
+    assert lines[0] == "step,loss", lines[:1]
+    return [(int(s), loss) for s, loss in (row.split(",") for row in lines[1:])]
+
+
 @unittest.skipUnless(os.path.isfile(COMPILER) and HAVE_NUMPY,
                      "needs the built seeml-update-compile and NumPy")
 @unittest.skipIf(sys.platform == "win32", "POSIX signals")
@@ -80,7 +88,9 @@ class RunnerStopTest(unittest.TestCase):
 
     def stop_and_resume(self, backend):
         whole = os.path.join(self.dir, backend + "-whole.smf")
-        r = subprocess.run(self.args(whole, backend=backend),
+        whole_log = os.path.join(self.dir, backend + "-whole.csv")
+        r = subprocess.run(self.args(whole, "--loss-log", whole_log,
+                                     backend=backend),
                            capture_output=True, text=True)
         if backend == "metal" and r.returncode == 1 and "backend:" in r.stderr:
             self.skipTest("no Metal device: " + r.stderr.strip()[-200:])
@@ -125,14 +135,25 @@ class RunnerStopTest(unittest.TestCase):
         self.assertEqual(rep["runtime"]["verdict"], "stopped")
 
         resumed = os.path.join(self.dir, backend + "-resumed.smf")
+        resumed_log = os.path.join(self.dir, backend + "-resumed.csv")
         r = subprocess.run(
             self.args(resumed, "--checkpoint", ckpt, "--resume",
-                      backend=backend),
+                      "--loss-log", resumed_log, backend=backend),
             capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr[-1500:])
         self.assertNotIn("refused", r.stderr)
         self.assertIn("-> accepted [backend " + backend, r.stderr)
         self.assertEqual(sha256(resumed), sha256(whole))
+        # The resumed run's loss log carries the run's own step numbers: it
+        # is, row for row and digit for digit, the uninterrupted run's log
+        # from the checkpoint's step on (it numbered from 1 before). Each
+        # loss in nine significant digits, where six decimals were written.
+        whole_rows = loss_rows(whole_log)
+        self.assertEqual([s for s, _ in whole_rows], list(range(1, STEPS + 1)))
+        self.assertEqual(loss_rows(resumed_log), whole_rows[rep["steps"]:])
+        self.assertTrue(
+            any(len(loss.partition(".")[2]) > 6 for _, loss in whole_rows),
+            whole_rows[:3])
         return ckpt
 
     def test_a_sigterm_stops_checkpoints_and_the_resume_finishes_the_run(self):
