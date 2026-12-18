@@ -522,10 +522,17 @@ std::expected<void, std::string> VerifyFeederContract(
   if (header.input_kind == 1) {
     // Token ids index embedding rows regardless of the loss, so they are
     // always bounded — by the narrowest table, and (when there is a class
-    // loss) the narrowest softmax width too.
+    // loss) the narrowest softmax width too. Under ctx-kl the next-token
+    // labels sit beside the teacher's ids, which index the head as the
+    // labels do, so its class count C narrows them as well: the compiler's
+    // rule (HoldToModel), held here for a plan with no softmax, where no
+    // kernel reads those labels but a corpus the compiler refuses must not
+    // run (review 2026-12-16).
     uint64_t bound = vocab_bound;
     if (num_classes != 0 && (bound == 0 || num_classes < bound))
       bound = num_classes;
+    if (soft_classes != 0 && (bound == 0 || soft_classes < bound))
+      bound = soft_classes;
     if (auto r = data.ValidateClassLabels(bound); !r || !data.soft_labels())
       return r;
     return VerifySoftLabels(data, bound, soft_classes, soft_temperature_bits);

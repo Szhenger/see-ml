@@ -57,9 +57,13 @@ namespace seeml::update_rt {
 
 /// The plan header is self-consistent with a blob of `plan_size` bytes:
 /// no section size overflows, every section lies inside the blob, the
-/// arena dominates its persistent segment and image, the input, label,
-/// and loss I/O slots lie inside the mutable arena, and the schedule and
-/// optimizer words each name an enumerator.
+/// arena dominates its persistent segment and the image fits that segment,
+/// the input, label and loss I/O slots lie inside the mutable arena and
+/// apart from one another, the staged input and label slots lie above the
+/// persistent segment (no byte of the plan or of a checkpoint stands in
+/// them), a token plan's input slot holds one id per batch row and a
+/// class-label slot one label per row, and the schedule and optimizer words
+/// each name an enumerator.
 [[nodiscard]] std::expected<void, std::string> VerifyPlanContract(
     const seeml::update::PlanHeader& header, uint64_t plan_size);
 
@@ -149,9 +153,11 @@ class RelaxedPlanPermit {
 /// plans (header.input_kind == 1) the corpus must be a token corpus whose
 /// record length equals the plan's seq_len, and every token id must index
 /// inside BOTH the narrowest embedding table (`vocab_bound`) and — via the
-/// derived next-token labels — the narrowest softmax width.
+/// derived next-token labels — the head: the narrowest softmax width and
+/// the ctx-kl class count.
 /// Context distillation: `soft_classes` is the ctx-kl opcode's class count C
-/// (0 = the plan has none) — the bound on the corpus's soft ids — and
+/// (0 = the plan has none) — the bound on the corpus's soft ids and token
+/// ids — and
 /// `soft_temperature_bits` the f32 bits of its temperature, which the
 /// corpus's teacher must have used.
 [[nodiscard]] std::expected<void, std::string> VerifyFeederContract(

@@ -551,15 +551,13 @@ TEST(EngineContract, FeederContractBindsTheSoftTeacherBlock) {
                       "not batch x (8 + 8k) bytes");
 }
 
-/// A soft-labelled token corpus for the feeder's value half: `records`
-/// records of seq 2 over ids 1..3, k teacher ids per position from `ids`
-/// (cycled), a quarter each, the rest what is left.
-std::expected<Dataset, std::string> SoftFeederCorpus(uint32_t k,
-                                                     std::vector<int32_t> ids,
-                                                     float temperature,
-                                                     float rest_each = 0.25f) {
+/// A soft-labelled token corpus for the feeder's value half: two records
+/// of seq 2 over `tokens` (ids 1..3 by default), k teacher ids per position
+/// from `ids` (cycled), a quarter each, the rest what is left.
+std::expected<Dataset, std::string> SoftFeederCorpus(
+    uint32_t k, std::vector<int32_t> ids, float temperature,
+    float rest_each = 0.25f, std::vector<int32_t> tokens = {1, 2, 3, 3, 2, 1}) {
   constexpr uint64_t kRecords = 2, kSeq = 2;
-  std::vector<int32_t> tokens = {1, 2, 3, 3, 2, 1};
   SoftLabels soft;
   soft.k = k;
   soft.temperature_bits = std::bit_cast<uint32_t>(temperature);
@@ -618,11 +616,25 @@ TEST(EngineContract, FeederContractHoldsTheSoftLabelsToThePlan) {
   EXPECT_ERROR_CONTAINS(
       VerifyFeederContract(header, at_c, /*num_classes=*/kC, 0, kC + 1, two),
       "outside [0, 6)");
-  // k == C: the teacher kept every class, so every rest must be exactly 0.
+  // A token id the head has no class for, though the table holds it (the
+  // compiler's rule, HoldToModel; review 2026-12-16): the next-token labels
+  // index the head as the teacher's ids do, so with no softmax in the plan
+  // C bounds the tokens too — a token EQUAL to C refused under a 50-row
+  // table, every teacher id below C, and the same corpus served at C + 1.
+  ASSERT_OK_AND_ASSIGN(Dataset token_at_c,
+                       SoftFeederCorpus(2, {0, 1, 2}, 2.0f));
+  EXPECT_ERROR_CONTAINS(
+      VerifyFeederContract(header, token_at_c, 0, /*vocab_bound=*/50, 3, two),
+      "token id 3 at position 2 outside [0, 3)");
+  EXPECT_OK(VerifyFeederContract(header, token_at_c, 0, 50, 4, two));
+  // k == C: the teacher kept every class, so every rest must be exactly 0
+  // (over tokens below C = 2, which bounds them as well).
+  const std::vector<int32_t> below_two = {0, 1, 1, 0, 1, 0};
   ASSERT_OK_AND_ASSIGN(Dataset all_kept,
-                       SoftFeederCorpus(2, {0, 1}, 2.0f, 0.0f));
+                       SoftFeederCorpus(2, {0, 1}, 2.0f, 0.0f, below_two));
   EXPECT_OK(VerifyFeederContract(header, all_kept, 0, 0, 2, two));
-  ASSERT_OK_AND_ASSIGN(Dataset leaks, SoftFeederCorpus(2, {0, 1}, 2.0f));
+  ASSERT_OK_AND_ASSIGN(Dataset leaks,
+                       SoftFeederCorpus(2, {0, 1}, 2.0f, 0.25f, below_two));
   EXPECT_ERROR_CONTAINS(VerifyFeederContract(header, leaks, 0, 0, 2, two),
                         "the teacher kept all 2 classes, which leaves no rest "
                         "mass, but record 0, position 0 carries 0.25");
