@@ -19,7 +19,8 @@ def run(scale, lr_a, lr_b, wd, eps, steps=200, seed=0, clip=None):
     out = []
     for _ in range(steps):
         loss = ((x @ (w + scale * a @ b) - target) ** 2).mean()
-        opt.zero_grad(); loss.backward()
+        opt.zero_grad()
+        loss.backward()
         if clip:
             torch.nn.utils.clip_grad_norm_([a, b], clip)
         opt.step()
