@@ -1,5 +1,8 @@
 # LoRA dynamics, a first look (2026-12-17)
 
+Held to three adapter starts, against lines written before the runs: [lora-dynamics-2026-12-18](../lora-dynamics-2026-12-18/README.md)
+(all three leads hold; the layers are start-invariant, the head is not).
+
 What `model_update --keep-checkpoints` and `tool/lora_dynamics.py` show on one
 model, and what a comparison of two runs has to hold fixed. SmolLM-135M,
 rank 8, alpha 16, every one of its 211 linear weights adapted (the LM head is

@@ -36,6 +36,7 @@ tool/
   frontier_run.py          torch.compile and MLX-LM beside SeeML
   certify_numerics.py      the certifier -> numerics_certificate.json
   lora_dynamics.py         a run's adapters over time, from kept checkpoints
+  lora_arms.py             the arms of a sweep side by side, from kept checkpoints
   gen_unicode_tables.py    regenerates source/tokenizer/unicode_tables.h
   create_next_project.sh   syncs docs/next-project/issues/ with GitHub
   requirements.txt         the floors; requirements-pinned.txt the gated stack
@@ -192,6 +193,18 @@ start image (`seeml_b_columns`: q and k change column order); `--dtype f64
 `--dump-adapters-at` writes the row's adapters in SeeML's layout. Tier 2
 for the framework rows and `synth`; `seeml` and `check` are standard
 library.
+
+**`lora_arms.py SPEC.json`** lays the arms of a sweep side by side, from their
+kept checkpoints: per arm |D|, the layers' |D|, the head's share and the
+share in head columns of tokens the run's own records never named (labels,
+or the teacher's top-k), A's drift, the effective rank and the loss closed;
+per pair, the layers' cosine at chosen steps and the head's over all,
+named and unnamed columns. The records are those the checkpoint binds — the
+corpus by hash, the runner's tail split, the shuffle of the arm's `--seed`
+— and a spec naming another corpus or seed is refused. Runs from different
+`--lora-seed` starts are nearly orthogonal, so compare objectives within one
+start and report the spread over starts
+(docs/ledger/lora-dynamics-2026-12-18).
 
 **`lora_dynamics.py`** reads the trajectory of a run's adapters from the
 checkpoints `model_update --keep-checkpoints` left behind. A and B are only
