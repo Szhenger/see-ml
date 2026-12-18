@@ -379,11 +379,13 @@ SmfModel MakeTiedTokenDecoder(int64_t dim, int64_t heads, int64_t seq,
 }
 
 SmfModel MakeTinyTokenDecoder(int64_t vocab, int64_t dim, int64_t heads,
-                              int64_t seq, int64_t ffn, uint64_t seed) {
+                              int64_t seq, int64_t ffn, uint64_t seed,
+                              int64_t head) {
   // The decoder block of MakeTinyDecoder, fed by an embedding gather over
   // a rank-1 dynamic i32 input instead of pre-embedded rows.
-  return Tokenize(MakeTinyDecoder(dim, heads, seq, ffn, vocab, seed), vocab,
-                  dim, seed);
+  return Tokenize(
+      MakeTinyDecoder(dim, heads, seq, ffn, head != 0 ? head : vocab, seed),
+      vocab, dim, seed);
 }
 
 SmfModel MakeTokenDecoderStack(int64_t vocab, int64_t dim, int64_t heads,

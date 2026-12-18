@@ -55,4 +55,27 @@ test ! -e "$TMP/never.smf"
 # A bad command line is 2.
 expect "2" "$RUNNER" --plan "$TMP/pkg/update_plan.seeu" --no-such-flag
 expect "0" "$RUNNER" --help
+# ... and the run's log says why.
+says() {
+  grep -q -- "$1" "$TMP/run.log" || {
+    cat "$TMP/run.log"; echo "runner_disk_mode: no '$1' in the refusal"; exit 1; }
+}
+# A flag given twice is 2: its first value was read in silence. A value
+# flag and a switch alike.
+expect "2" "$RUNNER" --plan "$TMP/pkg/update_plan.seeu" \
+  --model "$GOLDEN/mlp.smf" --data "$GOLDEN/class.sds" \
+  --out "$TMP/twice.smf" --steps 2 --steps 3
+says "--steps is given more than once"
+expect "2" "$RUNNER" --plan "$TMP/pkg/update_plan.seeu" \
+  --model "$GOLDEN/mlp.smf" --data "$GOLDEN/class.sds" \
+  --out "$TMP/twice.smf" --force --force
+says "--force is given more than once"
+test ! -e "$TMP/twice.smf"
+# --resume with no --checkpoint could never resume anything: 2, where it
+# used to train a fresh run without a word.
+expect "2" "$RUNNER" --plan "$TMP/pkg/update_plan.seeu" \
+  --model "$GOLDEN/mlp.smf" --data "$GOLDEN/class.sds" \
+  --out "$TMP/fresh.smf" --resume
+says "--resume needs --checkpoint"
+test ! -e "$TMP/fresh.smf"
 echo "runner_disk_mode: ok"

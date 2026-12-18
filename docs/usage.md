@@ -327,8 +327,8 @@ The runner verifies the plan, trains, gates and commits ([runtime.md](runtime.md
 | `--checkpoint FILE` | none | the checkpoint, bound to the plan by hash |
 | `--checkpoint-every N` | 0 = off | steps between checkpoints; needs `--checkpoint` |
 | `--keep-checkpoints` | off | keep each periodic checkpoint as `FILE.step-<step>` too, the run's trajectory; needs both flags above |
-| `--resume` | off | continue the run `--checkpoint` holds |
-| `--loss-log curve.csv` | none | the per-step training loss, as CSV |
+| `--resume` | off | continue the run `--checkpoint` holds; needs `--checkpoint` |
+| `--loss-log curve.csv` | none | the per-step training loss, as CSV: the run's own step numbers (a resume continues them), nine significant digits |
 | `--report report.json` | none | the run as JSON (schema 3) |
 | `--plan FILE` | embedded, else `update_plan.seeu` beside the binary | the plan to run, validated in full |
 | `--backend cpu\|metal\|auto` | `cpu`, or `$SEEML_BACKEND` | `metal` is an error where no Apple GPU exists; `auto` takes one when present |
@@ -336,7 +336,7 @@ The runner verifies the plan, trains, gates and commits ([runtime.md](runtime.md
 | `--peak-gflops G` | the compile's | the peak the runtime screen predicts against |
 | `--help` / `-h` | | the usage, exit 0 |
 
-Each "needs", and a `--steps` inside the warmup, is a usage error (exit 2) found before anything loads; `--val-frac` against a compiled split is exit 2 too, but only after the plan, the model and the corpus are loaded. The runner is less strict than the compiler in two ways: a flag given twice takes its first value, and `--resume` without `--checkpoint` is ignored.
+Each "needs", and a `--steps` inside the warmup, is a usage error (exit 2) found before anything loads; `--val-frac` against a compiled split is exit 2 too, but only after the plan, the model and the corpus are loaded. A flag given twice is a usage error as well, as it is to the compiler: the runner used to take its first value without a word, and to start a fresh run when `--resume` came without `--checkpoint`.
 
 **`--resume` is strict.** No file at the `--checkpoint` path starts a fresh run. A file that *is* there and cannot be resumed — corrupt, truncated, an older format, another plan's, written over another corpus, split, `--seed`, `--val-frac` or backend, or one whose stored losses this run does not re-measure to the bit — is refused, exit 1, and left as it was. Without `--steps` the resume trains exactly the **remainder** of the interrupted run, bit-identical to the uninterrupted run; `--steps N` trains N *further* steps, the schedule stretched to end there. A resume re-measures the gate's starting numbers and runs on the checkpoint's backend.
 
@@ -350,7 +350,7 @@ python3 tool/lora_dynamics.py pkg/ run/state --against other_pkg/ other/state
 
 The tool reads the compile's report (`--report pkg/report.json`) beside the plan for the adapters' names. A kept file is the size of the adapters and their optimizer moments — 36 MB for SmolLM-135M at rank 8 — and twice that when it carries a best state other than its own.
 
-**`--report`** holds the backend, the gate, the loss and accuracy pairs (`validation_loss[1]` is the committed state's), `best_state`, `relaxed_executions`, the runtime screen (`"runtime"`), the verdict and whether the commit landed. **`--loss-log`** is written once training ends, one row per step this run trained, numbered from 1, so a resumed run's log covers the resumed part only.
+**`--report`** holds the backend, the gate, the loss and accuracy pairs (`validation_loss[1]` is the committed state's), `best_state`, `relaxed_executions`, the runtime screen (`"runtime"`), the verdict and whether the commit landed. **`--loss-log`** is written once training ends, one row per step this run trained, under the run's own step numbers, so a resumed run's log covers the resumed part only and goes on where the interrupted one's ended.
 
 After the gate, the device prints the runtime screen: the plan's own rows beside what this run measured. The `--demo` package, compiled and run with every default on the CPU of an Apple M5:
 

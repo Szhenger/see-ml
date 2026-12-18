@@ -987,6 +987,19 @@ def corpus_for_plan(np, plan, path, val_fraction=None, default=0.1):
     return corpus, None
 
 
+def token_bound(plan):
+    """The bound the feeder holds a token plan's ids to (VerifyFeederContract,
+    runtime/loader/contract.cc): the narrowest embedding table and, as
+    next-token labels, the head — the narrowest softmax width and the ctx-kl
+    loss's class count C, which narrows them though no kernel reads those
+    labels without a softmax (the compiler's rule, HoldToModel)."""
+    bound = plan.vocab()
+    for classes in (plan.label_classes(), plan.soft_classes):
+        if classes and (bound == 0 or classes < bound):
+            bound = classes
+    return bound
+
+
 class Corpus:
     """An .sds corpus served exactly as the C++ feeder serves it: a
     positional tail split, then a fresh Fisher-Yates permutation per epoch
@@ -1253,10 +1266,10 @@ class Corpus:
         """VerifyFeederContract (runtime/loader/contract.cc), mirrored
         rule for rule (CR2 #143 F47): the geometry, the label kind and
         width, and every staged value's bound — class labels below the
-        narrowest softmax width, token ids below the narrowest table (and
-        that width, as next-token labels). The C++ feeder refuses before a
-        step; so does this side, before a diff that would blame a kernel
-        for what the corpus did."""
+        narrowest softmax width, token ids below token_bound (the narrowest
+        table and, as next-token labels, the head). The C++ feeder refuses
+        before a step; so does this side, before a diff that would blame a
+        kernel for what the corpus did."""
         # The tokenizer identity and the loss mask (v22) come first, as in
         # CorpusGeometryViolation.
         if (plan.tokenizer_hash and self.tokenizer_hash and
@@ -1313,9 +1326,7 @@ class Corpus:
             if plan.batch % plan.seq_len:
                 raise PlanError("the plan batch is not a whole number of "
                                 "records")
-            bound, classes = plan.vocab(), plan.label_classes()
-            if classes and (bound == 0 or classes < bound):
-                bound = classes
+            bound = token_bound(plan)
             self._bounded(self.tokens, bound, "token id")
             if self.soft_k:
                 self._check_soft(plan, bound)
@@ -1381,7 +1392,9 @@ class SyntheticCorpus:
     def batch(self, plan):
         np, rng = self.np, self.rng
         if plan.input_kind == 1:
-            tokens = rng.integers(0, max(plan.vocab(), 1), plan.batch + 1,
+            # Below the bound the feeder holds a corpus to, so the stand-in
+            # stages nothing the device would refuse.
+            tokens = rng.integers(0, max(token_bound(plan), 1), plan.batch + 1,
                                   dtype=np.int32)
             if plan.label_kind == LABEL_KIND_SOFT_TEACHER:
                 # A valid teacher block: the first k classes kept, the

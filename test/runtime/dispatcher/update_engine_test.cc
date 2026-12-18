@@ -1875,6 +1875,32 @@ TEST(UpdateEngineEval, ACtxKlTailScoresATopKIdTheStudentRuledOutFromItsLogits) {
   EXPECT_NEAR(tail, forward, 1e-6 * std::max(1.0f, std::fabs(forward)));
 }
 
+TEST(UpdateEngineTrain, ACtxKlPlanRefusesATokenItsHeadHasNoClassFor) {
+  // The compiler's rule on the device (review 2026-12-16). A ctx-kl plan
+  // has no softmax, so its head's class count C bounded the teacher's ids
+  // alone, and a token id between C and the table's rows trained where the
+  // compiler (HoldToModel) refuses the corpus. A 50-row table and a
+  // 10-class head, every teacher id below 10: a token 42 is refused at
+  // Train, and the same records with it lowered to 9 train.
+  const int64_t rows = 50, classes = 10, batch = 2 * kCtxSeq;
+  const uint32_t k = 3;
+  const float T = 2.0f;
+  const SmfModel model = seeml::testing::MakeTinyTokenDecoder(
+      rows, 8, 2, kCtxSeq, 12, 61, /*head=*/classes);
+  const std::vector<uint8_t> plan = CompileCtxKl(model, batch, k, T);
+  ASSERT_FALSE(plan.empty());
+  UpdateEngine engine;
+  ASSERT_OK(engine.LoadFromMemory(plan.data(), plan.size()));
+  SoftRecords recs = MakeSoftRecords(4, classes, k, T, 62);
+  recs.tokens[1] = 42;
+  ASSERT_OK_AND_ASSIGN(Dataset past_c, recs.Pick(recs.All()));
+  EXPECT_ERROR_CONTAINS(engine.Train(past_c, 1, Quiet()),
+                        "token id 42 at position 1 outside [0, 10)");
+  recs.tokens[1] = 9;
+  ASSERT_OK_AND_ASSIGN(Dataset below_c, recs.Pick(recs.All()));
+  EXPECT_OK(engine.Train(below_c, 1, Quiet()));
+}
+
 TEST(UpdateEngineTrain, ACtxKlPlanIsBitwiseInvariantAcrossThreadCounts) {
   // The ctx-kl plan at SEEML_THREADS 1, 3 and the default: the same loss
   // curve, the same persistent bytes and the same held-out score over a

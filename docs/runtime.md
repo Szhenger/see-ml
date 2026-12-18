@@ -194,7 +194,7 @@ Diagnostic environment switches: `SEEML_METAL_PROFILE=1` (one command buffer per
 
 ### dataset — validation, then randomness done right
 
-The SDS container is fully validated before the first sample is served. Before training, the feeder contract holds the corpus to the plan: the geometry matches the batch, class labels index inside the narrowest softmax, token ids inside the narrowest embedding table — corrupt data can't index out of bounds mid-training.
+The SDS container is fully validated before the first sample is served. Before training, the feeder contract holds the corpus to the plan: the geometry matches the batch, class labels index inside the narrowest softmax, token ids inside the narrowest embedding table and, as next-token labels, the head (the narrowest softmax, or the ctx-kl loss's classes) — corrupt data can't index out of bounds mid-training.
 
 How do you shuffle *reproducibly, on every platform*? Not with `std::shuffle` — the standard doesn't pin its algorithms across implementations. SeeML uses two classical pieces:
 
