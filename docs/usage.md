@@ -143,7 +143,7 @@ Every eligible frozen matmul is adapted unless `--targets` narrows the set by su
 | Flag | Default | Meaning |
 |---|---|---|
 | `--lora-rank R` | 8 | the adapter rank, in [1, 4096] |
-| `--lora-alpha A` | 16 | the scale's numerator, in (0, 1e6] |
+| `--lora-alpha A` | 16 | the scale's numerator, in (0, 1e6]; under AdamW it also sets B's effective learning rate against A's: λ times alpha behaves as the LoRA+ ratio λ, with no clip and away from epsilon (checked on a PyTorch toy; docs/ledger/lora-dynamics-2026-12-18) |
 | `--lora-scaling alpha_over_r\|alpha_over_sqrt_r` | `alpha_over_r` | `α/r` or `α/√r` |
 | `--lora-seed S` | 42 | seed of the adapters' initial values |
 | `--targets substr,...` | every eligible weight | adapt only weights whose names contain a substring |
