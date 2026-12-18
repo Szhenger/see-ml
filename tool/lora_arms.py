@@ -264,12 +264,19 @@ def load_spec(np, path):
     return arms, pairs, [int(s) for s in spec.get("steps", [])]
 
 
-def main(argv=None):
+def build_parser():
     p = argparse.ArgumentParser(prog="lora_arms.py",
                                 description=__doc__.split("\n\n")[0])
-    p.add_argument("spec", metavar="SPEC.json")
-    p.add_argument("--json", metavar="OUT.json")
-    args = p.parse_args(argv)
+    p.add_argument("spec", metavar="SPEC.json",
+                   help="the arms, the pairs and the steps (the module's "
+                        "docstring gives the form)")
+    p.add_argument("--json", metavar="OUT.json",
+                   help="also write every number, per arm and pair")
+    return p
+
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)
     try:
         import numpy as np
     except ImportError:

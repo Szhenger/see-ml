@@ -380,7 +380,9 @@ def build_parser():
                    help="another run that adapts the same weights")
     p.add_argument("--against-seed", type=int, metavar="S",
                    help="that run's --lora-seed (default: this one's)")
-    p.add_argument("--json", metavar="OUT")
+    p.add_argument("--json", metavar="OUT",
+                   help="also write every number per adapter and kept step, "
+                        "singular values included")
     return p
 
 
