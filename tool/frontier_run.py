@@ -1624,35 +1624,51 @@ def build_parser():
     sub = p.add_subparsers(dest="command", required=True)
 
     def common(sp):
-        sp.add_argument("--model-dir", required=True)
+        sp.add_argument("--model-dir", required=True,
+                        help="the Hugging Face checkpoint to train")
         sp.add_argument("--corpus", required=True, help="a UTF-8 text file")
-        sp.add_argument("--seq-len", type=int, default=128)
-        sp.add_argument("--batch", type=int, default=4)
-        sp.add_argument("--steps", type=int, default=300)
-        sp.add_argument("--lr", type=float, default=1e-4)
-        sp.add_argument("--weight-decay", type=float, default=0.01)
-        sp.add_argument("--rank", type=int, default=8)
-        sp.add_argument("--alpha", type=float, default=16.0)
+        sp.add_argument("--seq-len", type=int, default=128,
+                        help="tokens a record (a record holds seq-len + 1 ids)")
+        sp.add_argument("--batch", type=int, default=4, help="records a step")
+        sp.add_argument("--steps", type=int, default=300, help="optimizer steps")
+        sp.add_argument("--lr", type=float, default=1e-4,
+                        help="AdamW's learning rate, constant")
+        sp.add_argument("--weight-decay", type=float, default=0.01,
+                        help="AdamW's decoupled weight decay")
+        sp.add_argument("--rank", type=int, default=8, help="the adapters' rank")
+        sp.add_argument("--alpha", type=float, default=16.0,
+                        help="the adapter scale's numerator, as the compiler's "
+                             "--lora-alpha")
         sp.add_argument("--scaling", choices=["alpha_over_r", "alpha_over_sqrt_r"],
                         default="alpha_over_r",
                         help="the adapter scale, as the compiler's --lora-scaling "
                              "(same default)")
-        sp.add_argument("--seed", type=int, default=7)
-        sp.add_argument("--val-frac", type=float, default=0.1)
-        sp.add_argument("--report", required=True)
+        sp.add_argument("--seed", type=int, default=7,
+                        help="the row's random seed")
+        sp.add_argument("--val-frac", type=float, default=0.1,
+                        help="the held-out fraction: the records' tail, as the "
+                             "runner's --val-frac")
+        sp.add_argument("--report", required=True, help="the row's JSON report")
 
-    t = sub.add_parser("torch")
+    t = sub.add_parser("torch", help="a PyTorch row: LoRA under torch.compile "
+                       "(or eager), on the CPU or MPS")
     common(t)
-    t.add_argument("--device", default="cpu", choices=("cpu", "mps"))
-    t.add_argument("--compile", type=int, default=1)
-    t.add_argument("--compile-mode", default="default")
+    t.add_argument("--device", default="cpu", choices=("cpu", "mps"),
+                   help="where the row runs")
+    t.add_argument("--compile", type=int, default=1,
+                   help="1 runs the model under torch.compile, 0 eagerly")
+    t.add_argument("--compile-mode", default="default",
+                   help="torch.compile's mode")
     t.add_argument("--dtype", default="f32", choices=("f32", "bf16", "f64"),
                    help="f64 (cpu only) is the reference arithmetic for "
                         "scoring a state, not a benchmark row")
-    t.add_argument("--warmup", type=int, default=5)
+    t.add_argument("--warmup", type=int, default=5,
+                   help="steps left out of the median step time")
     t.add_argument("--threads", type=int, default=None,
                    help="default: $SEEML_THREADS, else every core")
-    t.add_argument("--lora-seed", type=int, default=42)
+    t.add_argument("--lora-seed", type=int, default=42,
+                   help="the compiler's --lora-seed, for --lora-init seeml and "
+                        "--seeml-checkpoint")
     t.add_argument("--expand-kv-heads", action="store_true",
                    help="repeat grouped key/value heads to full multi-head "
                         "before the adapters attach, as SeeML's importer does: "
@@ -1674,12 +1690,15 @@ def build_parser():
                    help="the emitted package the checkpoint belongs to, or "
                         "that a --soft-labels row twins. Refused where its "
                         "plan masks attention at document boundaries or "
-                        "compiled its own held-out split: this row does "
-                        "neither")
+                        "compiled its own held-out split (this row does "
+                        "neither), or where its adapters were compiled at "
+                        "another scale than --alpha, --rank and --scaling "
+                        "give")
     t.add_argument("--dump-adapters-at", default="",
                    help="comma-separated steps after which to write every "
                         "adapter's A and B to --dump-dir/adapters_<step>.npz")
-    t.add_argument("--dump-dir", default="")
+    t.add_argument("--dump-dir", default="",
+                   help="where --dump-adapters-at writes")
     t.add_argument("--soft-labels", default="", metavar="CORPUS.sds",
                    help="train the context-distillation objective (a ctx-kl "
                         "package's) against this SDS v4 corpus's teacher; its "
@@ -1692,48 +1711,74 @@ def build_parser():
                         "feeder serves under the same --seed")
     t.set_defaults(fn=cmd_torch)
 
-    m = sub.add_parser("mlx")
+    m = sub.add_parser("mlx", help="an MLX-LM LoRA row")
     common(m)
-    m.add_argument("--dtype", default="bf16", choices=("bf16", "f32"))
+    m.add_argument("--dtype", default="bf16", choices=("bf16", "f32"),
+                   help="the row's precision (f32 is true f32 only with "
+                        "--tf32 0)")
     m.add_argument("--tf32", type=int, default=0,
                    help="f32 rows: 1 keeps MLX's default (TF32-class) matmul")
     m.set_defaults(fn=cmd_mlx)
 
-    s = sub.add_parser("seeml")
+    s = sub.add_parser("seeml", help="a SeeML row: an emitted package's "
+                       "runner, timed by its own step clock")
     s.add_argument("--package", required=True, help="an emitted, built package dir")
-    s.add_argument("--model", required=True)
-    s.add_argument("--data", required=True)
-    s.add_argument("--backend", default="cpu", choices=("cpu", "metal"))
-    s.add_argument("--lo", type=int, default=40)
-    s.add_argument("--hi", type=int, default=160)
-    s.add_argument("--repeats", type=int, default=2)
-    s.add_argument("--quality-steps", type=int, default=300)
+    s.add_argument("--model", required=True,
+                   help="the SMF the package was compiled for")
+    s.add_argument("--data", required=True,
+                   help="the corpus the runner trains on")
+    s.add_argument("--backend", default="cpu", choices=("cpu", "metal"),
+                   help="the runner's --backend")
+    s.add_argument("--lo", type=int, default=40,
+                   help="the shorter timed run's steps")
+    s.add_argument("--hi", type=int, default=160,
+                   help="the longer run's steps; the slope between the two "
+                        "runs' wall times is the cross-check of a step")
+    s.add_argument("--repeats", type=int, default=2,
+                   help="lo / hi pairs timed")
+    s.add_argument("--quality-steps", type=int, default=300,
+                   help="steps of the run whose losses the row reports (0: "
+                        "none)")
     s.add_argument("--threads", type=int, default=None,
                    help="default: $SEEML_THREADS, else every core")
-    s.add_argument("--seed", type=int, default=7)
-    s.add_argument("--val-frac", type=float, default=0.1)
-    s.add_argument("--report", required=True)
+    s.add_argument("--seed", type=int, default=7, help="the runner's --seed")
+    s.add_argument("--val-frac", type=float, default=0.1,
+                   help="the runner's --val-frac, unless the plan compiled "
+                        "its own split")
+    s.add_argument("--report", required=True, help="the row's JSON report")
     s.set_defaults(fn=cmd_seeml)
 
-    x = sub.add_parser("matrix")
+    x = sub.add_parser("matrix", help="run a plan's rows (a JSON of "
+                       "frontier_run commands) one after another, then check "
+                       "their parity")
     x.add_argument("plan")
-    x.add_argument("--out", required=True)
-    x.add_argument("--force", action="store_true")
+    x.add_argument("--out", required=True,
+                   help="the matrix's JSON report; each row's goes beside it")
+    x.add_argument("--force", action="store_true",
+                   help="run every row again, even one whose report exists")
     x.set_defaults(fn=cmd_matrix)
 
-    c = sub.add_parser("check")
+    c = sub.add_parser("check", help="hold a row's or a matrix's report to "
+                       "the parity rules")
     c.add_argument("report")
-    c.add_argument("--model-dir", default=None)
-    c.add_argument("--rank", type=int, default=None)
-    c.add_argument("--val0-tolerance", type=float, default=0.02)
+    c.add_argument("--model-dir", default=None,
+                   help="the Hugging Face checkpoint, for the adapter "
+                        "parameter count the rows must have")
+    c.add_argument("--rank", type=int, default=None,
+                   help="the adapters' rank, for the same count")
+    c.add_argument("--val0-tolerance", type=float, default=0.02,
+                   help="how far, relative, the rows' step-0 held-out "
+                        "losses may differ")
     c.set_defaults(fn=cmd_check)
 
-    y = sub.add_parser("synth")
-    y.add_argument("--shape", required=True, choices=sorted(SHAPES))
+    y = sub.add_parser("synth", help="write a seeded Llama checkpoint, with "
+                       "a BPE tokenizer, for a shape SeeML's tests use")
+    y.add_argument("--shape", required=True, choices=sorted(SHAPES),
+                   help="the shape to write")
     y.add_argument("--corpus", required=True,
                    help="the UTF-8 text the tokenizer is trained on")
-    y.add_argument("--out", required=True)
-    y.add_argument("--seed", type=int, default=0)
+    y.add_argument("--out", required=True, help="the checkpoint directory")
+    y.add_argument("--seed", type=int, default=0, help="the weights' seed")
     for key in ("vocab", "hidden", "ffn", "layers", "heads", "kv_heads"):
         y.add_argument("--" + key.replace("_", "-"), type=int, default=None,
                        help=f"override the shape's {key} (tests)")
@@ -1750,22 +1795,28 @@ def build_parser():
                    help="a checkpoint (--checkpoint) of that package's run")
     g.add_argument("--lora-seed", type=int, default=42,
                    help="the package's seeml-update-compile --lora-seed")
-    g.add_argument("--prompt", required=True)
-    g.add_argument("--max-new-tokens", type=int, default=32)
-    g.add_argument("--device", default="cpu", choices=["cpu", "mps"])
-    g.add_argument("--dtype", default="f32", choices=["f32", "f64"])
+    g.add_argument("--prompt", required=True, help="the text to continue")
+    g.add_argument("--max-new-tokens", type=int, default=32,
+                   help="the most tokens to add; fewer at an end token")
+    g.add_argument("--device", default="cpu", choices=["cpu", "mps"],
+                   help="where the merged model runs")
+    g.add_argument("--dtype", default="f32", choices=["f32", "f64"],
+                   help="the merged model's precision (f64 on the CPU only)")
     g.add_argument("--save", default=None, metavar="DIR",
                    help="also write the merged model as a Hugging Face "
                    "checkpoint (config, safetensors, tokenizer); not "
                    "--model-dir itself")
-    g.add_argument("--report", default=None)
+    g.add_argument("--report", default=None,
+                   help="a JSON report of the merge and the continuation")
     g.set_defaults(fn=cmd_generate)
 
-    r = sub.add_parser("records")
+    r = sub.add_parser("records", help="how a text cuts into records: their "
+                       "count, the split and their digest")
     r.add_argument("model_dir")
     r.add_argument("text")
-    r.add_argument("--seq-len", type=int, default=128)
-    r.add_argument("--val-frac", type=float, default=0.1)
+    r.add_argument("--seq-len", type=int, default=128, help="tokens a record")
+    r.add_argument("--val-frac", type=float, default=0.1,
+                   help="the held-out fraction (the tail)")
     r.set_defaults(fn=cmd_records)
     return p
 

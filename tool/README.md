@@ -129,8 +129,8 @@ count, power state and host. `show PLAN` prints the four programs;
 exits 1 when they do. Run it before timing one plan against another: a
 ratio between two plans means what their cost difference says, and the
 clock cannot tell a slower kernel from thirty instructions one plan has
-and the other lacks. `ledger` compiles ten fixture plans (one decoder,
-the compile paths that change what a step costs) and holds their cost
+and the other lacks. `ledger` compiles the fixture plans (`FIXTURES`: one
+decoder, the compile paths that change what a step costs) and holds their cost
 to `test/tool/plan_cost_ledger.json`: a compiler change that adds an
 instruction, a FLOP or a byte of traffic fails
 `test/tool/plan_cost_test.py` with the numbers that moved, and a change
@@ -146,17 +146,16 @@ ran on the CPU and the waits for the GPU they forced.
 reads `[context ; record]` for every record of a corpus and its
 next-token distribution at each position — at `--temperature`, in
 float64 — is cut to the `--k` most probable tokens and the rest mass,
-and written as an SDS v4 corpus for `--loss ctx-kl`. `--distill-weight W`
-stores the mixed target `W·teacher + (1 − W)·onehot(next token)` instead
-(at temperature 1), so the composite objective costs one loss pair a step,
-not two. The context is the
-same for every record, so its keys and values are computed once and
+and written as an SDS v4 corpus for `--loss ctx-kl`; `--distill-weight`
+stores the mixed target instead ([docs/usage.md](../docs/usage.md), "The
+mixed objective, without its cost"). The context is the same for every
+record, so its keys and values are computed once and
 each batch starts from a copy of that cache; a sample of records also
 runs uncached, and the largest logit difference is reported and held to
 `--cache-tolerance` (a NaN on either path is a refusal, not a zero).
 A batch's rows are cut on four threads while the device computes the next
 batch's logits; the corpus is the same bytes at any thread count.
-`<out>.distill.json` records the provenance: the hashes of the
+`<out>.distill.json` (schema 2) records the provenance: the hashes of the
 teacher's files and of the context, the dtypes stored, k, T, the device,
 the records' digest and the library versions; a corpus never stands beside
 another's. A `--sds` corpus that names its tokenizer must name the

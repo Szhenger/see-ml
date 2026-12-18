@@ -80,6 +80,7 @@ test/
     ctx_kl_run_test.py        what a ctx-kl run reports: accuracy for the mixed objective, a refusal for the lone one
     ctx_kl_vectors_test.py    the ctx-kl conformance vectors: the committed file is its generator's output; the oracle against it
     distill_corpus_test.py    the teacher pass against the teacher run uncached; its corpus, sidecar and refusals
+    docs_map_test.py          the reference documents in bijection with the flags, options, tools, suites, opcodes, versions and CI jobs
     driver_shape_test.py      no function in compiler/driver/ over 150 lines
     energy_test.py            the energy meter never raises
     export_model_test.py      the exporter's writers against the original algorithms, byte for byte
