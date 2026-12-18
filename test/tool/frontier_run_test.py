@@ -833,10 +833,12 @@ class GenerateTest(unittest.TestCase):
 
     def test_greedy_is_the_argmax_whatever_the_checkpoint_asks_of_sampling(
             self):
-        """A generation_config's repetition penalty and n-gram ban reach
-        model.generate() under do_sample=False as well (22 of 60 prompts
-        read another text at a penalty of 1.1); the continuation here is the
-        argmax of a full pass at every position, and ends at an end token."""
+        """What a generation_config asks of sampling reaches
+        model.generate() under do_sample=False as well — a repetition
+        penalty of 1.1 read another text for 22 of 60 prompts; here a
+        suppressed token, which changes the first token whatever the
+        weights; the continuation here is the argmax of a full pass at
+        every position, and ends at an end token."""
         import torch
         model = self.base()
         # A head of its own: the tied head of an untrained model repeats the
@@ -852,12 +854,14 @@ class GenerateTest(unittest.TestCase):
                 want.append(int(logits[0, -1].argmax()))
                 seen = torch.cat([seen, torch.tensor([want[-1:]])], dim=1)
         self.assertGreater(len(set(want)), 4)
+        # (A penalty alone could change nothing where the argmax repeats no
+        # token; a suppressed first choice changes the first token, always.)
         model.generation_config.repetition_penalty = 2.0
-        model.generation_config.no_repeat_ngram_size = 1
+        model.generation_config.suppress_tokens = [want[0]]
         asked = model.generate(ids, attention_mask=torch.ones_like(ids),
                                do_sample=False, max_new_tokens=12,
                                pad_token_id=0)[0, self.S:].tolist()
-        self.assertNotEqual(asked, want)  # what the config does to a greedy
+        self.assertNotEqual(asked[0], want[0])  # what the config does to it
         self.assertEqual(fr.greedy(torch, model, ids, 12), want)
         self.assertEqual(fr.greedy(torch, model, ids, 0), [])
         end = want[3]
