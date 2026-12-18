@@ -29,6 +29,7 @@ struct RunFlags {
   bool has_checkpoint_path = false;
   bool checkpoint_every_given = false;
   uint64_t checkpoint_every = 0;
+  bool keep_checkpoints = false;
   bool eval_every_given = false;  // an explicit count, not "auto"
   uint64_t eval_every = 0;
   bool has_validation = false;  // a held-out split exists for this run
@@ -52,12 +53,16 @@ struct RunFlags {
            " must exceed the plan's compiled warmup (" +
            std::to_string(header.warmup_steps) +
            " steps): the run would end inside the ramp";
-  // Review N24: two flags that were silently ignored without their partner.
+  // Review N24: flags that would be silently ignored without their partner.
   if (f.checkpoint_every_given && f.checkpoint_every != 0 &&
       !f.has_checkpoint_path)
     return std::string(
         "--checkpoint-every needs --checkpoint: there is no "
         "file to write the checkpoints to");
+  if (f.keep_checkpoints && (!f.has_checkpoint_path || f.checkpoint_every == 0))
+    return std::string(
+        "--keep-checkpoints needs --checkpoint and --checkpoint-every N > 0: "
+        "there is no periodic checkpoint to keep");
   if (f.eval_every_given && f.eval_every != 0 && !f.has_validation)
     return std::string(
         "--eval-every needs a validation split (a plan that "

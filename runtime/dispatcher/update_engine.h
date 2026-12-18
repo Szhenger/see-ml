@@ -59,11 +59,23 @@
 namespace seeml::update_rt {
 
 struct DurableWriteStats;  // runtime/storage/durable_io.h
+struct CheckpointRecord;   // runtime/storage/checkpoint.h
 
 struct TrainOptions {
   std::string checkpoint_path;    // empty = no checkpointing
   uint64_t checkpoint_every = 0;  // steps between checkpoints (0 = off)
-  uint64_t log_every = 100;       // steps between loss log lines (0 = quiet)
+  // Keep every periodic checkpoint: the one at step N is also written as
+  // `<checkpoint_path>.step-<N>` (KeptCheckpointPath), which no later save
+  // to checkpoint_path replaces, so the run leaves its whole trajectory on
+  // disk and not only its last state. The run itself is untouched — the
+  // files are copies of states it passes through. A run is refused where
+  // another's kept checkpoints stand: it would replace some and leave the
+  // rest, one trajectory to look at and two in truth. To a resume, and to a
+  // further Train of the same engine, "another" is one of another plan or
+  // binding, and past the step it goes on from one of another horizon too
+  // (`steps` given: the schedule is stretched).
+  bool keep_checkpoints = false;
+  uint64_t log_every = 100;  // steps between loss log lines (0 = quiet)
   // Load checkpoint_path before training. Strict (CR4 #221): no file at the
   // path is a fresh run; a file that is there and cannot be resumed — not a
   // checkpoint, corrupt, an older format, another plan's, another corpus's,
@@ -421,6 +433,11 @@ class UpdateEngine {
   /// The training loop itself; Train wraps it with the diagnostics contract.
   [[nodiscard]] std::expected<TrainReport, std::string> TrainImpl(
       Dataset& data, uint64_t steps, const TrainOptions& options);
+  /// keep_checkpoints: refuses a run whose kept checkpoints would stand among
+  /// another's (TrainOptions). Reads headers alone and changes nothing, so it
+  /// runs before anything is loaded.
+  [[nodiscard]] std::expected<void, std::string> HoldKeptToRun(
+      const Dataset& data, uint64_t steps, const TrainOptions& options) const;
   /// TrainImpl's phases, in the order it runs them (S8 #154). Whether a
   /// checkpoint was resumed; the step count of this call, with the run's
   /// horizon decided; the gate's baseline and the first best state; the
@@ -523,9 +540,13 @@ class UpdateEngine {
     uint64_t corpus_hash = 0;
     uint64_t split_hash = 0;
     uint32_t backend = 0;
+    /// Every field: what a checkpoint of this run is, and all it is.
+    bool operator==(const RunBinding&) const = default;
   } binding_;
   /// The binding a run over these datasets on this backend carries.
   RunBinding BindingOf(const Dataset& data, const Dataset* validation) const;
+  /// The binding a checkpoint carries.
+  static RunBinding BindingOf(const CheckpointRecord& record);
   /// This engine's backend as a checkpoint names it.
   uint32_t CheckpointBackend() const;
   GateState gate_;       // the source model's score, the best state, patience

@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <expected>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -113,6 +114,19 @@ struct CheckpointRecord {
 /// opened is still a checkpoint a strict resume must refuse, not "nothing
 /// to resume".
 [[nodiscard]] bool CheckpointExists(const std::string& path);
+
+/// The name the checkpoint at step `step` of a run that keeps them
+/// (TrainOptions::keep_checkpoints) stays under: `<path>.step-<step>`.
+[[nodiscard]] std::string KeptCheckpointPath(const std::string& path,
+                                             uint64_t step);
+/// The checkpoint `path` is a kept copy of — `path` less its `.step-<N>` —
+/// when one stands there: a run that checkpointed at `path` would write over
+/// a state that run kept. Nothing for any other path: the form alone is a
+/// name a run may give its own checkpoint.
+[[nodiscard]] std::optional<std::string> KeptCopyOf(const std::string& path);
+/// The steps kept beside `path`, ascending; empty when there are none.
+[[nodiscard]] std::vector<uint64_t> KeptCheckpointSteps(
+    const std::string& path);
 
 /// Loads and fully verifies a checkpoint bound to `plan_hash`, copying its
 /// main payload (which must be exactly `persistent_size` bytes) into `dst`
