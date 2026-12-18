@@ -1,0 +1,4 @@
+xent_pkg val [4.4672985, 3.7767708] accepted
+ctx_pkg val [0.53012609, 0.12166785] accepted
+kl_of_xent val [0.61447686, 0.56709075] accepted
+ce_of_ctx val [4.2805719, 4.2472568] accepted
