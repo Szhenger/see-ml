@@ -5,20 +5,23 @@ machine depends on them: runtime/gating/gate.{h,cc}, runtime/pipeline/batch_pipe
 runtime/pipeline/dataset.h and dataset.cc:585-745 (FillBatch, EnableShuffle, RestoreServingPos,
 SkipServed, Reshuffle), runtime/storage/checkpoint.cc, runtime/executor/backend.h,
 cpu_backend.cc:600-662, update_kernels.h:228-282, runtime/loader/plan_loader.cc:389-426
-(AllocateArena), runtime/loader/contract.cc:270-450, runtime/host/update_main.cc:640-712 and
-1215-1396 (how the runner drives Train), source/recipe/run_flags.h, docs/runtime.md, docs/usage.md
-(the --resume and exit-code claims).
+(AllocateArena), runtime/loader/contract.cc:270-450, runtime/host/update_main.cc:484-532, 590-612,
+640-760, 885-960, 1215-1396 (how the runner parses its flags and drives Train),
+source/recipe/run_flags.h, docs/runtime.md, docs/usage.md:300-370, and SPECIFICATION.md by grep
+(§10 runtime map, §11 on-device contract: "bitwise-identical resume", "Exit codes are the
+orchestration API").
 
-Scratch, all under out/review-2026-12-21/scratch/S08a-engine/: `repro.cc` (R1, R1b, R2, R3, R4, R6, R7),
-`sweep.cc`, `killsweep.cc`, `build_repro.sh <name>` (compiles one file and links it against build/*.o,
-read-only), and the logs named below. From the worktree root:
-`sh out/review-2026-12-21/scratch/S08a-engine/build_repro.sh repro` then
+Scratch, all under out/review-2026-12-21/scratch/S08a-engine/ (README.txt there lists it):
+`repro.cc` (cases R1 R1b R2 R3 R4 R6 R7 R8), `sweep.cc`, `killsweep.cc`, `mkfiles.cc`,
+`build_repro.sh <name>` (compiles one file and links it against build/*.o, read-only), the logs named
+below, and `runner/` (inputs and logs of the runs through the built `build/seeml-model-update`).
+From the worktree root: `sh out/review-2026-12-21/scratch/S08a-engine/build_repro.sh repro`, then
 `out/review-2026-12-21/scratch/S08a-engine/repro out/review-2026-12-21/scratch/S08a-engine R1`
-(the first argument is the directory checkpoints are written to; the second selects one case).
+(first argument: where checkpoints are written; second: one case).
 
-Counts: 0 HIGH, 1 MEDIUM, 5 LOW. The product's central claim for this slice — a run stopped or killed
-and resumed with no step count ends on the uninterrupted run's bits and gate — held under every
-input tried (see "What held").
+Counts: 0 HIGH, 1 MEDIUM, 6 LOW. The slice's central claim — a run stopped or killed and resumed with
+no step count ends on the uninterrupted run's bits and gate — held under every input tried (see
+"What held").
 
 ## Findings
 
@@ -32,27 +35,34 @@ input tried (see "What held").
   from it, not its stale count. A resume starts at the next step, finds `gate_.has_best` and never
   scores the state it starts from. The run's best state is then chosen over a set that excludes the
   very state the first leg ended on.
-- Trigger, runner flow (R1b): `model_update --steps 6 --eval-every 2 --checkpoint c
-  --checkpoint-every 2`, then the same with `--resume --steps 6`, on a plan with a constant schedule
-  (the suite's own OverfitPlan / TrainSet / ValSet). Leg 1 finds step 6 best and commits it at
-  validation loss 0.826422691; leg 2 resumes at step 6, reports best_step 8 and commits 0.827674508
-  with `improved()` true — the continuation ships a state worse than one the run had already
-  evaluated, over the better file. Needs: the leg's last step is its best (the usual shape when one
-  decides to train further) and falls on a checkpoint step.
-- Trigger, API flow (R1): `Train(d, 6, {horizon_steps = 12, eval_every = 2, checkpoint_every = 2})`
-  then `Train(d, 0, {resume = true})`, against the uninterrupted `Train(d, 12)`. Cut at 2, 4, 8 or 10
-  the two-leg run commits the uninterrupted run's state (best_step 6); cut at 6 it commits best_step 8,
+- Trigger, through the built runner (runner/runner.log; commands in scratch README.txt): a constant-
+  schedule plan of the suite's overfit fixture, `build/seeml-model-update … --eval-every 2 --steps 6
+  --checkpoint c --checkpoint-every 2`, then the same line with `--resume`.
+  Leg 1: "best state at step 6 (validation loss 0.826423)", accepted, committed.
+  Leg 2: "step 8 validation loss 0.827675 (best 0.827675 at step 8)" — the gate came back holding step
+  4's 0.849566 — then "best state at step 8 (validation loss 0.827675)", accepted, committed.
+  One `--steps 12` run: best state at step 6, 0.826423. The continuation ships a state worse than one
+  the run had already evaluated and committed. Needs two things: the leg's last step is its best (the
+  usual shape when one decides to train further), and it falls on a checkpoint step
+  (`--checkpoint-every` divides `--steps`); the evaluation cadence does not matter. Nothing in the
+  runner refuses or alters a `--resume --steps N` of a finished run (update_main.cc:590-612, 640-745,
+  897-917 read for it).
+- Trigger, API (R1): `Train(d, 6, {horizon_steps = 12, eval_every = 2, checkpoint_every = 2})` then
+  `Train(d, 0, {resume = true})`, against the uninterrupted `Train(d, 12)`. Cut at 2, 4, 8 or 10 the
+  two-leg run commits the uninterrupted run's state (best_step 6); cut at 6 it commits best_step 8,
   0.827674508 against 0.826422691, a different persistent segment. This is the use update_engine.h:85
-  names ("train the first k steps of a longer schedule deliberately") under the sentence at :77-80
-  ("bit-identical to an uninterrupted one"): the trained bits are, the committed state is not. By the
-  same skip the patience count is one evaluation short (READ, not run).
+  names ("train the first k steps of a longer schedule deliberately") under :77-80 ("bit-identical to
+  an uninterrupted one") and SPECIFICATION.md:521-522 ("bitwise-identical resume"): the trained bits
+  are, the committed state is not. By the same skip the patience count is one evaluation short (READ,
+  not run).
 - Why tests miss it: every resume-vs-uninterrupted test cuts with `should_stop` (that path writes its
   checkpoint after the last periodic evaluation and skips the bracket) or saves by hand after Train;
   UpdateEngineBest.PeriodicEvaluationChangesNoTrainingBits uses the in-loop last-step checkpoint only
   as "the last state, saved before the restore". No test resumes a completed call's last-step
   checkpoint with tracking on (`horizon_steps` appears only in the refusal test,
   update_engine_test.cc:2394-2399).
-- Evidence: REPRODUCED — repro.cc R1 and R1b; R1.log, R1b.log.
+- Evidence: REPRODUCED — through the runner (runner/runner.log) and at the API (repro.cc R1, R1b;
+  R1.log, R1b.log).
 - Invariant: the steps the gate scores are a function of the run (global step, eval_every), never of
   where a call ends, and a checkpoint carries every verdict reached at or before its step. (Score the
   last step inside the loop before its checkpoint and let the bracket reuse it, or rewrite the
@@ -92,7 +102,7 @@ input tried (see "What held").
   continues training from a shifted batch sequence. (The same rule — the engine thread touches a
   dataset only while no feeder is live on it — is what `TrainOptions::validation == &data` with
   `eval_every > 0` breaks: the periodic evaluation rewinds the dataset the training feeder is staging
-  from. Nothing refuses it; no product caller passes one set as both.)
+  from. Nothing refuses it; no product caller passes one set as both. READ.)
 - Why tests miss it: no dispatcher test makes an eval execution fail or reads SaveServingPos after an
   evaluation (0 hits for SaveServingPos / RestoreServingPos in both test files).
 - Evidence: REPRODUCED at the pipeline level with the engine's own call order — repro.cc R4: cursor 2
@@ -101,26 +111,29 @@ input tried (see "What held").
 - Invariant: every exit of EvaluateMetricsImpl leaves `data.SaveServingPos()` as at entry, at any
   thread count.
 
-### S08a-engine-4 — LOW — `--loss-log` with a very large step count throws out of Train
+### S08a-engine-4 — LOW — `--loss-log` with a very large step count aborts the runner (exit 134)
 - runtime/dispatcher/update_engine.cc:796.
 - Claim: `report->loss_curve.reserve(steps)` reserves the REQUESTED step count (4 bytes each) before a
   step runs; `std::length_error` / `std::bad_alloc` leave `Train` (std::expected everywhere else), and
-  the runner's `main` has no handler: the process aborts instead of exiting 1 or 2.
-- Trigger (R3): `Train(d, 1<<62, {record_loss_curve = true})` → "vector" (length_error); `1<<46` →
-  std::bad_alloc — both with a `should_stop` that would have ended the run at step 2. The runner sets
-  the option from `--loss-log` (runtime/host/update_main.cc:1340) and bounds `--steps` only against
-  the warmup (source/recipe/run_flags.h:49); a huge `--steps` meant to be ended by SIGINT or patience
-  is the case.
+  the runner's `main` has no handler.
+- Trigger, through the built runner (runner/runner-flags.log): `build/seeml-model-update …
+  --steps 4611686018427387904 --loss-log huge.csv` → "libc++abi: terminating due to uncaught exception
+  of type std::length_error: vector", exit 134 — outside the exit codes SPECIFICATION.md:522-526 calls
+  "the orchestration API" (1 failed, 2 bad arguments). At the API (R3): 2^62 steps → length_error,
+  2^46 → std::bad_alloc, both with a `should_stop` that would have ended the run at step 2. `--steps`
+  is parsed with no upper bound (update_main.cc:494; run_flags.h:49 bounds it against the warmup only);
+  a huge `--steps` meant to be ended by SIGINT or patience is the case.
 - Why tests miss it: every recorded-curve test asks for at most 400 steps.
-- Evidence: REPRODUCED — repro.cc R3; R3.log.
+- Evidence: REPRODUCED — runner/runner-flags.log; repro.cc R3, R3.log.
 - Invariant: no allocation proportional to a caller-supplied count before the count is bounded.
 
-### S08a-engine-5 — LOW — the train-loss windows are sized by the first call's step count, not by the run's horizon
-- runtime/dispatcher/update_engine.cc:795 (`windows_.Start(steps)`), runtime/gating/gate.cc:44-48.
-- Claim: gate.h:57-61 states the windows are "a fifth of the run … decided when the run starts and kept
-  across a resume"; the engine decides them from the CALL's step count. A run whose first call trains
-  the first k steps of a stated horizon gets windows of k/5, carried by the checkpoint through every
-  later leg.
+### S08a-engine-5 — LOW — gate.h and the docs say the loss windows are a fifth of the RUN; the engine sizes them by the first call
+- runtime/dispatcher/update_engine.cc:795 (`windows_.Start(steps)`; its comment at :787-794 says "sized
+  by its own step count"), against runtime/gating/gate.h:57-61 ("a fifth of the run … decided when the
+  run starts and kept across a resume") and docs/runtime.md:77 ("a fifth of the run each").
+- Claim: the two statements part when a run's first call is shorter than its horizon: the engine knows
+  the horizon by then (DecideStepsAndHorizon ran) and still sizes the windows by the call. The
+  checkpoint carries that size through every later leg.
 - Trigger (R6, no validation set): `Train(d, 5, {horizon_steps = 40, checkpoint_every = 5})` then
   `Train(d, 0, {resume = true})`. The persistent segment equals the uninterrupted `Train(d, 40)`'s, but
   the gate weighs single steps (window 1): first/last means 0.825815678 / 2.76274623e-05 against the
@@ -131,18 +144,38 @@ input tried (see "What held").
   windows.
 - Evidence: REPRODUCED — repro.cc R6; R6.log.
 - Invariant: what the gate weighs is a function of the run, not of how the run is cut into calls
-  (size the windows from the decided horizon).
+  (size the windows from the decided horizon), or gate.h and runtime.md say "of the first call".
 
 ### S08a-engine-6 — LOW — a patience above 2^32 is truncated on its way to the gate
 - runtime/dispatcher/update_engine.cc:913-914 passes `options.patience` (uint64_t,
   update_engine.h:114) to `GateState::Observe(..., uint32_t patience)` (runtime/gating/gate.h:49-51);
   the checks at :805-806 and :1368 compare the full 64 bits.
-- Trigger (R7): `--patience 4294967297` stops the run after ONE stale evaluation (8 of 24 steps,
-  exactly as `--patience 1`) while the report prints patience 4294967297; `--patience 4294967296`
-  never stops (as 0). The runner parses the flag with no upper bound (update_main.cc:521).
+- Trigger, through the built runner (runner/runner-flags.log): `--steps 24 --eval-every 1
+  --patience 4294967297` ends "over 8 steps … stopped: out of patience", line for line the output of
+  `--patience 1`. At the API (R7) the report still states patience 4294967297, and 4294967296 never
+  stops (as 0). The flag is parsed with no upper bound (update_main.cc:521).
 - Why tests miss it: every patience test uses a single-digit count; the build has no -Wconversion.
-- Evidence: REPRODUCED — repro.cc R7; R7.log.
+- Evidence: REPRODUCED — runner/runner-flags.log; repro.cc R7, R7.log.
 - Invariant: one width for patience from flag to gate, or a refused flag.
+
+### S08a-engine-7 — LOW — a backend switched between two Train calls writes checkpoints no backend can resume
+- runtime/dispatcher/update_engine.cc:105-134 (SelectBackend resets neither `gate_` nor `binding_` and
+  refuses nothing once a run has begun), :1005 (the next Train stamps the new backend into the
+  binding), :725-734 (and reuses the first backend's source score and best loss), :1494.
+- Claim: the comment at :1314-1318 holds that "a run that changes backend midway is neither backend's
+  uninterrupted run" and the resume path refuses it by name; in one process nothing does. The second
+  call's checkpoints are labelled with the new backend and carry the old backend's loss bits.
+- Trigger (R8): `Train` 6 steps on the CPU with a validation set, `SelectBackend(kMetal)`, `Train` 4
+  more with a checkpoint path. The checkpoint says metal and holds the CPU's source loss (bits
+  3f770f5e). A resume on Metal is refused — "states a source-model validation loss of 0.965078235
+  (bits 3f770f5e) but it measures 0.965078175 (bits 3f770f5d) … [backend metal]" — and a resume on the
+  CPU is refused by the backend field. In the same process the gate weighs a Metal final loss against
+  a CPU baseline. API only: the runner selects its backend once, before the load.
+- Why tests miss it: the SelectBackend tests switch before any step or compare whole runs per backend;
+  none trains, switches and trains again.
+- Evidence: REPRODUCED — repro.cc R8; R8.log.
+- Invariant: the backend a checkpoint names is the one that measured its stored losses: refuse
+  SelectBackend once `step_ > 0` (or the gate holds a score), or reset and re-measure the gate.
 
 ### What held (checked, no finding)
 - Resume bit-identity, the slice's main claim. `sweep.cc`: six token-decoder plans (constant and
@@ -168,7 +201,7 @@ input tried (see "What held").
   checkpoint.cc before the engine indexes `LossWindows::last` or copies the best state; the arena is
   written only after every check; `best_step == step_` implies the arena holds the best state on every
   path that sets it, which is what SaveCheckpoint's single-payload case relies on.
-- Backend: a resume on another backend is refused before anything is re-measured; SelectBackend binds
+- Backend on resume: another backend is refused before anything is re-measured; SelectBackend binds
   the new backend before replacing the old; clearing relaxed bits is one-way as documented.
 - Error paths: a failed Train leaves `step_` advanced and the arena possibly half-stepped with no
   latch (the comment at :863-866 is the only statement of it). The runner exits 1 and its last
@@ -187,9 +220,10 @@ input tried (see "What held").
   periodic checkpoint. Measure: bytes copied and hashed per checkpoint, or checkpoint wall time at a
   large persistent segment with `--checkpoint-every 1`.
 - runtime/dispatcher/update_engine.cc:932-935 with :945 — a run stopped by patience has just scored its
-  last state in the periodic evaluation; CloseValidation scores the identical state again. Win: one
-  full validation pass per patience-stopped run. Measure: evaluation passes run against
-  `report.evaluations + 2`, or `report.eval_seconds`.
+  last state in the periodic evaluation; CloseValidation scores the identical state again (the runner
+  log above shows it: 8 steps, 8 periodic evaluations, then the bracket on step 8). Win: one full
+  validation pass per patience-stopped run. Measure: passes run against `report.evaluations + 2`, or
+  `report.eval_seconds`.
 - runtime/dispatcher/update_engine.cc:649-656 and :1415 with checkpoint.cc:299 — a resume holds, at its
   peak, the arena's segment, `held_segment`, `held_gate.best_state`, the loader's `payload` temporary,
   the record's best payload and RemeasureGate's `held`: up to six images of the persistent segment.
@@ -224,13 +258,15 @@ input tried (see "What held").
   MLP on the CPU. The decoder / accumulation / clip / Metal cases are not in this suite (a token-decoder
   resume is in test/system/update_system_test.cc:1001-1046, a runner stop-and-resume on both backends
   in test/tool/runner_stop_test.py); the sweeps above ran them and found nothing.
-- An invariant the engine rests on and nothing proves at load (cross-slice, S07): "the eval program
+- Not a test hole but a missing load rule, for the S07 reviewer (cross-slice; evidence READ — a grep
+  of contract.cc, plan_validator.cc, plan_loader.cc and source/contract/plan_contract.h for
+  `persistent_size`, no forged plan was run): the engine evaluates between steps on "the eval program
   writes transients only, and the train program writes every transient it reads" (:903-904, and
-  RemeasureGate's premise at :1403-1411). The load-time rule refuses optimizer-step opcodes in the eval
-  and merge programs (runtime/loader/contract.cc:298-310, whose comment says "on the word"); no rule
-  keeps any other eval or merge write out of the persistent segment (`persistent_size` is consulted
-  only at contract.cc:316 and source/contract/plan_contract.h:115, 216-223). A plan that breaks it
-  would have every periodic evaluation move the training state.
+  RemeasureGate's premise at :1403-1411). Load refuses optimizer-step opcodes in the eval and merge
+  programs (runtime/loader/contract.cc:298-310, whose comment says "on the word"); no rule keeps any
+  other eval or merge write out of the persistent segment (`persistent_size` is consulted only at
+  contract.cc:316 and plan_contract.h:115, 216-223). A plan that breaks it would have every periodic
+  evaluation move the training state.
 
 ## Coverage
 
