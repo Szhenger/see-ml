@@ -1,0 +1,13 @@
+runtime/executor/activation.cc
+runtime/executor/attention.cc
+runtime/executor/backend.cc
+runtime/executor/backend.h
+runtime/executor/cpu_backend.cc
+runtime/executor/elementwise.cc
+runtime/executor/gemm.cc
+runtime/executor/kernel_policy.h
+runtime/executor/loss.cc
+runtime/executor/normalization.cc
+runtime/executor/optimizer.cc
+runtime/executor/update_kernels.h
+test/runtime/executor/kernels_test.cc

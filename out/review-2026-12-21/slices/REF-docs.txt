@@ -1,0 +1,9 @@
+SPECIFICATION.md
+docs/benchmarks.md
+docs/compiler.md
+docs/formats.md
+docs/journey.md
+docs/roadmap.md
+docs/runtime.md
+docs/usage.md
+docs/workflows.md

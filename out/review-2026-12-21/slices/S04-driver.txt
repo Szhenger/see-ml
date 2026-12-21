@@ -1,0 +1,16 @@
+compiler/driver/contract.cc
+compiler/driver/contract.h
+compiler/driver/statistics.cc
+compiler/driver/statistics.h
+compiler/driver/update_compiler.cc
+compiler/driver/update_compiler.h
+test/compiler/driver/driver_test.cc
+test/compiler/driver/screens_test.cc
+test/compiler/driver/update_compiler_test.cc
+test/fixtures/golden/screens/dec_wide.txt
+test/fixtures/golden/screens/mlp.txt
+test/fixtures/golden/screens/mlp_int8_accumulating.txt
+test/tool/cli_exit_codes_test.py
+test/tool/driver_shape_test.py
+test/tool/function_length_test.py
+tool/seeml_update_compile.cc
