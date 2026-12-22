@@ -24,6 +24,14 @@
 //                                      the corpus's; a different one is
 //                                      refused)
 //       [--lora-rank 8] [--lora-alpha 16] [--lora-seed 42]
+//       [--lora-streams sum|independent]
+//                                      how each adapter's init stream is
+//                                      keyed: seed + adapter index (the
+//                                      default, every earlier plan's rule:
+//                                      seed S + 1 starts from seed S's
+//                                      matrices one site along), or a mix
+//                                      of the two — use it when several
+//                                      seeds are meant as independent starts
 //       [--lora-scaling alpha_over_r|alpha_over_sqrt_r]
 //                                      the adapter scale: alpha / r (the
 //                                      default) or alpha / sqrt(r)
@@ -168,6 +176,7 @@ void PrintUsage() {
       "                      --data corpus (SDS v4, tool/distill_corpus.py)\n"
       "  [--teacher t.smf] [--distill-weight W] [--temperature T]\n"
       "  [--lora-rank R] [--lora-alpha A] [--lora-seed S]\n"
+      "  [--lora-streams sum|independent]  the adapters' init streams\n"
       "  [--lora-scaling alpha_over_r|alpha_over_sqrt_r]  the adapter scale\n"
       "  [--targets substr,...] [--optimizer adamw|sgd] [--lr LR]\n"
       "  [--weight-decay WD] [--clip-norm C] [--clip-mode per_tensor|global]\n"

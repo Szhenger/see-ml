@@ -60,6 +60,75 @@ class RecipeCliTest(unittest.TestCase):
         with open(os.path.join(self.dir, name + ".json")) as f:
             return json.load(f)
 
+    def test_independent_streams_are_opt_in_and_keep_every_other_plans_bytes(self):
+        # `sum` is what every plan before the field did: naming it writes no
+        # line, so the plan and its recipe hash are the ones without it.
+        plain, out_plain = self.compile("streams_plain", "--data-batch", "12")
+        named, out_named = self.compile("streams_sum", "--data-batch", "12",
+                                        "--lora-streams", "sum")
+        mixed, out_mixed = self.compile("streams_independent", "--data-batch",
+                                        "12", "--lora-streams", "independent")
+        for done in (plain, named, mixed):
+            self.assertEqual(done.returncode, 0, done.stderr[-1500:])
+        self.assertEqual(self.plan(out_plain), self.plan(out_named))
+        self.assertEqual(self.report("streams_plain")["recipe_hash"],
+                         self.report("streams_sum")["recipe_hash"])
+        self.assertNotEqual(self.plan(out_plain), self.plan(out_mixed))
+        self.assertNotEqual(self.report("streams_plain")["recipe_hash"],
+                            self.report("streams_independent")["recipe_hash"])
+        refused, _ = self.compile("streams_bad", "--data-batch", "12",
+                                  "--lora-streams", "mixed")
+        self.assertEqual(refused.returncode, 2, refused.stderr[-1500:])
+
+    def test_another_seed_is_other_matrices_only_under_independent_streams(self):
+        # The plan's start image begins with the adapters in grafting order,
+        # each A then B. Under `sum` seed 43 starts from seed 42's matrices
+        # one site along (review 2026-12-21); under `independent` the two
+        # seeds share none. Either way the Python twin draws the compiler's
+        # matrices: read_seeml_adapters holds every A of the start image to
+        # its own draw and refuses the other rule's.
+        import frontier_exec as fe
+        import frontier_run as fr
+
+        def package(seed, streams):
+            name = f"seed{seed}_{streams}"
+            done, out = self.compile(name, "--data-batch", "12", "--lora-seed",
+                                     str(seed), "--lora-streams", streams)
+            self.assertEqual(done.returncode, 0, done.stderr[-1500:])
+            shutil.copy(os.path.join(self.dir, name + ".json"),
+                        os.path.join(out, "report.json"))
+            plan = fe.Plan(self.plan(out), name)
+            start = plan.blob[plan.persist_init_offset:
+                              plan.persist_init_offset + plan.persist_init_size]
+            # A checkpoint of the plan's own start: its header, then the image.
+            ckpt = os.path.join(out, "start.sekp")
+            head = formats.CKPT_HEADER.pack(
+                formats.SEKP_MAGIC, formats.SEKP_VERSION, plan.plan_hash, 0,
+                len(start), 0)
+            with open(ckpt, "wb") as f:
+                f.write(head.ljust(formats.SEKP_HEADER_BYTES, b"\0") + start)
+            matrices, off = [], 0
+            for a in self.report(name)["adapters"]:
+                na = 4 * a["k"] * a["rank"]
+                matrices.append(start[off:off + na])
+                off += na + 4 * a["rank"] * a["m"]
+            return out, ckpt, matrices
+
+        for streams, other in (("sum", "independent"), ("independent", "sum")):
+            out42, ckpt42, a42 = package(42, streams)
+            out43, ckpt43, a43 = package(43, streams)
+            self.assertGreater(len(a42), 4)
+            shared = sum(1 for m in a43 if m in a42)
+            if streams == "sum":
+                self.assertGreater(shared, len(a43) // 2)
+            else:
+                self.assertEqual(shared, 0)
+            step, adapters = fr.read_seeml_adapters(np, out43, ckpt43, 43, streams)
+            self.assertEqual((step, len(adapters)), (0, len(a43)))
+            with self.assertRaises(SystemExit) as e:
+                fr.read_seeml_adapters(np, out43, ckpt43, 43, other)
+            self.assertIn(f"--lora-streams {other}", str(e.exception))
+
     def test_a_recipe_file_is_its_flags_byte_for_byte(self):
         recipe = {"data_batch": 12, "loss": "xent", "lora_rank": 4,
                   "lora_alpha": 8, "targets": ["wq", "wv"], "lr": 1e-4,

@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "compiler/frontend/representation/sir.h"
+#include "source/contract/split.h"  // SplitMix64Next
 #include "source/plan/update_types.h"
 
 // =============================================================================
@@ -32,6 +33,22 @@ struct GraftedAdapter {
   // enforces uniqueness).
   std::string id_base;
 };
+
+/// The key of adapter `index`'s init stream: element j of its A is a pure
+/// function of this key and j (SeedPersistentImage, plan_assembly.cc).
+/// Under kSum the key is seed + index. Under kIndependent the seed goes
+/// through splitmix64, the index is added, and the sum goes through it
+/// again, so two pairs with one sum no longer meet: over seeds 0..1023 and
+/// 256 adapters every key is distinct and no two streams of up to 2^26
+/// elements share a draw (update_passes_test.cc proves both).
+/// tool/frontier_run.py's seeml_stream_key is this function's twin.
+[[nodiscard]] inline uint64_t AdapterStreamSeed(const LoRASpec& spec,
+                                                uint64_t index) {
+  if (spec.streams == LoraStreams::kSum) return spec.seed + index;
+  uint64_t state = spec.seed;
+  uint64_t keyed = SplitMix64Next(&state) + index;
+  return SplitMix64Next(&keyed);
+}
 
 class LoraGrafter {
  public:

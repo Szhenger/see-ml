@@ -462,10 +462,13 @@ TEST(Recipe, EachFieldMovesItsOwnLineOfTheResolvedTextAndNoOther) {
   // table's order, and a field applied moves exactly its own line — a
   // branch writing another field's member, or a line reading one, moves
   // the wrong line or none.
-  // The fields added after the hash was published (#192: moments) write
-  // their line only off their default, so every earlier recipe keeps its
-  // hash: at the default the text names every other field.
-  auto late = [](std::string_view name) { return name == "moments"; };
+  // The fields added after the hash was published (#192: moments;
+  // lora_streams) write their line only off their default, so every
+  // earlier recipe keeps its hash: at the default the text names every
+  // other field.
+  auto late = [](std::string_view name) {
+    return name == "moments" || name == "lora_streams";
+  };
   const std::vector<std::string> defaults =
       Lines(recipe::ResolvedText(UpdateConfig{}));
   std::vector<std::string> named;
@@ -564,6 +567,29 @@ TEST(Recipe, EachFieldMovesItsOwnLineOfTheResolvedTextAndNoOther) {
   EXPECT_STR_CONTAINS(recipe::ResolvedText(whole), "memory_budget_mib=3\n");
   EXPECT_STR_CONTAINS(recipe::ResolvedText(ragged), "memory_budget_mib=3+1B\n");
   EXPECT_NE(recipe::RecipeHash(whole), recipe::RecipeHash(ragged));
+}
+
+TEST(Recipe, IndependentStreamsAreOptInAndMoveNoEarlierHash) {
+  // The default stays the sum rule every recorded run was compiled under,
+  // and a recipe that does not name the field — or names its default —
+  // resolves to the text and the hash it had before the field existed.
+  UpdateConfig base;
+  EXPECT_TRUE(base.lora.streams == seeml::update::LoraStreams::kSum);
+  EXPECT_TRUE(recipe::ResolvedText(base).find("lora_streams") ==
+              std::string::npos);
+  UpdateConfig sum = base;
+  ASSERT_OK(Apply({{"lora_streams", "sum"}}, {}, &sum));
+  EXPECT_EQ(recipe::RecipeHash(sum), recipe::RecipeHash(base));
+  UpdateConfig independent = base;
+  ASSERT_OK(Apply({{"lora_streams", "independent"}}, {}, &independent));
+  EXPECT_TRUE(independent.lora.streams ==
+              seeml::update::LoraStreams::kIndependent);
+  EXPECT_STR_CONTAINS(recipe::ResolvedText(independent),
+                      "lora_streams=independent\n");
+  EXPECT_NE(recipe::RecipeHash(independent), recipe::RecipeHash(base));
+  UpdateConfig other = base;
+  EXPECT_ERROR_CONTAINS(Apply({{"lora_streams", "mixed"}}, {}, &other),
+                        "must be one of sum|independent, got 'mixed'");
 }
 
 TEST(Recipe, EightBitMomentsAreOptInAndAdamWsAlone) {

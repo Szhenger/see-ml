@@ -4,7 +4,9 @@
 // error paths), optimizer synthesis, and the merge-program builder.
 // =============================================================================
 
+#include <algorithm>
 #include <cstdint>
+#include <cstdio>
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -154,6 +156,86 @@ TEST(LoraGrafter, GraftsEveryEligibleMatMul) {
   EXPECT_EQ(a_def->getAttrAs<int64_t>("seed").value_or(-1), 7);
   EXPECT_EQ(
       adapters[1].A->definingOp()->getAttrAs<int64_t>("seed").value_or(-1), 8);
+}
+
+TEST(LoraGrafter, TheSumRuleHandsTheNextSeedThisSeedsStreams) {
+  // The rule of every plan before 2026-12-22, and still the default: the
+  // key is seed + adapter index, so seed 43 keys adapter i as seed 42 keyed
+  // adapter i + 1. Element j of A is a pure function of the key and j, so
+  // on equal shapes the two matrices are the same bytes: three "starts" at
+  // seeds 42, 43 and 44 are one set of matrices moved a site along each
+  // time (review 2026-12-21, S02-2). Pinned so the rule that reproduces
+  // every recorded run cannot drift while it is the default.
+  LoRASpec s42, s43;
+  s42.seed = 42;
+  s43.seed = 43;
+  ASSERT_TRUE(s42.streams == LoraStreams::kSum);
+  for (uint64_t i = 0; i < 8; ++i)
+    EXPECT_EQ(AdapterStreamSeed(s43, i), AdapterStreamSeed(s42, i + 1));
+}
+
+TEST(LoraGrafter, IndependentStreamsShareNoDrawAcrossSeedsOrAdapters) {
+  // Element j of a stream keyed k draws at the splitmix64 states
+  // k + G (2 j + 2) and k + G (2 j + 3), G the generator's increment
+  // (CounterRandn, plan_assembly.cc). Two streams of n elements therefore
+  // share a draw exactly when their keys differ by G d with |d| < 2 n. G is
+  // odd, so it has an inverse mod 2^64, and u = k / G lays every stream on
+  // one circle as the interval [u + 2, u + 2 n + 1]: no two share a draw
+  // when every gap between neighbouring u's is at least 2 n.
+  constexpr uint64_t kGolden = 0x9E3779B97F4A7C15ULL;
+  uint64_t inverse = kGolden;  // Newton's iteration: 3 bits, then doubling
+  for (int i = 0; i < 6; ++i) inverse *= 2 - kGolden * inverse;
+  ASSERT_EQ(inverse * kGolden, uint64_t{1});
+
+  const auto narrowest_gap = [&](LoraStreams streams) {
+    LoRASpec spec;
+    spec.streams = streams;
+    std::vector<uint64_t> u;
+    for (uint64_t seed = 0; seed < 1024; ++seed) {
+      spec.seed = seed;
+      for (uint64_t index = 0; index < 256; ++index)
+        u.push_back(AdapterStreamSeed(spec, index) * inverse);
+    }
+    std::sort(u.begin(), u.end());
+    uint64_t narrowest = u.front() - u.back();  // across zero, mod 2^64
+    for (size_t i = 1; i < u.size(); ++i)
+      narrowest = std::min(narrowest, u[i] - u[i - 1]);
+    return narrowest;
+  };
+  // 2^26 elements a stream: an A of 8,388,608 rows at rank 8.
+  constexpr uint64_t kElements = uint64_t{1} << 26;
+  const uint64_t independent = narrowest_gap(LoraStreams::kIndependent);
+  std::printf(
+      "  narrowest gap between two of 262,144 independent streams: "
+      "%llu draws\n",
+      static_cast<unsigned long long>(independent));
+  EXPECT_GE(independent, 2 * kElements);
+  // The sum rule on the same grid: equal sums are equal keys.
+  EXPECT_EQ(narrowest_gap(LoraStreams::kSum), uint64_t{0});
+
+  // The keys themselves, as tool/frontier_run.py's twin pins them.
+  LoRASpec spec;
+  spec.streams = LoraStreams::kIndependent;
+  spec.seed = 42;
+  EXPECT_EQ(AdapterStreamSeed(spec, 0), 0x57E1FABA65107204ULL);
+  EXPECT_EQ(AdapterStreamSeed(spec, 1), 0xFA4F945599F9054AULL);
+  spec.seed = 43;
+  EXPECT_EQ(AdapterStreamSeed(spec, 0), 0xD8005CDD08A0D146ULL);
+}
+
+TEST(LoraGrafter, IndependentStreamsKeyEveryGraftedAdapter) {
+  sir::Block block;
+  GraphBuild build;
+  ASSERT_NE(BuildMlpGraph(block, build), nullptr);
+  LoRASpec spec = Spec();
+  spec.streams = LoraStreams::kIndependent;
+  ASSERT_OK_AND_ASSIGN(std::vector<GraftedAdapter> adapters,
+                       LoraGrafter(spec).Run(block));
+  ASSERT_EQ(adapters.size(), 2u);
+  for (size_t i = 0; i < adapters.size(); ++i)
+    EXPECT_EQ(
+        adapters[i].A->definingOp()->getAttrAs<int64_t>("seed").value_or(-1),
+        static_cast<int64_t>(AdapterStreamSeed(spec, i)));
 }
 
 TEST(LoraGrafter, RewiresConsumersOntoAdapterOutput) {

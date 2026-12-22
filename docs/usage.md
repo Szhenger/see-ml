@@ -146,6 +146,7 @@ Every eligible frozen matmul is adapted unless `--targets` narrows the set by su
 | `--lora-alpha A` | 16 | the scale's numerator, in (0, 1e6] |
 | `--lora-scaling alpha_over_r\|alpha_over_sqrt_r` | `alpha_over_r` | `α/r` or `α/√r` |
 | `--lora-seed S` | 42 | seed of the adapters' initial values |
+| `--lora-streams sum\|independent` | `sum` | how each adapter's start values are keyed. `sum` is seed + adapter index, every earlier plan's rule: seed S + 1 then starts from seed S's matrices moved one site along, so consecutive seeds are not independent starts. `independent` gives each (seed, adapter) pair its own stream |
 | `--targets substr,...` | every eligible weight | adapt only weights whose names contain a substring |
 
 ### How to optimize

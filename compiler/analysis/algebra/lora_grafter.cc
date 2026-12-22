@@ -164,7 +164,9 @@ void GraftSite(GraftState& state, sir::Operation* target) {
     a_op->setAttribute("trainable", int64_t{1});
     a_op->setAttribute("init", std::string("randn"));
     a_op->setAttribute("std", 1.0f / std::sqrt(static_cast<float>(k)));
-    a_op->setAttribute("seed", static_cast<int64_t>(spec.seed + adapter_index));
+    a_op->setAttribute("seed",
+                       static_cast<int64_t>(AdapterStreamSeed(
+                           spec, static_cast<uint64_t>(adapter_index))));
     a = a_op->addResult(base + ".lora_A", sir::DataType::F32, sir::Shape{k, r});
 
     auto b_op = std::make_unique<sir::Operation>("sc_mem.param");

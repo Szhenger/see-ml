@@ -233,6 +233,21 @@ class TwinOptionsTest(unittest.TestCase):
         # seed's adapter 1
         self.assertTrue(np.array_equal(fr.seeml_lora_a(np, 43, 0, 16, 2),
                                        fr.seeml_lora_a(np, 42, 1, 16, 2)))
+        # --lora-streams independent mixes the pair: the next seed's adapter
+        # is no neighbour of this seed's. The keys are the ones the compiler's
+        # AdapterStreamSeed is pinned to (update_passes_test.cc).
+        self.assertEqual(fr.seeml_stream_key(42, 5), 47)
+        self.assertEqual(fr.seeml_stream_key(42, 0, "independent"),
+                         0x57E1FABA65107204)
+        self.assertEqual(fr.seeml_stream_key(42, 1, "independent"),
+                         0xFA4F945599F9054A)
+        self.assertEqual(fr.seeml_stream_key(43, 0, "independent"),
+                         0xD8005CDD08A0D146)
+        self.assertFalse(np.array_equal(
+            fr.seeml_lora_a(np, 43, 0, 16, 2, "independent"),
+            fr.seeml_lora_a(np, 42, 1, 16, 2, "independent")))
+        with self.assertRaises(ValueError):
+            fr.seeml_stream_key(42, 0, "mixed")
         # the compiler's order: a block's seven, block by block, the head last
         self.assertEqual(fr.seeml_adapter_index(0, "q_proj", 24), 0)
         self.assertEqual(fr.seeml_adapter_index(0, "down_proj", 24), 6)

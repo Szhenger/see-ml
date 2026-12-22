@@ -163,6 +163,7 @@
     {"name": "lora_alpha", "flag": "--lora-alpha", "kind": "float", "min": 0, "max": 1e+06, "min_open": true, "max_open": false},
     {"name": "lora_scaling", "flag": "--lora-scaling", "kind": "enum", "choices": "alpha_over_r|alpha_over_sqrt_r"},
     {"name": "lora_seed", "flag": "--lora-seed", "kind": "uint", "min": 0, "max": 18446744073709551615},
+    {"name": "lora_streams", "flag": "--lora-streams", "kind": "enum", "choices": "sum|independent"},
     {"name": "targets", "flag": "--targets", "kind": "list"},
     {"name": "optimizer", "flag": "--optimizer", "kind": "enum", "choices": "adamw|sgd"},
     {"name": "lr", "flag": "--lr", "kind": "float", "min": 0, "max": 10, "min_open": true, "max_open": false},
