@@ -82,9 +82,12 @@ What the loop caught in its own run:
   short.
 - **B1/B2 is the one class where the witness is not a test.** On main the three new tests pass; what is
   red on main is the mutant, and the gate is the mutant run repeated.
-- **CI reds were read, not explained away.** Five jobs across #284–#286 showed red: four macOS jobs
-  cancelled before any step ran (no runner took them) and one Linux job that failed installing its
-  toolchain (an apt mirror). All were re-run; their results were pending when this was written.
+- **CI reds were read, not explained away.** Every red job on the four pull requests was a runner
+  failure, none a test: macOS jobs cancelled after fifteen minutes with zero steps run, and one Linux
+  job that failed installing its toolchain from an apt mirror. After reruns, at 12:00 on 2026-12-22:
+  #284 and #285 are 15 of 15 green; #286 and #287 are 14 of 15. The one job that never ran on either is
+  `e2e package (macOS, Metal backend vendored)`, cancelled before its first step on four attempts and
+  on two.
 - **The shell slip recurred twice.** An unquoted variable holding a list is one word in this shell. It
   emptied the 2026-12-21 search silently. In this pass it hit a formatter call, which failed loudly, and
   a merge-conflict check, which reported a conflict for every pair until a control (a branch against
@@ -109,7 +112,11 @@ other and with PR #282. #284, #285 and #286 merge cleanly with PR #283; #287 con
 
 ## 4. Not done
 
-- No item is closed: the four are draft pull requests, CI had jobs pending, and nothing is merged.
+- No item is closed: the four are draft pull requests and nothing is merged. On #286 and #287 one macOS
+  CI job has not run. The local gate on this Apple-silicon host builds and runs emitted packages, Metal
+  included, but it is not that job's script.
+- B2 is half done: its two missing load rules are not written, and the first (no eval or merge write
+  into the persistent segment) needs a check against plans of older versions before it is enforced.
 - No control run (loop step 7) for A1: the 2026-12-18 sweep's three starts were not rerun with
   independent streams, so whether its leads hold is unknown.
 - Step 5d was not exercised: none of the four items has a cost counter.
