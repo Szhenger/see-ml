@@ -1,0 +1,6 @@
+[  FAILED  ] ForwardBuilder.RejectsAnInputThatIsNeitherTokenIdsNorFeatureRows (0 ms)
+[  FAILED  ] ForwardBuilder.RejectsAConstantWhoseSizeIsNotItsPayloadAndItsDims (0 ms)
+[  PASSED  ] 34 test(s)
+[  FAILED  ] 2 test(s), listed below:
+[  FAILED  ] ForwardBuilder.RejectsAnInputThatIsNeitherTokenIdsNorFeatureRows
+[  FAILED  ] ForwardBuilder.RejectsAConstantWhoseSizeIsNotItsPayloadAndItsDims

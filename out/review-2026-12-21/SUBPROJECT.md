@@ -6,6 +6,10 @@ lands in #282 first. It does not replace `docs/roadmap.md`: the milestone lines 
 batched A-projections, the certification decision) keep their order. RI goes in front of the next round
 of research runs.*
 
+**Status, 2026-12-22.** Four items have been through the loop and are open as draft pull requests: C1
+(#284), A7 (#285), B1/B2 (#286) and A1 as an opt-in rule (#287). `COMPACTION-SUMMARY.md` holds one record
+per pass, with the witness, the change and each gate's output. Nothing is merged and no default changed.
+
 ## Aim
 
 SeeML is used as a research instrument: LoRA training dynamics now, SFT and RL later. An instrument is

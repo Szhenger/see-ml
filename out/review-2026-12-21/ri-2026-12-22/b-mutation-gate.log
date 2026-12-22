@@ -1,0 +1,46 @@
+disjoint  line  518  ?                                             KILLED by seeml_verifier_test
+disjoint  line  532  kAddEW/kMulEW/kReluBwd/kGeluBwd/kSiluBwd      KILLED by seeml_verifier_test
+disjoint  line  538  kAddBias                                      KILLED by seeml_verifier_test
+disjoint  line  551  kReluFwd/kGeluFwd/kSiluFwd/kScale/kCopy       KILLED by seeml_verifier_test
+disjoint  line  556  kReduceRows                                   KILLED by seeml_verifier_test
+disjoint  line  562  kFill                                         SURVIVES
+disjoint  line  576  kFusedMap                                     KILLED by seeml_verifier_test
+disjoint  line  594  kLayerNormFwd                                 KILLED by seeml_verifier_test
+disjoint  line  603  kLayerNormBwd                                 KILLED by seeml_verifier_test
+disjoint  line  611  kRmsNormFwd                                   KILLED by seeml_verifier_test
+disjoint  line  620  kRmsNormBwd                                   KILLED by seeml_verifier_test
+disjoint  line  637  kSoftmaxXEntFwd/kSoftmaxXEntMaskedFwd         KILLED by seeml_verifier_test
+disjoint  line  644  kSoftmaxXEntBwd/kSoftmaxXEntMaskedBwd         KILLED by seeml_verifier_test
+disjoint  line  649  kMseFwd                                       KILLED by seeml_verifier_test
+disjoint  line  654  kMseBwd                                       KILLED by seeml_verifier_test
+disjoint  line  662  kKLDistillFwd                                 KILLED by seeml_verifier_test
+disjoint  line  669  kKLDistillBwd                                 KILLED by seeml_verifier_test
+disjoint  line  688  kCtxKlFwd/kCtxKlBwd                           KILLED by seeml_verifier_test
+disjoint  line  702  kClipNorm                                     SURVIVES
+disjoint  line  706  kSqNormAccum                                  KILLED by seeml_verifier_test
+disjoint  line  712  kClipGlobal                                   KILLED by seeml_verifier_test
+disjoint  line  717  kSgdStep                                      KILLED by seeml_verifier_test
+disjoint  line  721  kAccumulate                                   KILLED by seeml_verifier_test
+disjoint  line  727  kAdamWStep                                    KILLED by seeml_verifier_test
+disjoint  line  740  kAdamW8Step                                   KILLED by seeml_verifier_test
+disjoint  line  777  kRopeFwd/kRopeBwd                             KILLED by seeml_verifier_test
+disjoint  line  788  kRopeTable                                    SURVIVES
+disjoint  line  807  kEmbedFwd                                     KILLED by seeml_verifier_test
+disjoint  line  825  kAttnFwd                                      KILLED by seeml_verifier_test
+disjoint  line  835  kSegmentStarts                                KILLED by seeml_verifier_test
+disjoint  line  848  kAttnFwdSeg                                   KILLED by seeml_verifier_test
+disjoint  line  856  kAttnDP                                       KILLED by seeml_verifier_test
+disjoint  line  864  kAttnDV                                       KILLED by seeml_verifier_test
+disjoint  line  872  kSoftmaxRowsBwd                               KILLED by seeml_verifier_test
+disjoint  line  881  kAttnDQ/kAttnDK                               KILLED by seeml_verifier_test
+disjoint  line  903  kAttnFwdTiled                                 KILLED by seeml_verifier_test
+disjoint  line  920  kAttnFwdTiledSeg                              KILLED by seeml_verifier_test
+disjoint  line  940  kAttnDQTiled/kAttnDKTiled/kAttnDVTiled        KILLED by seeml_verifier_test
+disjoint  line  957  kNop                                          SURVIVES
+label bound ignores the backward softmax widths (M4)               KILLED by seeml_engine_test
+label bound scans the train and eval programs only (M5)            KILLED by seeml_engine_test
+emit entries are not held inside the arena (m2)                    KILLED by seeml_engine_test
+emit entries are not held to float alignment                       KILLED by seeml_engine_test
+
+4 mutant(s) survive: disjoint  line  562  kFill; disjoint  line  702  kClipNorm; disjoint  line  788  kRopeTable; disjoint  line  957  kNop
+rc=0

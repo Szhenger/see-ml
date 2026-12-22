@@ -126,7 +126,7 @@ Class: **V** validity of a result · **G** a guard no test can fail on · **M** 
 | S12b-1 bound not in the verdict | review 2026-12-08 notes: "recorded, not enforced" | known as a fact; the grant flipping with `--lanes` is new |
 | S13b-2 bench gate absorbs a slow regression | review 2026-12-08, tools-py-packaging: eight nights of −9 % all promote without an epoch | known, documented hole |
 | S14-1 Metal Python tests in no CI job | 2026-12-08 fix log, `docs/roadmap.md:143-145` | known, on the roadmap |
-| S02-2 seed derivation | review 2026-10-22 describes `seed + adapter_index`; nobody drew the consequence | new as a finding |
+| S02-2 seed derivation | review 2026-10-22 describes `seed + adapter_index`, and `test/tool/frontier_run_test.py` has pinned "the next seed's adapter 0 is this seed's adapter 1" since 2026-12-01; nobody drew the consequence for multi-seed studies | the mechanism known, the finding new |
 | S02-1, S08a-1, S07-1, S07-2, S07-3, S07-4, S13a-1 … -4, S13b-3, S13b-4, S12b-2, S14-2, S11-1, S11-2, PR282-1, PR282-2, B-1 | no record found | new |
 
 No earlier recorded decision takes any of the known ones off the table.
@@ -180,7 +180,9 @@ parity corpus's newest code point is Unicode 10, so a different wheel could disa
 
 ## Still open in this review
 
-- Not reproduced by me: S07's mutants and overlap sweep, S13b's two simulations, S13a-2 and S13a-3.
+- Not reproduced by me: S13b's two simulations, S13a-2 and S13a-3. S07's mutants and overlap sweep were
+  re-run on 2026-12-22, after the guard tests of PR #286 were added (35 of 39 sites and every load-rule
+  mutant killed); their "before" numbers are the reviewer's.
 - Not checked by anyone: the Metal norms, losses, RoPE and optimizer kernels against the CPU (S10's
   differential covered the GEMM family and attention); the Accelerate branches by execution; whether any of the 18 recorded 12-18 arms
   committed a state other than its last step (PR282-1); 37 test files (`COVERAGE.md`).
