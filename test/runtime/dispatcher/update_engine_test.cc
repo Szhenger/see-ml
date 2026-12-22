@@ -2969,6 +2969,69 @@ TEST(UpdateEngineBest, AResumeWithSpentPatienceStopsWhereTheRunStopped) {
   EXPECT_TRUE(Persistent(resumed) == want);
 }
 
+// Review 2026-12-21 (S08a-1), the patience half. A first leg that ENDS on
+// the evaluation that spends the patience used to leave that evaluation to
+// the bracket, which counts no staleness: its checkpoint said the patience
+// was not spent, and a continuation trained on to its next evaluation,
+// where it could adopt a best state the uninterrupted run never saw. The
+// leg's last step is observed inside the loop now, so its checkpoint carries
+// the spent patience and the continuation trains nothing — the uninterrupted
+// run's end. The leg's own report still says it ran the steps it was asked.
+TEST(UpdateEngineBest,
+     ALegEndingOnTheEvaluationThatSpendsThePatienceLeavesItSpent) {
+  using namespace best_state;
+  const std::vector<uint8_t> plan = OverfitPlan();
+  ASSERT_FALSE(plan.empty());
+  ScopedTempDir tmp;
+  const std::string ckpt = tmp.File("spent.ckpt");
+  constexpr uint64_t kHorizon = 200;
+
+  UpdateEngine straight;
+  ASSERT_OK(straight.LoadFromMemory(plan.data(), plan.size()));
+  Dataset d1 = TrainSet(), v1 = ValSet();
+  TrainOptions o = Quiet();
+  o.validation = &v1;
+  o.eval_every = 1;
+  o.patience = 3;
+  ASSERT_OK_AND_ASSIGN(auto whole, straight.Train(d1, kHorizon, o));
+  ASSERT_TRUE(whole.stopped_by_patience);
+  ASSERT_LT(whole.steps, kHorizon);
+  const std::vector<uint8_t> want = Persistent(straight);
+
+  // The first leg: exactly the steps the uninterrupted run took, of the
+  // same 200-step run.
+  {
+    UpdateEngine first;
+    ASSERT_OK(first.LoadFromMemory(plan.data(), plan.size()));
+    Dataset d2 = TrainSet(), v2 = ValSet();
+    TrainOptions leg1 = o;
+    leg1.validation = &v2;
+    leg1.horizon_steps = kHorizon;
+    leg1.checkpoint_path = ckpt;
+    leg1.checkpoint_every = 1;
+    ASSERT_OK_AND_ASSIGN(auto head, first.Train(d2, whole.steps, leg1));
+    EXPECT_EQ(head.steps, whole.steps);
+    EXPECT_FALSE(head.stopped_by_patience);
+    EXPECT_EQ(head.best_step, whole.best_step);
+    EXPECT_TRUE(Persistent(first) == want);
+  }
+
+  UpdateEngine resumed;
+  ASSERT_OK(resumed.LoadFromMemory(plan.data(), plan.size()));
+  Dataset d3 = TrainSet(), v3 = ValSet();
+  TrainOptions leg2 = o;
+  leg2.validation = &v3;
+  leg2.checkpoint_path = ckpt;
+  leg2.resume = true;
+  ASSERT_OK_AND_ASSIGN(auto rest, resumed.Train(d3, 0, leg2));
+  EXPECT_EQ(rest.steps, 0u);
+  EXPECT_TRUE(rest.stopped_by_patience);
+  EXPECT_EQ(resumed.step(), whole.steps);
+  EXPECT_EQ(rest.best_step, whole.best_step);
+  EXPECT_EQ(rest.val_final_loss, whole.val_final_loss);
+  EXPECT_TRUE(Persistent(resumed) == want);
+}
+
 // #202 item 1: a stop (the host's SIGINT/SIGTERM) leaves a checkpoint of the
 // state it stopped at — written inside the loop, before the bracketing
 // evaluation could snapshot or restore a best — so the resume finishes the
