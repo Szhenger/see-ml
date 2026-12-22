@@ -320,9 +320,9 @@ other and with PR #282. All but #287 merge cleanly with PR #283; #287 conflicts 
 ## 8. Decisions that are the owner's
 
 - **E1 — the seed default.** Recommended: flip `--lora-streams` to `independent`. The old rule stays
-  named, so every recorded run regenerates (60 digest lines and the recorded arm, byte for byte), and
-  the 2026-12-18 leads hold under the new rule. The limit of that evidence is n = 3 starts on one model
-  and one corpus.
+  named, so every recorded run regenerates: 60 digest lines, and the recorded arm byte for byte with
+  #287 alone (#288 then changes that arm's last kept file, as section 5 says). The 2026-12-18 leads
+  hold under the new rule. The limit of that evidence is n = 3 starts on one model and one corpus.
 - **E2 — accumulation under a mask.** The exact effective-batch mean, or the mean of means with the claim
   narrowed.
 - **E3 — the certificate.** The any-order bound enters the verdict, or the schedule-independence claim is
