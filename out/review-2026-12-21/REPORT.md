@@ -91,7 +91,7 @@ Class: **V** validity of a result · **G** a guard no test can fail on · **M** 
 | S02-1 | `compiler/analysis/optimization/schedule.h:38-43`, `runtime/executor/loss.cc:240-257` | Under the masked cross-entropy, `--grad-accum G` gives a mean of per-micro-batch means, not the documented mean over the effective batch; a micro-batch with few target rows is over-weighted. | reproduced | read both; re-ran `masked_accum` (ratio 1.5 on labels {0,−1 \| 1,2}) | V |
 | S08a-1 | `runtime/dispatcher/update_engine.cc:909, 923-931, 943-956, 761` | A call's last step is skipped by the periodic evaluation and its checkpoint is written before the bracketing one, so a resumed run never scores the state it starts from and can commit a worse state than the first leg already committed. | reproduced through `seeml-model-update` | read the four sites; read `R1b.log` (leg 1 commits 0.826423, leg 2 commits 0.827675) | V |
 | S12a-1 | `tool/export_model.py:1180-1208` | `--hf-parity` measures a NumPy forward over in-memory arrays, yet `logits_parity_checked` is bound to the SMF's hash and copied into plan metadata; a graph-emission defect cannot fail it. | read | read the function: nothing opens the written file | V |
-| PR282-1 | `tool/lora_arms.py:191-193` (PR branch) | A row's `closed` is the committed (best) state's loss while every other number is the last kept step's; nothing checks they are one state. | read | read on `origin/claude/lora-dynamics`; whether a recorded arm is affected is unchecked | V |
+| PR282-1 | `tool/lora_arms.py:191-193` (PR branch) | A row's `closed` is the committed (best) state's loss while every other number is the last kept step's; nothing checks they are one state. | read | read on `origin/claude/lora-dynamics`; no recorded arm is affected: each of the 18 committed its last kept step (checked 2026-12-22, `ri-2026-12-22/control-a1/b-one-state.txt`) | V |
 | S13b-1 | `tool/frontier_run.py:1587-1591` | `matrix` takes any existing `row_NN.json` in the output directory as row NN's result, silently. | reproduced | read the loop | V |
 | S13b-4 | `tool/frontier_run.py:1533-1539` | The adapter-count rule ignores a torch row's `expand_kv_heads`, so the documented torch twin is refused on grouped-attention models (fails closed). | reproduced | read the rule | V |
 | S01-1 | `compiler/frontend/topology/sema.cc:463-483` | Sema reads the input's last dim only; an input declared `{-1, 4, 16}` or `{7, 16}` compiles as 16 features per row. | reproduced with `seeml-update-compile` | read; read the two compile logs | V |
@@ -182,8 +182,12 @@ parity corpus's newest code point is Unicode 10, so a different wheel could disa
 
 - Not reproduced by me: S13b's two simulations, S13a-2 and S13a-3. S07's mutants and overlap sweep were
   re-run on 2026-12-22, after the guard tests of PR #286 were added (35 of 39 sites and every load-rule
-  mutant killed); their "before" numbers are the reviewer's.
+  mutant killed); their "before" numbers were the reviewer's until the gate was run from the record's
+  folder against 46fd26c the same day (`ri-2026-12-22/b-mutation-gate-before-46fd26c.log`: 24 of 39 sites
+  and all four load-rule mutants survive).
 - Not checked by anyone: the Metal norms, losses, RoPE and optimizer kernels against the CPU (S10's
-  differential covered the GEMM family and attention); the Accelerate branches by execution; whether any of the 18 recorded 12-18 arms
-  committed a state other than its last step (PR282-1); 37 test files (`COVERAGE.md`).
+  differential covered the GEMM family and attention); the Accelerate branches by execution; 37 test
+  files (`COVERAGE.md`). Whether any of the 18 recorded 12-18 arms committed a state other than its last
+  step (PR282-1) was open here and was checked on 2026-12-22 by the A1 control: none did
+  (`ri-2026-12-22/control-a1/RESULTS.md`, step B).
 - The reviewers' own second-reader calls timed out, so each findings file has had one reader besides me.

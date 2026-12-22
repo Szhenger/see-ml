@@ -1,5 +1,9 @@
 # Review 2026-12-21 — checkpoint (from scratch, main 46fd26c)
 
+> **Superseded: the state below is that of 2026-12-21, about 16:00.** Steps 4 to 7 were finished after it
+> (`REPORT.md`, `SUBPROJECT.md`), and step 8's `COMPACTION-SUMMARY.md` is written and committed locally;
+> nothing was pushed (decision E5 there). Resume from `COMPACTION-SUMMARY.md`, not from this file.
+
 Worktree: .claude/worktrees/review-2026-12-21 (branch worktree-review-2026-12-21), at origin/main 46fd26c.
 Task: exhaustive from-scratch review → design a development subproject (reliable + scalable research
 systems) → return the compaction summary of that subproject. No fixes before the design is returned.

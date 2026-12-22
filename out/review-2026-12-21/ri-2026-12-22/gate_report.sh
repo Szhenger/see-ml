@@ -12,11 +12,13 @@ for v in "plain --eval-every 10" "patience --eval-every 5 --patience 2" "offcade
   "$B/seeml-model-update" --plan "$W/pkg/update_plan.seeu" --model "$X" --data "$XC" --out "$W/$name.smf" --seed 7 --val-frac 0.2 \
       --steps 60 --force --report "$W/$name.json" "$@" > "$W/$name.log" 2> "$W/$name.err"
   echo "rc=$? $name" >> "$W/fields.txt"
-  "$PY" - "$W/$name.json" >> "$W/fields.txt" <<'PY'
+  # A run that tracks no best (--eval-every 0) has no "best_state" key. Until this was .get, that case
+  # raised and printed no field: the fields.txt files of 2026-12-22 hold its rc, hash and stderr count only.
+  "$PY" - "$W/$name.json" >> "$W/fields.txt" <<'PY' || echo "  REPORT UNREADABLE" >> "$W/fields.txt"
 import json, sys
 r = json.load(open(sys.argv[1]))
-print("  best_state", json.dumps(r["best_state"], sort_keys=True))
-print("  validation_loss", r["validation_loss"], "evaluations", r["lifecycle"]["evaluations"], "steps", r["steps"])
+print("  best_state", json.dumps(r.get("best_state"), sort_keys=True))
+print("  validation_loss", r.get("validation_loss"), "evaluations", r["lifecycle"]["evaluations"], "steps", r["steps"])
 PY
   echo "  committed $(shasum -a 256 "$W/$name.smf" | cut -c1-16)  stderr-lines $(grep -c 'validation loss' "$W/$name.err")" >> "$W/fields.txt"
 done

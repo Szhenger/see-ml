@@ -5,7 +5,7 @@
 #   RI_SOURCES="compiler/frontend/topology/sema.cc" RI_SUITES="seeml_parser_test" sh rebuild.sh
 # The gate of an item is always a full build/build.sh, never this.
 set -e
-cd "$(dirname "$0")/../.."
+cd "$(dirname "$0")/../../.."  # the tree's root, from out/review-2026-12-21/ri-2026-12-22
 awk '
   # The two Objective-C++ compiles are direct evals: keep the object unless its source is listed.
   /^  eval "\$CXX \$FLAGS -x objective-c\+\+ -fobjc-arc -c runtime\/executor\/metal_gemm\.mm/ {

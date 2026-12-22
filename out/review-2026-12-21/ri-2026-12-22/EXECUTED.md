@@ -1,5 +1,11 @@
 ## Executed loops, 2026-12-22
 
+> **First pass only, superseded.** This file was written with the first four loops and not corrected
+> afterwards; `../COMPACTION-SUMMARY.md`, sections 3 to 7, is the record. What is wrong below:
+> B2 is half done, not done (its two missing load rules are not written); A3 and A4 were executed later
+> the same day (#288, #289) and are neither "not started" nor held until PR #282 merges; A1's rule is
+> also named in the compile report; and the red CI jobs were macOS runners and one Linux toolchain install.
+
 Three things were put right before the first change, on the advisor's check of the plan.
 
 - **The reconciliation was redone.** The 2026-12-21 search of earlier reports had searched nothing: the shell

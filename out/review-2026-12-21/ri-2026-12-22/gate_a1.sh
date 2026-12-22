@@ -15,8 +15,10 @@ for v in "42 sum" "43 sum" "42 independent" "43 independent"; do
   for t in 1 3 8; do
     "$B/seeml-model-update" --plan "$out/update_plan.seeu" --model "$X" --data "$XC" --out "$out/updated_$t.smf" \
         --seed 7 --val-frac 0.1 --threads $t --force > "$out/run_$t.log" 2>&1
-    h=$( [ -f "$out/updated_$t.smf" ] && sha "$out/updated_$t.smf" || echo NO-COMMIT )
-    echo "$h  commit/$name/threads$t rc=$?" >> "$D"
+    rc=$?  # the runner's status, taken before anything else runs. a1-stream-digests.txt (2026-12-22) was
+           # written before this line existed: its rc column is the hash step's status, always 0.
+    if [ -f "$out/updated_$t.smf" ]; then h=$(sha "$out/updated_$t.smf"); else h="NO-COMMIT"; fi
+    echo "$h  commit/$name/threads$t rc=$rc" >> "$D"
     [ -z "$first" ] && first=$h; [ "$h" = "$first" ] || echo "THREAD-DIVERGENCE  commit/$name/threads$t" >> "$D"
   done
 done

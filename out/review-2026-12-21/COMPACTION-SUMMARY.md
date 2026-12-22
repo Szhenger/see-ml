@@ -1,13 +1,19 @@
 # Compaction summary — the Research Instrument subproject (RI)
 
-State on 2026-12-22, 14:30: the from-scratch review of main 46fd26c is complete, the subproject is
+State on 2026-12-22, 16:00. The from-scratch review of main 46fd26c is complete, the subproject is
 designed, and six of its items have been taken through the loop and are open as draft pull requests
-#284–#289. One of them (A1) has had its control run. Nothing is merged. For an uninterrupted run, no
-accepted model's plan or committed bits move. What does move: #285 newly refuses malformed inputs the
-compiler used to accept; #287 adds a rule behind a flag; #288 changes which state a continued run
-commits, when a continuation stops for patience, and the bytes of a call's last-step checkpoint; #286
-is tests; #284 and #289 are Python tools. The review's own files (`REPORT.md`, `SUBPROJECT.md`, `findings/`, this file) are committed
-locally on `worktree-review-2026-12-21` and were not pushed.
+#284–#289. One of them (A1) has had its control run. Nothing is merged and no item is closed.
+
+For an uninterrupted run, no accepted model's plan or committed bits move. What does move:
+
+- #285 refuses malformed inputs the compiler used to accept.
+- #287 adds a rule behind a flag.
+- #288 changes which state a continued run commits, when a continuation stops for patience, and the
+  bytes of a call's last-step checkpoint.
+- #286 is tests; #284 and #289 are Python tools.
+
+The review's own files (`REPORT.md`, `SUBPROJECT.md`, `findings/`, this file) are committed locally on
+`worktree-review-2026-12-21` and were not pushed.
 
 ## 1. The procedure that produced the design (input → procedure → check → result)
 
@@ -60,17 +66,114 @@ Three things were put right before the first change, on the advisor's check of t
   (`baseline-digests-46fd26c.txt`). A second run printed the same 60 lines. Four decoder variants
   (cached, tiled, rematerialized, adapter-only) commit one hash, as the documents claim.
 
-One row per pass of the loop. Every gate ran on this host with the pinned Python stack (CPython 3.14.7,
-NumPy 2.5.3, torch 2.14.0); the build is the shell driver with `-Werror`.
+Every gate ran on this host with the pinned Python stack (CPython 3.14.7, NumPy 2.5.3, torch 2.14.0);
+the build is the shell driver with `-Werror`. What each step of the loop returned, per item:
 
-| Item | Class | Witness, red on 46fd26c | Change | Gate outputs | Pull request, CI |
-|---|---|---|---|---|---|
-| **C1** a probe cannot fail its run (B-1, S08b-8) | P | three tests in `gpu_state_test.py`: `UnicodeDecodeError: 'utf-8' codec can't decode byte 0xe4` from a real child process; `TypeError` in `describe`; the guard's reason | `_run` decodes with replacement; `stop()` turns anything a probe raises into an unavailable reading; `describe()` handles a reading with no numbered state | witness green, red again with `gpu_state.py` reverted; 34 C++ suites / 747 tests; Python 431 tests, 0 skips; ruff, mypy clean; 60 of 60 digest lines equal | #284, 15 of 15 |
-| **A7** the input contract (S01-1, S03-1 = S01-2) | B0 | two tests in `parser_test.cc`, six cases, all accepted by `sema::VerifyModel`: inputs `[-1,3,4]`, `[7,4]`, `[4]`; a constant with `byte_size 0`, one holding 4 bytes more than its dims, one 4 fewer | `SeedShapes` refuses an input that is not `[-1]` or `[-1, width]`; a constant's `byte_size`, payload and dims' bytes must be equal | witness green; full build; 34 suites / 749 tests; Python 427; clang-format 19 clean; 60 of 60 digest lines equal | #285, 15 of 15 |
-| **B1**, and B2 in part (S07-2, S07-3, S07-4) | T | the mutants: 24 of 39 `Disjoint()` sites, both label-bound mutants and the emit-entry bound survive every suite | three tests, no product byte: every written operand laid over each sibling; emit entries at, past and wrapping the arena's end; a one-class backward softmax planted in each program | the same mutants again (`b-mutation-gate.log`): 35 of 39 killed, the 4 survivors are the one-operand opcodes; label-bound (both), emit bound and emit alignment killed; 34 suites / 750 tests; the two suites at 1, 3, 8 threads; Python 427; 60 of 60 digest lines equal. B2's two missing rules are not written | #286, 15 of 15 |
-| **A1** independent starts, opt-in (S02-2) | B1 | the real compiler at seeds 42 and 43 on the demo decoder: under the current rule more than half of seed 43's start matrices are seed 42's bytes; over seeds 0..1023 × 256 adapters the current rule's narrowest gap between two streams is 0 draws | `--lora-streams sum\|independent`: `AdapterStreamSeed` mixes seed and index through splitmix64 twice; the recipe line is written only off the default; the compile report names the rule off the default and `frontier_run.py` reads it from the package; Python twin `seeml_stream_key`; ABI manifest and documents. The plan itself carries the rule only inside its recipe hash | independent keys all distinct, narrowest gap 249,223,804 draws (no two streams of up to 2^26 elements share a draw); plans at seeds 42 / 43 share no start matrix; the twin accepts the plan's own rule and refuses the other; naming `sum` gives the plan and recipe hash of naming nothing; 60 of 60 baseline digest lines equal; the new rule's plans commit one hash at 1, 3, 8 threads; 34 suites / 751 tests; Python 429; clang-format, ruff, mypy clean. **Control run: section 4** | #287, 15 of 15 |
-| **A3** a continued run knows its last step's score, on the cadence (S08a-1) | B0 for training | two tests in `update_engine_test.cc`: a 12-step run cut at step 6 commits step 8 at 0.827674508 where the uninterrupted run commits step 6 at 0.826422691; a run trained six steps further commits worse than its first leg | the call's last step is scored inside the loop when it falls on the evaluation cadence, through the gate's `Observe`, before its checkpoint; `CloseValidation` takes that score; a call's own report is unchanged | witnesses green; the review's stop/resume sweep (66 cuts, six decoder plans) and kill sweep (133 kill points, nine gate settings) at 0 discrepancies on CPU and Metal; 60 of 60 digest lines equal; the runner's report for four uninterrupted runs unchanged field for field; 34 suites / 749 tests, engine and system suites at 1, 3, 8 threads; Python 427; clang-format clean. Merged locally with #282 and #287: 86 engine tests pass, the kept copy of a call's last step equals the main checkpoint byte for byte, and a two-leg run commits the uninterrupted run's model (same hash). Second commit: a third witness (a leg ending on the evaluation that spends the patience leaves it spent; red on the unmodified engine) and two disclosures, below | #288 |
-| **A4** parity measured on the written file (S12a-1; known since 2026-11-25) | P | on the unmodified exporter a file written with its RoPE base 64 times the model's reports parity at 2.67e-06 | `read_smf_graph`, `smf_decoder_logits` (the forward of the file's own op list) and `hf_parity(model_dir, smf_path)` | the witness is refused; on a file written right the file forward equals the array forward bit for bit; four emission defects with the arrays right each move the logits more than five times past the bound; four imported shapes reproduce `transformers` through their files; SmolLM-135M 6.39e-05 (9 s) and Qwen2.5-0.5B 2.17e-04 (30 s) through their files; six tests fail with `export_model.py` reverted; Python 432, 0 skips; 34 suites / 747 tests; 60 of 60 digest lines equal; ruff, mypy clean | #289, CI running when this was written |
+| Step | C1 | A7 | B1, half of B2 | A1 | A3 | A4 |
+|---|---|---|---|---|---|---|
+| 3 class | P | B0 | T | B1 | B0 | P |
+| 2 witness on 46fd26c | 3 tests red | 6 cases accepted | 28 mutants survive | starts shared | 3 tests red | wrong file passes |
+| 5a after the change | green, red on revert | 6 refused | 4 survive | none shared (opt-in) | green, red on revert | refused, red on revert |
+| 5b C++ tests / Python tests | 747 / 431 | 749 / 427 | 750 / 427 | 751 / 429 | 750 / 427 | 747 / 432 |
+| 5c digest lines equal | 60 of 60 | 60 of 60 | 60 of 60 | 60 of 60 | 60 of 60 | 60 of 60 |
+| 5d cost counter | none | none | none | none | evaluations per run equal | 9 s and 30 s, no baseline |
+| 7 control | none | none | not required | run, n = 3 starts | two sweeps, both backends | two real models |
+| Pull request | #284 | #285 | #286 | #287 | #288 | #289 |
+| CI checks green | 15 of 15 | 15 of 15 | 15 of 15 | 15 of 15 | @@CI288@@ | 15 of 15 |
+
+Step 6 was done in part for every item: the commands and their outputs are in each pull request's
+description and in `ri-2026-12-22/`. The design also asks for an entry under `docs/ledger/` and the
+roadmap line struck; neither is written for any item.
+
+### C1 — a probe cannot fail its run (findings B-1, S08b-8)
+
+- **Witness.** Three tests in `test/tool/gpu_state_test.py`: `UnicodeDecodeError: 'utf-8' codec can't
+  decode byte 0xe4` from a real child process, `TypeError` in `describe`, and the guard's reason
+  (`c1-witness-red.log`).
+- **Change.** `_run` decodes with replacement; `stop()` turns anything a probe raises into an
+  unavailable reading; `describe()` handles a reading with no numbered state.
+- **Gate.** Green, and red again with `gpu_state.py` reverted. Python 431 tests with 0 failures and 0
+  skips: the baseline's 8 errors were this defect. ruff and mypy clean.
+- **Control.** None: no seed or order enters a decoding rule.
+
+### A7 — the input contract (S01-1, S03-1 = S01-2)
+
+- **Witness.** Two tests in `parser_test.cc`, six cases, all accepted by `sema::VerifyModel`: inputs
+  `[-1,3,4]`, `[7,4]`, `[4]`; a constant with `byte_size 0`, one holding 4 bytes more than its dims, one
+  4 fewer (`a7-witness-red.log`).
+- **Change.** `SeedShapes` refuses an input that is not `[-1]` or `[-1, width]`; a constant's
+  `byte_size`, payload and dims' bytes must be equal. One line in `docs/compiler.md`.
+- **Gate.** All six refused. Full build, clang-format 19 clean. No fixture's digest moves.
+- **Control.** None run.
+
+### B1 and half of B2 — guard rules a test can fail on (S07-2, S07-3, S07-4)
+
+- **Witness.** The mutants. At 46fd26c, 24 of 39 `Disjoint()` sites and all four load-rule mutants
+  (both label-bound mutants, the emit-entry bound, the emit alignment) survive the suite that owns
+  them (`b-mutation-gate-before-46fd26c.log`). I ran this from this folder after the code review fixed
+  the script's paths; it reproduces the reviewer's 24 of 39.
+- **Change.** Three tests and no product byte: every written operand laid over each sibling; emit
+  entries at, past and wrapping the arena's end; a one-class backward softmax planted in each program.
+- **Gate.** The same mutants with the tests built (`b-mutation-gate.log`): 35 of 39 sites killed, and
+  the four survivors are the one-operand opcodes, which have no sibling to overlap. All four load-rule
+  mutants killed. The two suites pass at 1, 3 and 8 threads.
+- **Not in it.** B2's two missing load rules are not written.
+
+### A1 — independent starts, opt-in (S02-2)
+
+- **Witness.** The real compiler at seeds 42 and 43 on the demo decoder: under the current rule more
+  than half of seed 43's start matrices are seed 42's bytes. Over seeds 0..1023 × 256 adapters the
+  current rule's narrowest gap between two streams is 0 draws.
+- **Change.** `--lora-streams sum|independent`. `AdapterStreamSeed` mixes seed and index through
+  splitmix64 twice. The recipe line is written only off the default; the compile report names the rule
+  off the default and `frontier_run.py` reads it from the package. Python twin `seeml_stream_key`, ABI
+  manifest, documents. The plan itself carries the rule only inside its recipe hash.
+- **Gate, new rule.** Keys all distinct, narrowest gap 249,223,804 draws, so no two streams of up to
+  2^26 elements share a draw. Plans at seeds 42 and 43 share no start matrix. The twin accepts the
+  plan's own rule and refuses the other. The new rule's plans commit one hash at 1, 3 and 8 threads
+  (`a1-stream-digests.txt`).
+- **Gate, old rule.** Naming `sum` gives the plan and recipe hash of naming nothing. Under the default
+  the defect is still there, on purpose, until decision E1.
+- **Re-measured after the code review.** The exit-code column of those digest lines was not the
+  runner's. With the script fixed, on a fresh full build of the branch, the twelve runs exit 0 and the
+  sixteen hashes are the recorded ones (`a1-stream-digests-rc.txt`).
+- **Control.** Section 4.
+
+### A3 — a continued run knows its last step's score, on the cadence (S08a-1)
+
+- **Witness.** Three tests in `update_engine_test.cc`, red on main's engine (`a3-witness-red.log`,
+  `a3-patience-red.log`):
+  - a 12-step run cut at step 6 commits step 8 at 0.827674508 where the uninterrupted run commits step
+    6 at 0.826422691;
+  - a run trained six steps further commits worse than its first leg;
+  - after a leg that ends on the evaluation that spends the patience, the continuation trains on.
+- **Change.** The call's last step is scored inside the loop when it falls on the evaluation cadence,
+  through the gate's `Observe`, before its checkpoint. `CloseValidation` takes that score. A call's
+  own report is unchanged.
+- **Gate.** 86 engine tests green, also at 1, 3 and 8 threads. The four run reports of uninterrupted
+  runs equal main's in every field but timings, memory and the plan's path, 57 fields each and 51 for
+  the run with no evaluation (`a3-report-fields-all.txt`; the script's own print had skipped that run).
+  All 34 suites again at the second commit: 750 tests, 0 failing (`a3-second-suites.txt`).
+- **Cost.** Evaluations per run are unchanged: the four reports, and 5 against 5 on the recorded
+  SmolLM-135M arm.
+- **Control.** The review's stop/resume sweep (66 cuts, six decoder plans) and kill sweep (133 kill
+  points, nine gate settings): 0 discrepancies on CPU and Metal. Merged locally with #282 and #287:
+  86 engine tests pass, the kept copy of a call's last step equals the main checkpoint byte for byte,
+  and a two-leg run commits the uninterrupted run's model (same hash).
+- **What else moves.** The bytes of a call's last-step checkpoint, and patience; section 5 has both.
+
+### A4 — parity measured on the written file (S12a-1, known since 2026-11-25)
+
+- **Witness.** On the unmodified exporter a file written with its RoPE base 64 times the model's
+  reports parity at 2.67e-06 (`a4-witness-red.log`).
+- **Change.** `read_smf_graph`, `smf_decoder_logits` (the forward of the file's own op list) and
+  `hf_parity(model_dir, smf_path)`. One sentence in `docs/usage.md`.
+- **Gate.** The witness is refused. On a file written right the file forward equals the array forward
+  bit for bit. Four emission defects with the arrays right each move the logits more than five times
+  past the bound. Six tests fail with `export_model.py` reverted. Python 432 tests, 0 skips; ruff and
+  mypy clean.
+- **Control.** Two real models through their files: SmolLM-135M 6.39e-05 (9 s) and Qwen2.5-0.5B
+  2.17e-04 (30 s). Four imported shapes reproduce `transformers` through their files.
 
 ## 4. The control for A1 (loop step 7)
 
@@ -81,8 +184,9 @@ result is `control-a1/RESULTS.md`.
 | Step | Result |
 |---|---|
 | Reproduction under the default rule | today's plan is the recorded plan byte for byte; 12 of 12 kept files of arm `t1` equal the recorded arm's |
-| The sweep under the new rule | 18 arms, each committing step 120, its last kept step (as did the 18 recorded arms) |
+| The sweep under the new rule | 18 arms |
 | Determinism | a second run of arm `t1` wrote the same 12 kept files |
+| One state per row | 18 of 18 arms committed step 120, their last kept step, as did the 18 recorded arms (`control-a1/b-one-state.txt`) |
 | The recorded analysis, unchanged | 474 numbers, none non-finite |
 
 | Lead | Quantity (its line) | Recorded, `sum` | Control, `independent` |
@@ -101,7 +205,9 @@ five recorded objectives (largest over smallest: 1.11 to 1.91); in the control i
 and spreads by 2 % under cross-entropy, 3 % at T = 1 and 25 % at T = 2 (`control-a1/RESULTS.md` has the
 table). Three starts against three: no cause is claimed for either pattern.
 
-## 5. What the loop caught in its own run
+## 5. What the checks caught
+
+### In the pull requests
 
 - **A1's default is not flipped.** The witness for an opt-in rule cannot be "red on main, green after" on
   the default path: the default still has the defect, on purpose, until decision E1.
@@ -120,10 +226,11 @@ table). Three starts against three: no cause is claimed for either pattern.
   the other is decision E6.
 - **A3 moved more than its first description said, and the advisor's check caught it.** Scoring the
   last step in the loop also makes it count toward patience, and changes the bytes of that step's
-  checkpoint: on the recorded SmolLM-135M arm 11 of 12 kept files are the recorded bytes and the last
-  is half the size (one payload, not two, because it now knows it is the best), with all 211 adapters
-  equal bit for bit. PR #282's "reproduction first" rule compares kept files byte for byte and would
-  fail on that last file. #288 now says both and tests the patience half.
+  checkpoint. On the recorded SmolLM-135M arm 11 of 12 kept files are the recorded bytes and the last
+  is half the size: one payload, not two, because it now knows it is the best. Its 211 adapters are
+  equal bit for bit, and the report's best state and validation loss are the recorded ones. PR #282's
+  "reproduction first" rule compares kept files byte for byte and would fail on that last file. #288
+  now says both and tests the patience half.
 - **"Hold A3 until #282 merges" was replaced by a test.** `git merge-tree` with a control showed a clean
   merge, and a local three-way build ran both sets of tests together.
 - **A7's rule was shaped by an existing test.** A zero-width constant that an existing test builds must
@@ -136,7 +243,31 @@ table). Three starts against three: no cause is claimed for either pattern.
   red on main is the mutant, and the gate is the mutant run repeated.
 - **CI reds were read, not explained away.** Every red job was a runner failure, none a test: macOS jobs
   cancelled after fifteen minutes with zero steps run, and one Linux toolchain install. They starve when
-  two of these pull requests queue at once and pass when re-run one at a time.
+  more than one is queued and pass when re-run one at a time.
+
+### In this record: the owner's code review
+
+`/code-review high --fix`, run by the owner on 2026-12-22, covered this branch's diff, which is this
+folder. It found eight defects, all in the record's scripts and status files and none in a pull
+request. Its fixes are in the files; where a finding meant a recorded value had not been measured, I
+measured it.
+
+| Finding | What it put in doubt | Now |
+|---|---|---|
+| `gate_a1.sh` printed the hash step's status as the runner's exit code | the `rc=0` on A1's twelve digest lines | re-run with the fix: twelve runs exit 0, sixteen hashes equal the recorded ones |
+| `gate_report.sh` printed no field for the run with no evaluation | "four reports unchanged field for field" held for three | all four reports compared in full: only timings, memory and the path differ |
+| `mutation_gate.py`, `link.sh` and `rebuild.sh` could not run from this folder | whether the committed gate is the gate that ran | paths fixed; the gate run here at 46fd26c gives 28 survivors, the "before" of B1 |
+| the control's step B was checked by hand and its output not kept | the "one state per row" line | output kept (`b-one-state.txt`); the driver runs the step |
+| a rerun of the control would count arms left by an aborted attempt | nothing in the 2026-12-22 run (18 `done` lines) | the driver refuses an existing arms folder |
+| the merge check could print an earlier run's result | nothing in the 2026-12-22 run (its files are newer than its build) | it clears its outputs and stops on a failed run; not re-run |
+| `EXECUTED.md` and `CHECKPOINT.md` were stale | a session resuming from them | both marked superseded by this file |
+| the kept patch scripts were earlier drafts | whether they reproduce the pull requests | three give their branches' files byte for byte (`patch-scripts-check.txt`; `a3_engine.py` has no tests); `a1_streams.py` is labelled a draft |
+
+The B1 row of an earlier version of this file said the emit-alignment mutant was only killed after the
+change; the run above shows it survived at 46fd26c like the other three.
+
+### In my own procedure
+
 - **The shell slip recurred twice.** An unquoted variable holding a list is one word in this shell. It
   emptied the 2026-12-21 search silently, then hit a formatter call (loudly) and a merge-conflict check
   (every pair a conflict, until a control was added). Lists now go through `xargs` or explicit
@@ -159,28 +290,33 @@ other and with PR #282. All but #287 merge cleanly with PR #283; #287 conflicts 
 
 ## 7. Not done
 
-- No item is closed: all six are draft pull requests and nothing is merged.
+- No item is closed: all six are draft pull requests, nothing is merged, and step 6 lacks its ledger
+  entry and roadmap line.
+- The six pull requests' diffs have had no independent code review. The advisor checked the plan and
+  this record; the owner's code review covered this folder.
 - The control stands on three starts, one model and one corpus. It says the 2026-12-18 leads do not
   depend on the stream rule there; it says nothing about another model or objective.
 - Two fixes for PR #282's tools are known and unwritten as a pull request: the step-0 draw under the
-  package's rule (one line), and A5 (a row's numbers describe one state; a pre-registered line holds
-  only on finite numbers). Both edit files that exist only on #282.
+  package's rule (one line, committed only on the local branch `local/ri-control`), and A5 (a row's
+  numbers describe one state; a pre-registered line holds only on finite numbers). Both edit files that
+  exist only on #282.
 - A3 leaves the off-cadence case (E6) and the runner's other LOWs alone: loss windows sized by the
   horizon, patience at one width, `--steps` bounded before the reserve, the late stop signal.
 - A4 measures the file the compiler reads, not the plan it writes.
 - B2 is half done: its two missing load rules are not written, and the first (no eval or merge write
   into the persistent segment) needs a check against plans of older versions before it is enforced.
-- Step 5d was not exercised: none of the six items has a cost counter. No timing anywhere: the host was
-  on battery on both days.
+- Step 5d has a counter for one item of six (A3). No timing anywhere: the host was on battery on both
+  days.
 - Not reproduced by me: the two S13b simulations, S13a-2, S13a-3.
 - The mutation gate is a script in this folder (`mutation_gate.py`), not a tool in the tree (item B8).
 - The roughly ninety LOW findings are untouched.
 
 ## 8. Decisions that are the owner's
 
-- **E1 — the seed default.** Flip `--lora-streams` to `independent`. The evidence is now in: the old rule
-  stays named, so every recorded run regenerates (60 digest lines and the recorded arm, byte for byte),
-  and the 2026-12-18 leads hold under the new rule.
+- **E1 — the seed default.** Recommended: flip `--lora-streams` to `independent`. The old rule stays
+  named, so every recorded run regenerates (60 digest lines and the recorded arm, byte for byte), and
+  the 2026-12-18 leads hold under the new rule. The limit of that evidence is n = 3 starts on one model
+  and one corpus.
 - **E2 — accumulation under a mask.** The exact effective-batch mean, or the mean of means with the claim
   narrowed.
 - **E3 — the certificate.** The any-order bound enters the verdict, or the schedule-independence claim is

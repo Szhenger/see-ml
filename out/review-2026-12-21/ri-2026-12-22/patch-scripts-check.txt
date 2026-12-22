@@ -1,0 +1,9 @@
+# The kept patch scripts applied to 46fd26c's files, each result compared byte for byte with the pull
+# request branch (2026-12-22, after the code review brought the scripts to their branches).
+b_guard_tests.py → test/runtime/verifier/verifier_test.cc = origin/claude/ri-b-guard-tests
+b_guard_tests.py → test/runtime/dispatcher/engine_test.cc = origin/claude/ri-b-guard-tests
+a3_engine.py → runtime/dispatcher/update_engine.cc = origin/claude/ri-a3-continued-run
+a4_file_parity.py → tool/export_model.py = origin/claude/ri-a4-file-parity
+a4_file_parity.py → test/tool/export_model_test.py = origin/claude/ri-a4-file-parity
+a4_file_parity.py → docs/usage.md = origin/claude/ri-a4-file-parity
+control: 46fd26c's tool/export_model.py against the branch's differs, as it must

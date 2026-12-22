@@ -7,7 +7,7 @@ The protocol (`PROTOCOL.md`) was written before any run. Every acceptance line h
 | R, reproduction under the default rule | today's plan is the recorded plan byte for byte; 12 of 12 kept files of arm `t1` equal the recorded arm's |
 | S, the sweep under `--lora-streams independent` | 18 arms |
 | D, determinism | a second run of arm `t1` wrote the same 12 kept files |
-| B, one state per row | every arm committed step 120, its last kept step (the 18 recorded arms too) |
+| B, one state per row | every arm committed step 120, its last kept step (the 18 recorded arms too); `b-one-state.txt`, taken after `RESULT.txt`, which has no B line |
 | A, the recorded analysis, unchanged | exit 0; 474 numbers, none non-finite |
 
 ## The leads, n = 3 starts, one run per arm

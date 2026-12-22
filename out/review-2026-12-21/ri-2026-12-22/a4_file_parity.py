@@ -1,4 +1,7 @@
-"""RI A4 (class P): --hf-parity measures the file the export wrote. Applies to a tree at origin/main."""
+"""RI A4 (class P): --hf-parity measures the file the export wrote. Applies to a tree at origin/main
+(46fd26c) and gives the three files of PR #289 (claude/ri-a4-file-parity, ea6d2ea), line for line. As
+first committed here it was an earlier draft: its teeth test failed on the demo decoder and it left the
+document out."""
 def edit(path, old, new, count=1):
     s = open(path).read()
     assert s.count(old) == count, (path, old[:70], s.count(old))
@@ -297,9 +300,16 @@ edit(T,
         # logits past the bound --hf-parity holds a delta to.
         base = 500000.0
         _, emb, blocks, head = self.build(base)
+        # The demo's queries and keys are small, so its attention is almost
+        # uniform and no rotation moves its logits past the bound (three of
+        # the four defects below stay within it). Ten times larger, the
+        # attention attends, as a trained model's does.
+        blocks = [dict(b, wq=(b["wq"] * 10).astype(np.float32),
+                       wk=(b["wk"] * 10).astype(np.float32)) for b in blocks]
         tokens = np.random.default_rng(3).integers(0, 11, (3, 4))
         want = em.reference_decoder_logits(emb, blocks, head, 2, base, tokens)
         scale = float(np.max(np.abs(want)))
+        bound = em.HF_PARITY_RTOL * (1.0 + scale)
 
         def op(builder, name):
             return next(o for o in builder.ops if o["name"] == name)
@@ -326,6 +336,7 @@ edit(T,
             delta = float(np.max(np.abs(got - want)))
             self.assertIsNotNone(em.hf_parity_problem(delta, scale),
                                  (wrong.__name__, delta, scale))
+            self.assertGreater(delta, 5 * bound, wrong.__name__)
 
     def test_the_file_reader_refuses_what_it_cannot_run(self):
         base = 10000.0
@@ -421,3 +432,7 @@ edit(T,
 from unittest import mock
 ''')
 print("mock imported")
+edit('docs/usage.md',
+'''and the parity checks run. The compiler holds both hashes to the ''',
+'''and the parity checks run. `--hf-parity` is measured on the file itself: the import reads the SMF it wrote back, runs that file's own op list in SeeML's arithmetic, and compares the logits with `transformers`; a difference above 1e-3 × (1 + max |logits|) withdraws the export. The compiler holds both hashes to the ''')
+print("applied the document")

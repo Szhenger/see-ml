@@ -1,5 +1,7 @@
 """RI A3 (class B0 for training bits): the call's last step, when it falls on the evaluation cadence, is
-scored inside the loop before its checkpoint. Applies to a tree at origin/main."""
+scored inside the loop before its checkpoint. Applies to a tree at origin/main (46fd26c) and gives
+update_engine.cc as PR #288 has it (claude/ri-a3-continued-run), line for line. The pull request's three
+witness tests (update_engine_test.cc) are not in this script."""
 def edit(path, old, new):
     s = open(path).read()
     assert s.count(old) == 1, (path, old[:70], s.count(old))

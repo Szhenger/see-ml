@@ -1,4 +1,10 @@
-"""RI A1 (class B1, opt-in): --lora-streams independent. Applies to a tree at origin/main."""
+"""RI A1 (class B1, opt-in): --lora-streams independent. Applies to a tree at origin/main (46fd26c).
+
+A DRAFT of PR #287's first commit (c803ce2), not the pull request: the change is the branch
+claude/ri-a1-lora-streams (4a650c9). This script leaves out the ABI manifest's recipe row
+(tool/seeml/abi.json, which formats_test.py holds to what the built seeml-abi prints), every test, and the whole second
+commit (the compile report names the rule; frontier_run.py reads it from the package, package_streams);
+two of its C++ edits are not clang-formatted."""
 def edit(path, old, new, count=1):
     s = open(path).read()
     assert s.count(old) == count, (path, old[:70], s.count(old))

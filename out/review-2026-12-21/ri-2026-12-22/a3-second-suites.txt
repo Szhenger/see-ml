@@ -1,0 +1,36 @@
+# Full build and all 34 suites at PR #288's second commit (ae6dd0e), 2026-12-22 15:22.
+seeml_architecture_test rc=0 passed=11
+seeml_batch_pipeline_test rc=0 passed=6
+seeml_bpe_test rc=0 passed=5
+seeml_dataset_test rc=0 passed=30
+seeml_diagnostics_test rc=0 passed=10
+seeml_driver_test rc=0 passed=9
+seeml_engine_test rc=0 passed=38
+seeml_fuzz_replay_test rc=0 passed=12
+seeml_golden_fixture_test rc=0 passed=4
+seeml_hash_test rc=0 passed=6
+seeml_ingest_test rc=0 passed=7
+seeml_kernels_test rc=0 passed=103
+seeml_lowering_test rc=0 passed=9
+seeml_metal_backend_test rc=0 passed=38
+seeml_metal_gemm_test rc=0 passed=2
+seeml_model_io_test rc=0 passed=30
+seeml_native_emitter_test rc=0 passed=11
+seeml_operator_test rc=0 passed=6
+seeml_parallel_for_test rc=0 passed=10
+seeml_parser_test rc=0 passed=34
+seeml_pass_manager_test rc=0 passed=9
+seeml_recipe_test rc=0 passed=9
+seeml_resource_analyzer_test rc=0 passed=15
+seeml_screen_test rc=0 passed=10
+seeml_screens_test rc=0 passed=10
+seeml_sir_test rc=0 passed=26
+seeml_split_test rc=0 passed=3
+seeml_statistics_test rc=0 passed=8
+seeml_storage_test rc=0 passed=28
+seeml_update_compiler_test rc=0 passed=57
+seeml_update_engine_test rc=0 passed=86
+seeml_update_passes_test rc=0 passed=24
+seeml_update_system_test rc=0 passed=39
+seeml_verifier_test rc=0 passed=45
+TOTAL: 34 suites, 0 failing, 750 tests passed

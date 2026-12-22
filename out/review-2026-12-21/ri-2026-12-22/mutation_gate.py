@@ -5,10 +5,16 @@ no test can fail on. Derived from the 2026-12-21 review's sweep (S07); reads the
 only, writes into this directory.
 
     python3 mutation_gate.py            (from anywhere; prints one line per mutant)
+
+The tree this folder sits in decides what is measured. At 46fd26c, without PR #286's tests, it is the
+BEFORE of items B1/B2 (b-mutation-gate-before-46fd26c.log: 28 survivors). In a tree with #286's tests
+built it is the AFTER (b-mutation-gate.log: 4 survivors, the one-operand opcodes). It leaves mutant.cc,
+mutant.o and two linked suites beside itself; they are scratch.
 """
 import os, re, subprocess, sys
 here = os.path.dirname(os.path.abspath(__file__))
-root = os.path.abspath(os.path.join(here, "../../../../.."))
+root = os.path.abspath(os.path.join(here, "../../.."))  # from out/review-2026-12-21/ri-2026-12-22
+assert os.path.isfile(os.path.join(root, "build/build.sh")), root + " is not the tree's root"
 flags = ["-std=c++23", "-O1", "-pthread", "-I.", '-DSEEML_SOURCE_DIR="%s"' % root]
 survivors = []
 

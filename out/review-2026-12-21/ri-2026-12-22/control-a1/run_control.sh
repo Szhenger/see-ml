@@ -1,5 +1,6 @@
 #!/bin/sh
-# The A1 control, as PROTOCOL.md states it: R (reproduction), S (sweep), D (determinism), A (analysis).
+# The A1 control, as PROTOCOL.md states it: R (reproduction), S (sweep), D (determinism), B (one state
+# per row), A (analysis).
 set -u
 cd /Users/szhenger/SeeAI/see-ai/.claude/worktrees/ri-control
 C=out/control; B=$(pwd)/build
@@ -7,6 +8,10 @@ MAT=/Users/szhenger/SeeAI/see-ai/.claude/worktrees/bench-2026-12-10/out/bench-20
 TEA=/Users/szhenger/SeeAI/see-ai/.claude/worktrees/ctx-func/out/data
 OLD=/Users/szhenger/SeeAI/see-ai/.claude/worktrees/lora-dyn/out/arms
 PY=/Users/szhenger/SeeAI/see-ai/.venv/bin/python
+# The sweep skips an arm whose report exists (sweep_independent.sh), so arms left by an earlier attempt
+# would be counted as this run's. PROTOCOL.md wants a fresh directory; anything else is refused here,
+# before RESULT.txt is overwritten. (The run of 2026-12-22 made all 18: sweep.log has 18 "done" lines.)
+[ -e "$C/arms" ] && { echo "$C/arms exists: move it away first, the sweep must start in a fresh directory" >&2; exit 1; }
 while ! grep -q '^exit=' $C/build.log; do sleep 10; done
 grep -q '^exit=0' $C/build.log || { echo "BUILD FAILED" > $C/RESULT.txt; exit 1; }
 date "+started %H:%M:%S" > $C/RESULT.txt
@@ -37,6 +42,15 @@ echo "S: $(ls $C/arms/*.json | wc -l | tr -d ' ') arm reports" >> $C/RESULT.txt
 D=$C/again; mkdir -p $D
 run "$C/arms/p_t1" "$TEA/smollm_t1.sds" "$D/t1" 7
 if out=$(same_as "$D/t1" "$C/arms"); then echo "D: the second run of t1 wrote the same files: $out" >> $C/RESULT.txt; else echo "D FAILED: $out" >> $C/RESULT.txt; fi
+# B: one state per row — every arm's committed state is its last kept step. RESULT.txt of 2026-12-22 has
+# no B line: the step was not in this script that day (its check is b-one-state.txt, taken afterwards).
+"$PY" - $C/arms >> $C/RESULT.txt <<'PY'
+import glob, json, os, sys
+arms = sorted(glob.glob(os.path.join(sys.argv[1], "*.json")))
+off = [os.path.basename(a) for a in arms if json.load(open(a))["best_state"]["step"] != 120]
+print(f"B: {len(arms) - len(off)} of {len(arms)} arms committed step 120" + (f"; not: {' '.join(off)}" if off else ""))
+sys.exit(1 if off or not arms else 0)
+PY
 # A: the recorded analysis, unchanged, over the new arms.
 "$PY" docs/ledger/lora-dynamics-2026-12-18/analyze.py $C/arms "$MAT" "$TEA" --json $C/results.json > $C/analysis.txt 2>&1
 echo "A: analyze.py exit $?" >> $C/RESULT.txt

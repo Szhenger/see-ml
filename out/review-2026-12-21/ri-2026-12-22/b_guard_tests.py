@@ -1,4 +1,5 @@
-"""RI B1/B2 (class T): tests that fail when a guard rule is removed. Applies to a tree at origin/main."""
+"""RI B1/B2 (class T): tests that fail when a guard rule is removed. Applies to a tree at origin/main
+(46fd26c) and gives the two files of PR #286 (claude/ri-b-guard-tests), line for line."""
 def edit(path, old, new):
     s = open(path).read()
     assert s.count(old) == 1, (path, old[:60], s.count(old))
@@ -27,7 +28,8 @@ edit('test/runtime/verifier/verifier_test.cc',
         // reaches it (a written ref in rodata is the bounds test's row).
         if (&other == &written || other.rodata_only) continue;
         up::UpdateInstruction ins = placed.ins;
-        WordOf(ins, written.slot) = WordOf(placed.ins, other.slot);
+        const uint64_t over = WordOf(ins, other.slot);
+        WordOf(ins, written.slot) = over;
         ++pairs;
         const std::string where =
             std::string(row.name) + ": written operand word " +
@@ -120,8 +122,7 @@ edit('test/runtime/dispatcher/engine_test.cc',
     UpdateEngine engine;
     // Backward widths are not an agreement rule: the plan loads.
     ASSERT_OK(engine.LoadFromMemory(edited.data(), edited.size()));
-    ASSERT_OK_AND_ASSIGN(Dataset data,
-                         MakeClassificationData(32, kInDim, 3));
+    ASSERT_OK_AND_ASSIGN(Dataset data, MakeClassificationData(32, kInDim, 3));
     const auto r = engine.Train(data, 1, QuietOptions());
     std::printf("  [ %-5s ] label bound: %s\\n", kProgramName[p],
                 r.has_value() ? "NOT narrowed" : r.error().c_str());
