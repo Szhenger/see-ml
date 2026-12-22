@@ -474,6 +474,21 @@ std::expected<void, std::string> ShapeWalk::SeedShapes(int64_t batch) {
   if (!topo.token_input && in_dim <= 0)
     return parsing::Error("model input '" + model.input_name +
                           "' width must be static and positive");
+  // The dynamic leading dim is the one the compiler binds to the compiled
+  // batch, and the width is the only other dim it reads. A rank-3 input, a
+  // static leading dim and a rank-1 static input were all read by their
+  // last dim alone and compiled as that many features a row — another
+  // model than the one declared (reviews 2026-12-08, 2026-12-21).
+  if (!topo.token_input &&
+      (in_tensor->dims.size() != 2 || in_tensor->dims.front() != -1)) {
+    std::string declared;
+    for (const int64_t d : in_tensor->dims)
+      declared += (declared.empty() ? "" : ", ") + std::to_string(d);
+    return parsing::Error("model input '" + model.input_name +
+                          "' must be token ids [-1] or feature rows "
+                          "[-1, width], and declares [" +
+                          declared + "]");
+  }
   topo.input_width = topo.token_input ? 0 : in_dim;
 
   // The shape of every name computation may read: the input, every
@@ -486,13 +501,18 @@ std::expected<void, std::string> ShapeWalk::SeedShapes(int64_t batch) {
     // A constant's declared size is what every pass after this one sweeps
     // from its payload's first byte (the int8 review, the arena binder,
     // plan assembly). The reader holds a file to it; a model built in
-    // memory reaches the compiler through this door alone, so the two
-    // numbers are held equal here (review 2026-11-25): a tensor declaring
-    // more than it holds would be read past its end.
-    if (t.byte_size != 0 && t.byte_size != t.data.size())
-      return parsing::Error("tensor '" + t.name + "' declares " +
-                            std::to_string(t.byte_size) + " bytes and holds " +
-                            std::to_string(t.data.size()));
+    // memory reaches the compiler through this door alone, so the three
+    // numbers are held equal here, as the reader holds them (reviews
+    // 2026-11-25, 2026-12-21). A tensor declaring more than it holds would
+    // be read past its end; one declaring nothing packs nothing, and the
+    // instruction stream then reads whatever lies at its offset; one whose
+    // payload is not its dims' is packed at one length and read at another.
+    const uint64_t dims_bytes = BytesOf(sir::Shape(t.dims));
+    if (t.byte_size != t.data.size() || t.data.size() != dims_bytes)
+      return parsing::Error(
+          "tensor '" + t.name + "' declares " + std::to_string(t.byte_size) +
+          " bytes and holds " + std::to_string(t.data.size()) +
+          " where its dims need " + std::to_string(dims_bytes));
     topo.shapes[t.name] = sir::Shape(t.dims);
   }
   return {};
