@@ -242,6 +242,7 @@
       {"key": "lora_rank", "kind": "count", "unit": "", "verbose": false, "volatile": false, "optional": false},
       {"key": "lora_alpha", "kind": "real", "unit": "", "verbose": true, "volatile": false, "optional": false},
       {"key": "lora_scale", "kind": "text", "unit": "", "verbose": false, "volatile": false, "optional": false},
+      {"key": "lora_streams", "kind": "text", "unit": "", "verbose": false, "volatile": false, "optional": true},
       {"key": "trainable_parameters", "kind": "count", "unit": "", "verbose": false, "volatile": false, "optional": false},
       {"key": "trainable_share", "kind": "real", "unit": "%", "verbose": false, "volatile": false, "optional": false},
       {"key": "gradients", "kind": "count", "unit": "", "verbose": true, "volatile": false, "optional": false},

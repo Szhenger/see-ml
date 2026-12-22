@@ -76,6 +76,13 @@ class RecipeCliTest(unittest.TestCase):
         self.assertNotEqual(self.plan(out_plain), self.plan(out_mixed))
         self.assertNotEqual(self.report("streams_plain")["recipe_hash"],
                             self.report("streams_independent")["recipe_hash"])
+        # The report names the rule in words, and only off the default: a
+        # report compiled under `sum` is the report it was.
+        for name in ("streams_plain", "streams_sum"):
+            self.assertNotIn("lora_streams",
+                             self.report(name)["screens"]["analysis"])
+        self.assertEqual(self.report("streams_independent")["screens"]
+                         ["analysis"]["lora_streams"], "independent")
         refused, _ = self.compile("streams_bad", "--data-batch", "12",
                                   "--lora-streams", "mixed")
         self.assertEqual(refused.returncode, 2, refused.stderr[-1500:])
@@ -124,6 +131,12 @@ class RecipeCliTest(unittest.TestCase):
             else:
                 self.assertEqual(shared, 0)
             step, adapters = fr.read_seeml_adapters(np, out43, ckpt43, 43, streams)
+            self.assertEqual((step, len(adapters)), (0, len(a43)))
+            # With no rule given, the reader takes the one the package's
+            # report names — so a tool that knows only the seed still reads
+            # the right matrices.
+            self.assertEqual(fr.package_streams(out43), streams)
+            step, adapters = fr.read_seeml_adapters(np, out43, ckpt43, 43)
             self.assertEqual((step, len(adapters)), (0, len(a43)))
             with self.assertRaises(SystemExit) as e:
                 fr.read_seeml_adapters(np, out43, ckpt43, 43, other)

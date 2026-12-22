@@ -173,6 +173,10 @@ inline constexpr StatRow kAnalysisRows[] = {
      "the numerator of the adapter scale", screens_detail::kV, 1},
     {"lora_scale", "adapter scale", StatKind::kText, "",
      "what each adapter's delta is multiplied by, and the rule that set it"},
+    {"lora_streams", "adapter streams", StatKind::kText, "",
+     "how each adapter's init stream is keyed, when not by lora_seed + its "
+     "index",
+     screens_detail::kO},
     {"trainable_parameters", "trainable", StatKind::kCount, "",
      "the sum of r·(k + m) over the adapters"},
     {"trainable_share", "trainable share", StatKind::kReal, "%",

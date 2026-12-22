@@ -323,6 +323,19 @@ def seeml_stream_key(seed, index, streams="sum"):
     return splitmix((splitmix(seed & mask) + index) & mask)
 
 
+def package_streams(package):
+    """The stream rule a compiled package names: its report's
+    screens.analysis.lora_streams, written only when the plan was compiled
+    with --lora-streams independent; `sum` otherwise (every earlier plan)."""
+    try:
+        with open(os.path.join(package, "report.json"), encoding="utf-8") as f:
+            named = json.load(f).get("screens", {}).get("analysis", {}).get(
+                "lora_streams")
+    except (OSError, ValueError, AttributeError):
+        return "sum"
+    return named if named in ("sum", "independent") else "sum"
+
+
 def seeml_lora_a(np, seed, index, k, r, streams="sum"):
     """float32 [k, r]: the start values the compiler gives adapter `index`'s
     A under --lora-seed `seed` and --lora-streams `streams` —
@@ -353,7 +366,7 @@ def seeml_lora_a(np, seed, index, k, r, streams="sum"):
     return (normal.astype(np.float32) * std).reshape(k, r)
 
 
-def read_seeml_adapters(np, package, checkpoint, lora_seed, lora_streams="sum"):
+def read_seeml_adapters(np, package, checkpoint, lora_seed, lora_streams=None):
     """(step, [(A [k, r], B [r, m]) per adapter, the compiler's order]) from a
     SeeML checkpoint (SEKP) of the plan in `package` (an emitted package
     directory: update_plan.seeu and report.json).
@@ -362,14 +375,16 @@ def read_seeml_adapters(np, package, checkpoint, lora_seed, lora_streams="sum"):
     A then B, and the checkpoint's payload is that segment. Nothing in the
     plan names the tensors, so the layout is not trusted: against the
     plan's own start image every A must be the compiler's draw for
-    `lora_seed` under `lora_streams` and every B zero, or the read is
-    refused. A checkpoint of
+    `lora_seed` under `lora_streams` (None: the rule the package's report
+    names) and every B zero, or the read is refused. A checkpoint of
     another plan, or of another size, is refused by its header."""
     here = os.path.dirname(os.path.abspath(__file__))
     if here not in sys.path:
         sys.path.insert(0, here)
     import frontier_exec as fe
     from seeml import formats
+    if lora_streams is None:
+        lora_streams = package_streams(package)
 
     def refuse(why):
         raise SystemExit(f"frontier_run: {checkpoint}: {why}")
@@ -739,7 +754,7 @@ SEEML_HF_MODULES = {"wq": ("self_attn", "q_proj"), "wk": ("self_attn", "k_proj")
 
 
 def merge_seeml_adapters(np, torch, model, package, checkpoint, lora_seed,
-                         lora_streams="sum"):
+                         lora_streams=None):
     """Merge a SeeML checkpoint's adapters into the Hugging Face model the
     package was imported from, in place: W += scale * (A @ B)^T for each,
     in float64, at the place and scale the package's report.json gives it.
@@ -896,6 +911,10 @@ def cmd_torch(args):
     import torch.nn as nn
     import torch.nn.functional as F
     from transformers import AutoModelForCausalLM
+
+    if args.lora_streams is None:  # the package's own rule, when there is one
+        args.lora_streams = (package_streams(args.seeml_package)
+                             if args.seeml_package else "sum")
 
     class LoRALinear(nn.Module):
         def __init__(self, base, r, scale, gen, index=None, name="", head_dim=0):
@@ -1683,10 +1702,11 @@ def build_parser():
     t.add_argument("--threads", type=int, default=None,
                    help="default: $SEEML_THREADS, else every core")
     t.add_argument("--lora-seed", type=int, default=42)
-    t.add_argument("--lora-streams", default="sum", choices=("sum", "independent"),
+    t.add_argument("--lora-streams", default=None, choices=("sum", "independent"),
                    help="the package's seeml-update-compile --lora-streams: how "
                         "--lora-init seeml and --seeml-checkpoint key each "
-                        "adapter's start values")
+                        "adapter's start values (default: the rule "
+                        "--seeml-package's report names, else sum)")
     t.add_argument("--expand-kv-heads", action="store_true",
                    help="repeat grouped key/value heads to full multi-head "
                         "before the adapters attach, as SeeML's importer does: "
@@ -1784,8 +1804,9 @@ def build_parser():
                    help="a checkpoint (--checkpoint) of that package's run")
     g.add_argument("--lora-seed", type=int, default=42,
                    help="the package's seeml-update-compile --lora-seed")
-    g.add_argument("--lora-streams", default="sum", choices=("sum", "independent"),
-                   help="the package's seeml-update-compile --lora-streams")
+    g.add_argument("--lora-streams", default=None, choices=("sum", "independent"),
+                   help="the package's seeml-update-compile --lora-streams "
+                        "(default: the rule the package's report names)")
     g.add_argument("--prompt", required=True)
     g.add_argument("--max-new-tokens", type=int, default=32)
     g.add_argument("--device", default="cpu", choices=["cpu", "mps"])
