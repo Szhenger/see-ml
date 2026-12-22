@@ -1,11 +1,12 @@
 # Compaction summary — the Research Instrument subproject (RI)
 
-State on 2026-12-22, 14:00: the from-scratch review of main 46fd26c is complete, the subproject is
+State on 2026-12-22, 14:30: the from-scratch review of main 46fd26c is complete, the subproject is
 designed, and six of its items have been taken through the loop and are open as draft pull requests
-#284–#289. One of them (A1) has had its control run. Nothing is merged. No accepted model's plan or
-committed bits move: #285 newly refuses malformed inputs the compiler used to accept, #287 adds a rule
-behind a flag, #288 changes which state a continued run commits, #286 is tests, #284 and #289 are Python
-tools. The review's own files (`REPORT.md`, `SUBPROJECT.md`, `findings/`, this file) are committed
+#284–#289. One of them (A1) has had its control run. Nothing is merged. For an uninterrupted run, no
+accepted model's plan or committed bits move. What does move: #285 newly refuses malformed inputs the
+compiler used to accept; #287 adds a rule behind a flag; #288 changes which state a continued run
+commits, when a continuation stops for patience, and the bytes of a call's last-step checkpoint; #286
+is tests; #284 and #289 are Python tools. The review's own files (`REPORT.md`, `SUBPROJECT.md`, `findings/`, this file) are committed
 locally on `worktree-review-2026-12-21` and were not pushed.
 
 ## 1. The procedure that produced the design (input → procedure → check → result)
@@ -68,7 +69,7 @@ NumPy 2.5.3, torch 2.14.0); the build is the shell driver with `-Werror`.
 | **A7** the input contract (S01-1, S03-1 = S01-2) | B0 | two tests in `parser_test.cc`, six cases, all accepted by `sema::VerifyModel`: inputs `[-1,3,4]`, `[7,4]`, `[4]`; a constant with `byte_size 0`, one holding 4 bytes more than its dims, one 4 fewer | `SeedShapes` refuses an input that is not `[-1]` or `[-1, width]`; a constant's `byte_size`, payload and dims' bytes must be equal | witness green; full build; 34 suites / 749 tests; Python 427; clang-format 19 clean; 60 of 60 digest lines equal | #285, 15 of 15 |
 | **B1**, and B2 in part (S07-2, S07-3, S07-4) | T | the mutants: 24 of 39 `Disjoint()` sites, both label-bound mutants and the emit-entry bound survive every suite | three tests, no product byte: every written operand laid over each sibling; emit entries at, past and wrapping the arena's end; a one-class backward softmax planted in each program | the same mutants again (`b-mutation-gate.log`): 35 of 39 killed, the 4 survivors are the one-operand opcodes; label-bound (both), emit bound and emit alignment killed; 34 suites / 750 tests; the two suites at 1, 3, 8 threads; Python 427; 60 of 60 digest lines equal. B2's two missing rules are not written | #286, 15 of 15 |
 | **A1** independent starts, opt-in (S02-2) | B1 | the real compiler at seeds 42 and 43 on the demo decoder: under the current rule more than half of seed 43's start matrices are seed 42's bytes; over seeds 0..1023 × 256 adapters the current rule's narrowest gap between two streams is 0 draws | `--lora-streams sum\|independent`: `AdapterStreamSeed` mixes seed and index through splitmix64 twice; the recipe line is written only off the default; the compile report names the rule off the default and `frontier_run.py` reads it from the package; Python twin `seeml_stream_key`; ABI manifest and documents. The plan itself carries the rule only inside its recipe hash | independent keys all distinct, narrowest gap 249,223,804 draws (no two streams of up to 2^26 elements share a draw); plans at seeds 42 / 43 share no start matrix; the twin accepts the plan's own rule and refuses the other; naming `sum` gives the plan and recipe hash of naming nothing; 60 of 60 baseline digest lines equal; the new rule's plans commit one hash at 1, 3, 8 threads; 34 suites / 751 tests; Python 429; clang-format, ruff, mypy clean. **Control run: section 4** | #287, 15 of 15 |
-| **A3** a continued run knows its last step's score, on the cadence (S08a-1) | B0 for training | two tests in `update_engine_test.cc`: a 12-step run cut at step 6 commits step 8 at 0.827674508 where the uninterrupted run commits step 6 at 0.826422691; a run trained six steps further commits worse than its first leg | the call's last step is scored inside the loop when it falls on the evaluation cadence, through the gate's `Observe`, before its checkpoint; `CloseValidation` takes that score; a call's own report is unchanged | witnesses green; the review's stop/resume sweep (66 cuts, six decoder plans) and kill sweep (133 kill points, nine gate settings) at 0 discrepancies on CPU and Metal; 60 of 60 digest lines equal; the runner's report for four uninterrupted runs unchanged field for field; 34 suites / 749 tests, engine and system suites at 1, 3, 8 threads; Python 427; clang-format clean. Merged locally with #282 and #287: 86 engine tests pass, the kept copy of a call's last step equals the main checkpoint byte for byte, and a two-leg run commits the uninterrupted run's model (same hash) | #288, 15 of 15 |
+| **A3** a continued run knows its last step's score, on the cadence (S08a-1) | B0 for training | two tests in `update_engine_test.cc`: a 12-step run cut at step 6 commits step 8 at 0.827674508 where the uninterrupted run commits step 6 at 0.826422691; a run trained six steps further commits worse than its first leg | the call's last step is scored inside the loop when it falls on the evaluation cadence, through the gate's `Observe`, before its checkpoint; `CloseValidation` takes that score; a call's own report is unchanged | witnesses green; the review's stop/resume sweep (66 cuts, six decoder plans) and kill sweep (133 kill points, nine gate settings) at 0 discrepancies on CPU and Metal; 60 of 60 digest lines equal; the runner's report for four uninterrupted runs unchanged field for field; 34 suites / 749 tests, engine and system suites at 1, 3, 8 threads; Python 427; clang-format clean. Merged locally with #282 and #287: 86 engine tests pass, the kept copy of a call's last step equals the main checkpoint byte for byte, and a two-leg run commits the uninterrupted run's model (same hash). Second commit: a third witness (a leg ending on the evaluation that spends the patience leaves it spent; red on the unmodified engine) and two disclosures, below | #288 |
 | **A4** parity measured on the written file (S12a-1; known since 2026-11-25) | P | on the unmodified exporter a file written with its RoPE base 64 times the model's reports parity at 2.67e-06 | `read_smf_graph`, `smf_decoder_logits` (the forward of the file's own op list) and `hf_parity(model_dir, smf_path)` | the witness is refused; on a file written right the file forward equals the array forward bit for bit; four emission defects with the arrays right each move the logits more than five times past the bound; four imported shapes reproduce `transformers` through their files; SmolLM-135M 6.39e-05 (9 s) and Qwen2.5-0.5B 2.17e-04 (30 s) through their files; six tests fail with `export_model.py` reverted; Python 432, 0 skips; 34 suites / 747 tests; 60 of 60 digest lines equal; ruff, mypy clean | #289, CI running when this was written |
 
 ## 4. The control for A1 (loop step 7)
@@ -94,11 +95,11 @@ result is `control-a1/RESULTS.md`.
 **All three leads hold with independent starts**, n = 3 starts, one run per arm, one model
 (SmolLM-135M) and one corpus. No mean moved by more than 0.017 and none came near its line.
 
-What did move is the head's part of the update. Its energy spans a factor of 1.9 over the recorded
-starts (77.5, 62.0, 40.5 at T = 1) and 3 % over the control's (51.2, 51.5, 52.9), while the layers'
-energy is the same under both rules and in every start (52 to 53). All arms of one start share one head
-matrix, so this is three draws against three: it shows that a start's head matrix can move the head's
-share a great deal, not that either rule does.
+What did move is the head's part of the update, not the layers'. The layers' energy is the same under
+both rules, in every start and objective. The head's energy falls from start 42 to 43 to 44 under all
+five recorded objectives (largest over smallest: 1.11 to 1.91); in the control it has no common order
+and spreads by 2 % under cross-entropy, 3 % at T = 1 and 25 % at T = 2 (`control-a1/RESULTS.md` has the
+table). Three starts against three: no cause is claimed for either pattern.
 
 ## 5. What the loop caught in its own run
 
@@ -117,6 +118,12 @@ share a great deal, not that either rule does.
   one run the two legs commit the uninterrupted run's state in all ten, and in four of the nine
   off-cadence cuts that is worse than what the first leg had committed. The on-cadence case is fixed;
   the other is decision E6.
+- **A3 moved more than its first description said, and the advisor's check caught it.** Scoring the
+  last step in the loop also makes it count toward patience, and changes the bytes of that step's
+  checkpoint: on the recorded SmolLM-135M arm 11 of 12 kept files are the recorded bytes and the last
+  is half the size (one payload, not two, because it now knows it is the best), with all 211 adapters
+  equal bit for bit. PR #282's "reproduction first" rule compares kept files byte for byte and would
+  fail on that last file. #288 now says both and tests the patience half.
 - **"Hold A3 until #282 merges" was replaced by a test.** `git merge-tree` with a control showed a clean
   merge, and a local three-way build ran both sets of tests together.
 - **A7's rule was shaped by an existing test.** A zero-width constant that an existing test builds must

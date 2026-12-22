@@ -25,18 +25,21 @@ No lead's mean moved by more than 0.017, and none came near its line.
 
 ## What else moved
 
-The head's part of the update. Per start (42, 43, 44), the update's norm and the head's share of its
-square at T = 1:
+The head's part of the update, not the layers'. Energy is the share of the update's squared norm, per
+start (42, 43, 44):
 
-| | norm | head share | layers' energy | head's energy |
-|---|---|---|---|---|
-| recorded, `sum` | 11.40, 10.69, 9.62 | 0.597, 0.543, 0.438 | 52.4, 52.2, 52.0 | 77.5, 62.0, 40.5 |
-| control, `independent` | 10.17, 10.18, 10.30 | 0.495, 0.496, 0.499 | 52.2, 52.2, 53.1 | 51.2, 51.5, 52.9 |
+| Objective | Head's energy, recorded | max ÷ min | Head's energy, control | max ÷ min | Layers' energy, recorded | Layers' energy, control |
+|---|---|---|---|---|---|---|
+| cross-entropy | 225, 197, 149 | 1.51 | 205, 210, 209 | 1.02 | 45.3, 45.5, 45.0 | 45.4, 45.1, 45.8 |
+| T = 0.1 | 0.268, 0.247, 0.242 | 1.11 | 0.266, 0.247, 0.271 | 1.10 | 44.7, 44.4, 43.7 | 44.0, 44.0, 45.0 |
+| T = 0.5 | 11.2, 9.87, 9.06 | 1.24 | 10.4, 9.25, 11.1 | 1.20 | 50.9, 50.7, 50.2 | 50.3, 50.6, 51.3 |
+| T = 1 | 77.5, 62.0, 40.5 | 1.91 | 51.2, 51.5, 52.9 | 1.03 | 52.5, 52.2, 51.9 | 52.2, 52.2, 53.1 |
+| T = 2 | 45.6, 35.9, 23.8 | 1.91 | 29.5, 29.7, 36.9 | 1.25 | 31.9, 31.8, 31.7 | 31.6, 31.7, 32.4 |
 
-The layers' energy is the same under both rules and in every start. The head's energy spans a factor of
-1.9 over the recorded starts and 3 % over the control's. All arms of one start share one head matrix, so
-this is three draws against three draws: it shows that a start's head matrix can move the head's share
-a great deal, not that either rule does. It is reported, with no conclusion.
+The layers' energy is the same under both rules, in every start and objective. The head's energy falls
+from start 42 to 43 to 44 under all five recorded objectives; in the control it has no common order,
+and its spread runs from 2 % (cross-entropy) to 25 % (T = 2). These are three starts against three and
+no cause is claimed for either pattern.
 
 ## What the control found in the tools
 
