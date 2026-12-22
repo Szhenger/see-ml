@@ -1,0 +1,39 @@
+# The scripts the code review changed, each run once afterwards from this folder (2026-12-22, 15:14–15:28).
+# gate_a1.sh: a1-stream-digests-rc.txt.   mutation_gate.py + link.sh: b-mutation-gate-before-46fd26c.log.
+
+## rebuild.sh, RI_SUITES=seeml_hash_test, in the review tree (46fd26c):
+  CXX+LINK seeml_hash_test
+build complete
+seeml_hash_test: [  PASSED  ] 6 test(s); build/plan_validator.o unchanged (sha256 before = after)
+
+## control-a1/run_control.sh with the 2026-12-22 arms still in place: it must refuse.
+out/control/arms exists: move it away first, the sweep must start in a fresh directory
+exit=1; RESULT.txt's modification time unchanged
+
+## run_control.sh's step B, its own code, on the control's arms:
+B: 18 of 18 arms committed step 120
+
+## gate_report.sh on the review tree's build (46fd26c): fields.txt, then its diff against the recorded
+## report-base/fields.txt (the two lines the unfixed script never printed for noeval):
+rc=0 plain
+  best_state {"eval_every": 10, "evaluations": 5, "last_loss": 2.4975011, "patience": 0, "step": 60, "stopped_by_patience": false}
+  validation_loss [4.3340893, 2.4975011] evaluations 7 steps 60
+  committed 1402df537e41d634  stderr-lines 9
+rc=0 patience
+  best_state {"eval_every": 5, "evaluations": 4, "last_loss": 3.0218351, "patience": 2, "step": 10, "stopped_by_patience": true}
+  validation_loss [4.3340893, 2.9646776] evaluations 6 steps 20
+  committed ce2f564c8412ce78  stderr-lines 9
+rc=0 offcadence
+  best_state {"eval_every": 7, "evaluations": 8, "last_loss": 2.4975011, "patience": 0, "step": 60, "stopped_by_patience": false}
+  validation_loss [4.3340893, 2.4975011] evaluations 10 steps 60
+  committed 1402df537e41d634  stderr-lines 12
+rc=0 noeval
+  best_state null
+  validation_loss [4.3340893, 2.4975011] evaluations 2 steps 60
+  committed 1402df537e41d634  stderr-lines 3
+--- diff:
+14,15d13
+<   best_state null
+<   validation_loss [4.3340893, 2.4975011] evaluations 2 steps 60
+
+## a3-with-pr282-check.sh: sh -n only. Not run: it rebuilds the merge tree.

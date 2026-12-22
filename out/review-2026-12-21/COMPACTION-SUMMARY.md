@@ -1,6 +1,6 @@
 # Compaction summary — the Research Instrument subproject (RI)
 
-State on 2026-12-22, 16:00. The from-scratch review of main 46fd26c is complete, the subproject is
+State on 2026-12-22, 15:30. The from-scratch review of main 46fd26c is complete, the subproject is
 designed, and six of its items have been taken through the loop and are open as draft pull requests
 #284–#289. One of them (A1) has had its control run. Nothing is merged and no item is closed.
 
@@ -76,10 +76,10 @@ the build is the shell driver with `-Werror`. What each step of the loop returne
 | 5a after the change | green, red on revert | 6 refused | 4 survive | none shared (opt-in) | green, red on revert | refused, red on revert |
 | 5b C++ tests / Python tests | 747 / 431 | 749 / 427 | 750 / 427 | 751 / 429 | 750 / 427 | 747 / 432 |
 | 5c digest lines equal | 60 of 60 | 60 of 60 | 60 of 60 | 60 of 60 | 60 of 60 | 60 of 60 |
-| 5d cost counter | none | none | none | none | evaluations per run equal | 9 s and 30 s, no baseline |
+| 5d cost counter | none | none | none | none | evaluations per run equal | none |
 | 7 control | none | none | not required | run, n = 3 starts | two sweeps, both backends | two real models |
 | Pull request | #284 | #285 | #286 | #287 | #288 | #289 |
-| CI checks green | 15 of 15 | 15 of 15 | 15 of 15 | 15 of 15 | @@CI288@@ | 15 of 15 |
+| CI checks green | 15 of 15 | 15 of 15 | 15 of 15 | 15 of 15 | 15 of 15 | 15 of 15 |
 
 Step 6 was done in part for every item: the commands and their outputs are in each pull request's
 description and in `ri-2026-12-22/`. The design also asks for an entry under `docs/ledger/` and the
@@ -172,8 +172,9 @@ roadmap line struck; neither is written for any item.
   bit for bit. Four emission defects with the arrays right each move the logits more than five times
   past the bound. Six tests fail with `export_model.py` reverted. Python 432 tests, 0 skips; ruff and
   mypy clean.
-- **Control.** Two real models through their files: SmolLM-135M 6.39e-05 (9 s) and Qwen2.5-0.5B
-  2.17e-04 (30 s). Four imported shapes reproduce `transformers` through their files.
+- **Control.** Two real models through their files: SmolLM-135M 6.39e-05 and Qwen2.5-0.5B 2.17e-04.
+  Four imported shapes reproduce `transformers` through their files. The file forward took about 9 s
+  and 30 s of wall clock on battery, which is not a measurement.
 
 ## 4. The control for A1 (loop step 7)
 
@@ -243,7 +244,7 @@ table). Three starts against three: no cause is claimed for either pattern.
   red on main is the mutant, and the gate is the mutant run repeated.
 - **CI reds were read, not explained away.** Every red job was a runner failure, none a test: macOS jobs
   cancelled after fifteen minutes with zero steps run, and one Linux toolchain install. They starve when
-  more than one is queued and pass when re-run one at a time.
+  more than one is queued and pass when re-run one at a time; #288's macOS test job took four attempts.
 
 ### In this record: the owner's code review
 
@@ -255,13 +256,18 @@ measured it.
 | Finding | What it put in doubt | Now |
 |---|---|---|
 | `gate_a1.sh` printed the hash step's status as the runner's exit code | the `rc=0` on A1's twelve digest lines | re-run with the fix: twelve runs exit 0, sixteen hashes equal the recorded ones |
-| `gate_report.sh` printed no field for the run with no evaluation | "four reports unchanged field for field" held for three | all four reports compared in full: only timings, memory and the path differ |
+| `gate_report.sh` printed no field for the run with no evaluation | "four reports unchanged field for field" held for three | all four reports compared in full: only timings, memory and the path differ; the fixed script prints the missing lines |
 | `mutation_gate.py`, `link.sh` and `rebuild.sh` could not run from this folder | whether the committed gate is the gate that ran | paths fixed; the gate run here at 46fd26c gives 28 survivors, the "before" of B1 |
 | the control's step B was checked by hand and its output not kept | the "one state per row" line | output kept (`b-one-state.txt`); the driver runs the step |
 | a rerun of the control would count arms left by an aborted attempt | nothing in the 2026-12-22 run (18 `done` lines) | the driver refuses an existing arms folder |
 | the merge check could print an earlier run's result | nothing in the 2026-12-22 run (its files are newer than its build) | it clears its outputs and stops on a failed run; not re-run |
 | `EXECUTED.md` and `CHECKPOINT.md` were stale | a session resuming from them | both marked superseded by this file |
 | the kept patch scripts were earlier drafts | whether they reproduce the pull requests | three give their branches' files byte for byte (`patch-scripts-check.txt`; `a3_engine.py` has no tests); `a1_streams.py` is labelled a draft |
+
+After the fixes I ran every changed script but one from this folder (`scripts-exercised.txt`):
+`gate_a1.sh`, `gate_report.sh`, `mutation_gate.py` with `link.sh`, `rebuild.sh`, and the control
+driver's new guard and its step B on the existing arms. The merge check was only syntax-checked,
+because running it rebuilds the merge tree; the control itself was not run again.
 
 The B1 row of an earlier version of this file said the emit-alignment mutant was only killed after the
 change; the run above shows it survived at 46fd26c like the other three.
