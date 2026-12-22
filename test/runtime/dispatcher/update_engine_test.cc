@@ -2598,6 +2598,109 @@ TEST(UpdateEngineBest, CommitsTheBestEvaluatedStateNotTheLast) {
   EXPECT_EQ(tracked.step(), steps);
 }
 
+TEST(UpdateEngineBest,
+     ARunCutOnTheCadenceCommitsWhatTheUninterruptedRunCommits) {
+  // Review 2026-12-21 (S08a-1). A call's last step was left to the
+  // bracketing evaluation, which runs after that step's checkpoint is on
+  // disk: the file carried the gate as of the evaluation before, and a run
+  // continued from it never learned the score of the state it starts from.
+  // Cut where that state is the run's best, the continuation could not hold
+  // a later state to it and committed a worse one. A cut on the evaluation
+  // cadence must not show: each one commits the uninterrupted run's state.
+  using namespace best_state;
+  const std::vector<uint8_t> plan = OverfitPlan();
+  ASSERT_FALSE(plan.empty());
+  ScopedTempDir tmp;
+  constexpr uint64_t kSteps = 12, kEvery = 2;
+
+  UpdateEngine straight;
+  ASSERT_OK(straight.LoadFromMemory(plan.data(), plan.size()));
+  Dataset d1 = TrainSet(), v1 = ValSet();
+  TrainOptions o = Quiet();
+  o.validation = &v1;
+  o.eval_every = kEvery;
+  ASSERT_OK_AND_ASSIGN(const auto whole, straight.Train(d1, kSteps, o));
+  // The fixture's point: the best state is one a cut can land on, and not
+  // the last — so a cut there has later, worse states to mistake for it.
+  ASSERT_TRUE(whole.best_step >= kEvery && whole.best_step < kSteps);
+  ASSERT_EQ(whole.best_step % kEvery, uint64_t{0});
+  const std::vector<uint8_t> want = Persistent(straight);
+
+  for (uint64_t cut = kEvery; cut < kSteps; cut += kEvery) {
+    const std::string ckpt = tmp.File("cut" + std::to_string(cut) + ".ckpt");
+    {
+      UpdateEngine first;
+      ASSERT_OK(first.LoadFromMemory(plan.data(), plan.size()));
+      Dataset d2 = TrainSet(), v2 = ValSet();
+      TrainOptions leg1 = o;
+      leg1.validation = &v2;
+      leg1.horizon_steps = kSteps;  // the first `cut` steps of the 12
+      leg1.checkpoint_path = ckpt;
+      leg1.checkpoint_every = kEvery;
+      ASSERT_OK(first.Train(d2, cut, leg1));
+    }
+    UpdateEngine resumed;
+    ASSERT_OK(resumed.LoadFromMemory(plan.data(), plan.size()));
+    Dataset d3 = TrainSet(), v3 = ValSet();
+    TrainOptions leg2 = o;
+    leg2.validation = &v3;
+    leg2.checkpoint_path = ckpt;
+    leg2.resume = true;
+    ASSERT_OK_AND_ASSIGN(const auto rest, resumed.Train(d3, 0, leg2));
+    std::printf("  cut at %2llu: best step %llu, validation loss %.9g\n",
+                static_cast<unsigned long long>(cut),
+                static_cast<unsigned long long>(rest.best_step),
+                static_cast<double>(rest.val_final_loss));
+    EXPECT_EQ(rest.best_step, whole.best_step);
+    EXPECT_EQ(rest.val_final_loss, whole.val_final_loss);
+    EXPECT_TRUE(Persistent(resumed) == want);
+  }
+}
+
+TEST(UpdateEngineBest, ARunTrainedFurtherNeverCommitsWorseThanItsFirstLeg) {
+  // The runner's flow for training on: `--steps 6`, then `--resume --steps
+  // 6` for six more. The first leg commits the best state it evaluated; the
+  // second starts from the first's last state with the first's verdicts,
+  // so what it commits scores no worse. Before, the second leg had not
+  // heard of step 6's score and committed step 8's over it.
+  using namespace best_state;
+  const std::vector<uint8_t> plan = OverfitPlan();
+  ASSERT_FALSE(plan.empty());
+  ScopedTempDir tmp;
+  TrainOptions o = Quiet();
+  o.eval_every = 2;
+  o.checkpoint_path = tmp.File("further.ckpt");
+  o.checkpoint_every = 2;
+
+  seeml::update_rt::TrainReport head;
+  std::vector<uint8_t> first_commit;
+  {
+    UpdateEngine first;
+    ASSERT_OK(first.LoadFromMemory(plan.data(), plan.size()));
+    Dataset d = TrainSet(), v = ValSet();
+    TrainOptions leg1 = o;
+    leg1.validation = &v;
+    ASSERT_OK_AND_ASSIGN(head, first.Train(d, 6, leg1));
+    first_commit = Persistent(first);
+  }
+  // The fixture's point: the first leg's best is its last step.
+  ASSERT_EQ(head.best_step, uint64_t{6});
+
+  UpdateEngine resumed;
+  ASSERT_OK(resumed.LoadFromMemory(plan.data(), plan.size()));
+  Dataset d = TrainSet(), v = ValSet();
+  TrainOptions leg2 = o;
+  leg2.validation = &v;
+  leg2.resume = true;
+  ASSERT_OK_AND_ASSIGN(const auto rest, resumed.Train(d, 6, leg2));
+  EXPECT_EQ(rest.resumed_step, uint64_t{6});
+  EXPECT_LE(rest.val_final_loss, head.val_final_loss);
+  if (rest.val_final_loss == head.val_final_loss) {
+    EXPECT_EQ(rest.best_step, head.best_step);
+    EXPECT_TRUE(Persistent(resumed) == first_commit);
+  }
+}
+
 TEST(UpdateEngineBest, ResumeKeepsTheSourceModelScoreAndTheBest) {
   using namespace best_state;
   const std::vector<uint8_t> plan = OverfitPlan();
