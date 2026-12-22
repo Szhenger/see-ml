@@ -1,4 +1,4 @@
-# Compaction summary — the Research Instrument subproject (RI)
+# Compaction summary: the Research Instrument subproject (RI)
 
 State on 2026-12-22, 15:30. The from-scratch review of main 46fd26c is complete, the subproject is
 designed, and six of its items have been taken through the loop and are open as draft pull requests
@@ -15,26 +15,30 @@ For an uninterrupted run, no accepted model's plan or committed bits move. What 
 The review's own files (`REPORT.md`, `SUBPROJECT.md`, `findings/`, this file) are committed locally on
 `worktree-review-2026-12-21` and were not pushed.
 
-## 1. The procedure that produced the design (input → procedure → check → result)
+## 1. The procedure that produced the design
 
-1. **Pin.** `origin/main` 46fd26c → a fresh worktree → `git log -1` → reviewed there only.
-2. **Baseline.** `SEEML_BENCH=1 SEEML_ACCELERATE=1 sh build/build.sh` → 34 C++ suites, 747 tests, 0
-   failures; Python under the project venv 427 tests, 8 errors, all one defect (B-1).
-3. **Partition.** `slice.py` → every tracked file in exactly one of 18 slices; it prints `UNASSIGNED []`.
-4. **Review.** One independent reviewer per slice and one for the PR #282 diff, given `BRIEF.md` only →
-   `findings/<SLICE>.md`. Reported: 0 HIGH, 27 MEDIUM, 91 LOW, plus B-1 from the baseline. Twelve of
-   the nineteen reviews were time-boxed to about a quarter of an hour each after a usage-limit
-   interruption; step 5 shows what that cost.
-5. **Coverage.** `coverage_diff.py` diffs each reviewer's table against its manifest → 202 of 205 product
-   files read in full (the three others are two generated files, machine-compared, and one shell script);
-   of 98 test and test-support files, 38 in full, 23 in part, 37 not read.
-6. **Verify.** Every MEDIUM read by me at its cited lines; two reproductions re-run; one finding checked
-   against the reference → 1 downgraded (S06-1), 2 merged into one root cause, 1 already on the roadmap.
-7. **Reconcile.** Search of the 77 files of seven earlier reviews, with a control pattern that must hit →
-   seven MEDIUMs were known and still open, the rest new (`REPORT.md`, "Reconciliation"). The first search,
-   on 2026-12-21, searched nothing and its "none reported before" was wrong.
-8. **Design.** `SUBPROJECT.md`: four root-cause classes, one loop, stages A–D with a close condition per
-   item, decisions for the owner.
+1. **Pin.** `origin/main` at 46fd26c was checked out into a fresh worktree, confirmed with `git log -1`,
+   and reviewed only there.
+2. **Baseline.** `SEEML_BENCH=1 SEEML_ACCELERATE=1 sh build/build.sh` gave 34 C++ suites, 747 tests and
+   0 failures. Python under the project venv ran 427 tests with 8 errors, all one defect (B-1).
+3. **Partition.** `slice.py` put every tracked file in exactly one of 18 slices; it prints
+   `UNASSIGNED []`.
+4. **Review.** One independent reviewer per slice and one for the PR #282 diff, each given `BRIEF.md`
+   only, wrote `findings/<SLICE>.md`. They reported 0 HIGH, 27 MEDIUM and 91 LOW, plus B-1 from the
+   baseline. Twelve of the nineteen reviews were time-boxed to about a quarter of an hour each after a
+   usage-limit interruption; step 5 shows what that cost.
+5. **Coverage.** `coverage_diff.py` diffs each reviewer's table against its manifest. 202 of 205 product
+   files were read in full; the three others are two generated files, machine-compared, and one shell
+   script. Of 98 test and test-support files, 38 were read in full, 23 in part and 37 not at all.
+6. **Verify.** I read every MEDIUM at its cited lines, re-ran two reproductions and checked one finding
+   against the reference. One was downgraded (S06-1), two merged into one root cause, and one was
+   already on the roadmap.
+7. **Reconcile.** A search of the 77 files of seven earlier reviews, with a control pattern that must
+   hit, showed seven MEDIUMs were known and still open and the rest new (`REPORT.md`,
+   "Reconciliation"). The first search, on 2026-12-21, searched nothing and its "none reported before"
+   was wrong.
+8. **Design.** `SUBPROJECT.md` holds four root-cause classes, one loop, stages A to D with a close
+   condition per item, and the decisions for the owner.
 
 ## 2. The loop every item runs
 
@@ -85,7 +89,7 @@ Step 6 was done in part for every item: the commands and their outputs are in ea
 description and in `ri-2026-12-22/`. The design also asks for an entry under `docs/ledger/` and the
 roadmap line struck; neither is written for any item.
 
-### C1 — a probe cannot fail its run (findings B-1, S08b-8)
+### C1: a probe cannot fail its run (findings B-1, S08b-8)
 
 - **Witness.** Three tests in `test/tool/gpu_state_test.py`: `UnicodeDecodeError: 'utf-8' codec can't
   decode byte 0xe4` from a real child process, `TypeError` in `describe`, and the guard's reason
@@ -96,7 +100,7 @@ roadmap line struck; neither is written for any item.
   skips: the baseline's 8 errors were this defect. ruff and mypy clean.
 - **Control.** None: no seed or order enters a decoding rule.
 
-### A7 — the input contract (S01-1, S03-1 = S01-2)
+### A7: the input contract (S01-1, S03-1 = S01-2)
 
 - **Witness.** Two tests in `parser_test.cc`, six cases, all accepted by `sema::VerifyModel`: inputs
   `[-1,3,4]`, `[7,4]`, `[4]`; a constant with `byte_size 0`, one holding 4 bytes more than its dims, one
@@ -106,7 +110,7 @@ roadmap line struck; neither is written for any item.
 - **Gate.** All six refused. Full build, clang-format 19 clean. No fixture's digest moves.
 - **Control.** None run.
 
-### B1 and half of B2 — guard rules a test can fail on (S07-2, S07-3, S07-4)
+### B1 and half of B2: guard rules a test can fail on (S07-2, S07-3, S07-4)
 
 - **Witness.** The mutants. At 46fd26c, 24 of 39 `Disjoint()` sites and all four load-rule mutants
   (both label-bound mutants, the emit-entry bound, the emit alignment) survive the suite that owns
@@ -119,7 +123,7 @@ roadmap line struck; neither is written for any item.
   mutants killed. The two suites pass at 1, 3 and 8 threads.
 - **Not in it.** B2's two missing load rules are not written.
 
-### A1 — independent starts, opt-in (S02-2)
+### A1: independent starts, opt-in (S02-2)
 
 - **Witness.** The real compiler at seeds 42 and 43 on the demo decoder: under the current rule more
   than half of seed 43's start matrices are seed 42's bytes. Over seeds 0..1023 × 256 adapters the
@@ -139,7 +143,7 @@ roadmap line struck; neither is written for any item.
   sixteen hashes are the recorded ones (`a1-stream-digests-rc.txt`).
 - **Control.** Section 4.
 
-### A3 — a continued run knows its last step's score, on the cadence (S08a-1)
+### A3: a continued run knows its last step's score, on the cadence (S08a-1)
 
 - **Witness.** Three tests in `update_engine_test.cc`, red on main's engine (`a3-witness-red.log`,
   `a3-patience-red.log`):
@@ -162,7 +166,7 @@ roadmap line struck; neither is written for any item.
   and a two-leg run commits the uninterrupted run's model (same hash).
 - **What else moves.** The bytes of a call's last-step checkpoint, and patience; section 5 has both.
 
-### A4 — parity measured on the written file (S12a-1, known since 2026-11-25)
+### A4: parity measured on the written file (S12a-1, known since 2026-11-25)
 
 - **Witness.** On the unmodified exporter a file written with its RoPE base 64 times the model's
   reports parity at 2.67e-06 (`a4-witness-red.log`).
@@ -285,10 +289,10 @@ change; the run above shows it survived at 46fd26c like the other three.
 
 | Stage | Closed | Executed, waiting on a decision or a merge | Not started |
 |---|---|---|---|
-| A validity | — | A7 (#285); A1 opt-in, control run (#287; default = E1); A3 on the cadence (#288; off it = E6); A4 (#289) | A2 (E2), A5, A6, A8 |
-| B guards | — | B1 and half of B2 (#286) | B2's two missing rules, B3, B4, B5, B6, B7 (E3), B8 |
-| C measurement | — | C1 (#284) | C2, C3, C4 |
-| D scale | — | — | D1 … D5 |
+| A validity | none | A7 (#285); A1 opt-in, control run (#287; default = E1); A3 on the cadence (#288; off it = E6); A4 (#289) | A2 (E2), A5, A6, A8 |
+| B guards | none | B1 and half of B2 (#286) | B2's two missing rules, B3, B4, B5, B6, B7 (E3), B8 |
+| C measurement | none | C1 (#284) | C2, C3, C4 |
+| D scale | none | none | D1 to D5 |
 
 Merge overlap, checked with `git merge-tree` and a control: the six branches merge cleanly with each
 other and with PR #282. All but #287 merge cleanly with PR #283; #287 conflicts with it in
@@ -319,18 +323,18 @@ other and with PR #282. All but #287 merge cleanly with PR #283; #287 conflicts 
 
 ## 8. Decisions that are the owner's
 
-- **E1 — the seed default.** Recommended: flip `--lora-streams` to `independent`. The old rule stays
+- **E1, the seed default.** Recommended: flip `--lora-streams` to `independent`. The old rule stays
   named, so every recorded run regenerates: 60 digest lines, and the recorded arm byte for byte with
   #287 alone (#288 then changes that arm's last kept file, as section 5 says). The 2026-12-18 leads
   hold under the new rule. The limit of that evidence is n = 3 starts on one model and one corpus.
-- **E2 — accumulation under a mask.** The exact effective-batch mean, or the mean of means with the claim
+- **E2, accumulation under a mask.** The exact effective-batch mean, or the mean of means with the claim
   narrowed.
-- **E3 — the certificate.** The any-order bound enters the verdict, or the schedule-independence claim is
+- **E3, the certificate.** The any-order bound enters the verdict, or the schedule-independence claim is
   withdrawn.
-- **E4 — file modes.** A durable replace keeps the destination's mode, or 0644 is documented.
-- **E5 — the review's artifacts.** They are local; pushing them was blocked as a possible leak of unfixed
+- **E4, file modes.** A durable replace keeps the destination's mode, or 0644 is documented.
+- **E5, the review's artifacts.** They are local; pushing them was blocked as a possible leak of unfixed
   findings.
-- **E6 — a call that ends off the evaluation cadence.** Keep "a continued run commits what the
+- **E6, a call that ends off the evaluation cadence.** Keep "a continued run commits what the
   uninterrupted run commits" (today's behaviour), or carry the first leg's closing score so that a
   continued run never commits worse than its first leg, at the price of depending on where calls ended.
 
