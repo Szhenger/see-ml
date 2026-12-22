@@ -6,9 +6,10 @@ lands in #282 first. It does not replace `docs/roadmap.md`: the milestone lines 
 batched A-projections, the certification decision) keep their order. RI goes in front of the next round
 of research runs.*
 
-**Status, 2026-12-22.** Four items have been through the loop and are open as draft pull requests: C1
-(#284), A7 (#285), B1/B2 (#286) and A1 as an opt-in rule (#287). `COMPACTION-SUMMARY.md` holds one record
-per pass, with the witness, the change and each gate's output. Nothing is merged and no default changed.
+**Status, 2026-12-22.** Six items have been through the loop and are open as draft pull requests: C1
+(#284), A7 (#285), B1 and half of B2 (#286), A1 as an opt-in rule (#287), A3 on the evaluation cadence
+(#288) and A4 (#289). A1's control has been run. `COMPACTION-SUMMARY.md` holds one record per pass, with
+the witness, the change and each gate's output. Nothing is merged and no default changed.
 
 ## Aim
 
@@ -136,6 +137,10 @@ B8 is what makes Stage B algorithmic: an item closes when a script prints 0, not
 - **E4 — file modes.** A durable replace keeps the destination's mode, or 0644 is documented (S11-2).
 - **E5 — the review's artifacts.** They are committed locally only; pushing them was blocked as a
   possible leak of unfixed findings.
+- **E6 — a call that ends off the evaluation cadence** (found while executing A3). Its closing
+  evaluation scores a state the uninterrupted run never scores, so A3's invariant parts in two: keep "a
+  continued run commits what the uninterrupted run commits" (today's behaviour), or carry the first
+  leg's closing score so that a continued run never commits worse than its first leg.
 
 ## Done means
 

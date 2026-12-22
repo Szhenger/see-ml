@@ -1,0 +1,23 @@
+#!/bin/sh
+# The runner's report for an uninterrupted run, with and without a patience stop: the fields a change to
+# the evaluation loop could move. usage: gate_report.sh <build dir> <work dir>
+set -u
+B=$1; W=$2; PY=${PY:-/Users/szhenger/SeeAI/see-ai/.venv/bin/python}
+rm -rf "$W"; mkdir -p "$W"
+"$PY" tool/export_model.py --demo-decoder "$W/dec" > /dev/null || exit 1
+X="$W/dec/decoder.smf"; XC="$W/dec/decoder_corpus.sds"
+"$B/seeml-update-compile" --source "$X" --out "$W/pkg" --no-embed --data "$XC" --data-batch 16 --lora-rank 4 --lr 2e-2 --lr-schedule const --steps 60 > "$W/compile.log" 2>&1 || exit 1
+for v in "plain --eval-every 10" "patience --eval-every 5 --patience 2" "offcadence --eval-every 7" "noeval --eval-every 0"; do
+  set -- $v; name=$1; shift
+  "$B/seeml-model-update" --plan "$W/pkg/update_plan.seeu" --model "$X" --data "$XC" --out "$W/$name.smf" --seed 7 --val-frac 0.2 \
+      --steps 60 --force --report "$W/$name.json" "$@" > "$W/$name.log" 2> "$W/$name.err"
+  echo "rc=$? $name" >> "$W/fields.txt"
+  "$PY" - "$W/$name.json" >> "$W/fields.txt" <<'PY'
+import json, sys
+r = json.load(open(sys.argv[1]))
+print("  best_state", json.dumps(r["best_state"], sort_keys=True))
+print("  validation_loss", r["validation_loss"], "evaluations", r["lifecycle"]["evaluations"], "steps", r["steps"])
+PY
+  echo "  committed $(shasum -a 256 "$W/$name.smf" | cut -c1-16)  stderr-lines $(grep -c 'validation loss' "$W/$name.err")" >> "$W/fields.txt"
+done
+cat "$W/fields.txt"

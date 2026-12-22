@@ -1,0 +1,11 @@
+seeml_update_engine_test rc=0 [  PASSED  ] 86 test(s)
+seeml_storage_test rc=0 [  PASSED  ] 29 test(s)
+seeml_update_system_test rc=0 [  PASSED  ] 39 test(s)
+seeml_engine_test rc=0 [  PASSED  ] 38 test(s)
+seeml_recipe_test rc=0 [  PASSED  ] 10 test(s)
+the kept copy of the last step equals the main checkpoint, byte for byte
+uninterrupted 12 steps: best step 10, committed loss 2.9646776
+leg 1 (6 steps):        best step 6, committed loss 3.205806
+leg 2 (6 more):         best step 10, committed loss 2.9646776
+leg 2 commits no worse than leg 1: True | leg 2 commits the uninterrupted run's state: True
+ce2f564c8412ce78 ce2f564c8412ce78 (whole, leg 2 committed hashes)

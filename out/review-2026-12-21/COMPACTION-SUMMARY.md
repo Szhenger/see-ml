@@ -1,11 +1,12 @@
 # Compaction summary — the Research Instrument subproject (RI)
 
-State on 2026-12-22: the from-scratch review of main 46fd26c is complete, the subproject is designed, and
-four of its items have been taken through the loop and are open as draft pull requests #284–#287.
-Nothing is merged. No accepted model's plan or committed bits move: #285 newly refuses malformed inputs
-the compiler used to accept, #287 adds a rule behind a flag, #286 is tests, #284 is a Python tool. The review's own files (`REPORT.md`,
-`SUBPROJECT.md`, `findings/`, this file) are committed locally on `worktree-review-2026-12-21` and were
-not pushed.
+State on 2026-12-22, 14:00: the from-scratch review of main 46fd26c is complete, the subproject is
+designed, and six of its items have been taken through the loop and are open as draft pull requests
+#284–#289. One of them (A1) has had its control run. Nothing is merged. No accepted model's plan or
+committed bits move: #285 newly refuses malformed inputs the compiler used to accept, #287 adds a rule
+behind a flag, #288 changes which state a continued run commits, #286 is tests, #284 and #289 are Python
+tools. The review's own files (`REPORT.md`, `SUBPROJECT.md`, `findings/`, this file) are committed
+locally on `worktree-review-2026-12-21` and were not pushed.
 
 ## 1. The procedure that produced the design (input → procedure → check → result)
 
@@ -26,7 +27,7 @@ not pushed.
    seven MEDIUMs were known and still open, the rest new (`REPORT.md`, "Reconciliation"). The first search,
    on 2026-12-21, searched nothing and its "none reported before" was wrong.
 8. **Design.** `SUBPROJECT.md`: four root-cause classes, one loop, stages A–D with a close condition per
-   item, five decisions for the owner.
+   item, decisions for the owner.
 
 ## 2. The loop every item runs
 
@@ -61,75 +62,118 @@ Three things were put right before the first change, on the advisor's check of t
 One row per pass of the loop. Every gate ran on this host with the pinned Python stack (CPython 3.14.7,
 NumPy 2.5.3, torch 2.14.0); the build is the shell driver with `-Werror`.
 
-| Item | Class | Witness, red on 46fd26c | Change | Gate outputs | Pull request |
+| Item | Class | Witness, red on 46fd26c | Change | Gate outputs | Pull request, CI |
 |---|---|---|---|---|---|
-| **C1** a probe cannot fail its run (B-1, S08b-8) | P | three tests in `gpu_state_test.py`: `UnicodeDecodeError: 'utf-8' codec can't decode byte 0xe4` from a real child process; `TypeError` in `describe`; the guard's reason | `_run` decodes with replacement; `stop()` turns anything a probe raises into an unavailable reading; `describe()` handles a reading with no numbered state | witness green, red again with `gpu_state.py` reverted; 34 C++ suites / 747 tests; Python 431 tests, 0 skips; ruff, mypy clean; 60 of 60 digest lines equal | #284 (draft) |
-| **A7** the input contract (S01-1, S03-1 = S01-2) | B0 | two tests in `parser_test.cc`, six cases, all accepted by `sema::VerifyModel`: inputs `[-1,3,4]`, `[7,4]`, `[4]`; a constant with `byte_size 0`, one holding 4 bytes more than its dims, one 4 fewer | `SeedShapes` refuses an input that is not `[-1]` or `[-1, width]`; a constant's `byte_size`, payload and dims' bytes must be equal | witness green; full build; 34 suites / 749 tests; Python 427; clang-format 19 clean; 60 of 60 digest lines equal | #285 (draft) |
-| **B1**, and B2 in part (S07-2, S07-3, S07-4) | T | the mutants: 24 of 39 `Disjoint()` sites, both label-bound mutants and the emit-entry bound survive every suite | three tests, no product byte: every written operand laid over each sibling; emit entries at, past and wrapping the arena's end; a one-class backward softmax planted in each program | the same mutants again (`b-mutation-gate.log`): 35 of 39 killed, the 4 survivors are the one-operand opcodes; label-bound (both), emit bound and emit alignment killed; 34 suites / 750 tests; the two suites at 1, 3, 8 threads; Python 427; 60 of 60 digest lines equal. B2's two missing rules (no eval or merge write into the persistent segment; an unknown `label_kind` refused) are not written | #286 (draft) |
-| **A1** independent starts, opt-in (S02-2) | B1 | the real compiler at seeds 42 and 43 on the demo decoder: under the current rule more than half of seed 43's start matrices are seed 42's bytes; over seeds 0..1023 × 256 adapters the current rule's narrowest gap between two streams is 0 draws | `--lora-streams sum\|independent`: `AdapterStreamSeed` mixes seed and index through splitmix64 twice; the recipe line is written only off the default; the compile report names the rule off the default and `frontier_run.py` reads it from the package; Python twin `seeml_stream_key`; ABI manifest and documents. The plan itself carries the rule only inside its recipe hash | independent keys all distinct, narrowest gap 249,223,804 draws (no two streams of up to 2^26 elements share a draw); plans at seeds 42 / 43 share no start matrix; the twin accepts the plan's own rule and refuses the other; naming `sum` gives the plan and recipe hash of naming nothing; 60 of 60 baseline digest lines equal; the new rule's plans commit one hash at 1, 3, 8 threads (`a1-stream-digests.txt`); 34 suites / 751 tests; Python 429; clang-format, ruff, mypy clean | #287 (draft) |
+| **C1** a probe cannot fail its run (B-1, S08b-8) | P | three tests in `gpu_state_test.py`: `UnicodeDecodeError: 'utf-8' codec can't decode byte 0xe4` from a real child process; `TypeError` in `describe`; the guard's reason | `_run` decodes with replacement; `stop()` turns anything a probe raises into an unavailable reading; `describe()` handles a reading with no numbered state | witness green, red again with `gpu_state.py` reverted; 34 C++ suites / 747 tests; Python 431 tests, 0 skips; ruff, mypy clean; 60 of 60 digest lines equal | #284, 15 of 15 |
+| **A7** the input contract (S01-1, S03-1 = S01-2) | B0 | two tests in `parser_test.cc`, six cases, all accepted by `sema::VerifyModel`: inputs `[-1,3,4]`, `[7,4]`, `[4]`; a constant with `byte_size 0`, one holding 4 bytes more than its dims, one 4 fewer | `SeedShapes` refuses an input that is not `[-1]` or `[-1, width]`; a constant's `byte_size`, payload and dims' bytes must be equal | witness green; full build; 34 suites / 749 tests; Python 427; clang-format 19 clean; 60 of 60 digest lines equal | #285, 15 of 15 |
+| **B1**, and B2 in part (S07-2, S07-3, S07-4) | T | the mutants: 24 of 39 `Disjoint()` sites, both label-bound mutants and the emit-entry bound survive every suite | three tests, no product byte: every written operand laid over each sibling; emit entries at, past and wrapping the arena's end; a one-class backward softmax planted in each program | the same mutants again (`b-mutation-gate.log`): 35 of 39 killed, the 4 survivors are the one-operand opcodes; label-bound (both), emit bound and emit alignment killed; 34 suites / 750 tests; the two suites at 1, 3, 8 threads; Python 427; 60 of 60 digest lines equal. B2's two missing rules are not written | #286, 15 of 15 |
+| **A1** independent starts, opt-in (S02-2) | B1 | the real compiler at seeds 42 and 43 on the demo decoder: under the current rule more than half of seed 43's start matrices are seed 42's bytes; over seeds 0..1023 × 256 adapters the current rule's narrowest gap between two streams is 0 draws | `--lora-streams sum\|independent`: `AdapterStreamSeed` mixes seed and index through splitmix64 twice; the recipe line is written only off the default; the compile report names the rule off the default and `frontier_run.py` reads it from the package; Python twin `seeml_stream_key`; ABI manifest and documents. The plan itself carries the rule only inside its recipe hash | independent keys all distinct, narrowest gap 249,223,804 draws (no two streams of up to 2^26 elements share a draw); plans at seeds 42 / 43 share no start matrix; the twin accepts the plan's own rule and refuses the other; naming `sum` gives the plan and recipe hash of naming nothing; 60 of 60 baseline digest lines equal; the new rule's plans commit one hash at 1, 3, 8 threads; 34 suites / 751 tests; Python 429; clang-format, ruff, mypy clean. **Control run: section 4** | #287, 15 of 15 |
+| **A3** a continued run knows its last step's score, on the cadence (S08a-1) | B0 for training | two tests in `update_engine_test.cc`: a 12-step run cut at step 6 commits step 8 at 0.827674508 where the uninterrupted run commits step 6 at 0.826422691; a run trained six steps further commits worse than its first leg | the call's last step is scored inside the loop when it falls on the evaluation cadence, through the gate's `Observe`, before its checkpoint; `CloseValidation` takes that score; a call's own report is unchanged | witnesses green; the review's stop/resume sweep (66 cuts, six decoder plans) and kill sweep (133 kill points, nine gate settings) at 0 discrepancies on CPU and Metal; 60 of 60 digest lines equal; the runner's report for four uninterrupted runs unchanged field for field; 34 suites / 749 tests, engine and system suites at 1, 3, 8 threads; Python 427; clang-format clean. Merged locally with #282 and #287: 86 engine tests pass, the kept copy of a call's last step equals the main checkpoint byte for byte, and a two-leg run commits the uninterrupted run's model (same hash) | #288, 15 of 15 |
+| **A4** parity measured on the written file (S12a-1; known since 2026-11-25) | P | on the unmodified exporter a file written with its RoPE base 64 times the model's reports parity at 2.67e-06 | `read_smf_graph`, `smf_decoder_logits` (the forward of the file's own op list) and `hf_parity(model_dir, smf_path)` | the witness is refused; on a file written right the file forward equals the array forward bit for bit; four emission defects with the arrays right each move the logits more than five times past the bound; four imported shapes reproduce `transformers` through their files; SmolLM-135M 6.39e-05 (9 s) and Qwen2.5-0.5B 2.17e-04 (30 s) through their files; six tests fail with `export_model.py` reverted; Python 432, 0 skips; 34 suites / 747 tests; 60 of 60 digest lines equal; ruff, mypy clean | #289, CI running when this was written |
 
-What the loop caught in its own run:
+## 4. The control for A1 (loop step 7)
+
+The 2026-12-18 sweep's three starts again, with `--lora-streams independent`, in a local merge of #282
+and #287 that was never pushed. The protocol was written before any run (`control-a1/PROTOCOL.md`); the
+result is `control-a1/RESULTS.md`.
+
+| Step | Result |
+|---|---|
+| Reproduction under the default rule | today's plan is the recorded plan byte for byte; 12 of 12 kept files of arm `t1` equal the recorded arm's |
+| The sweep under the new rule | 18 arms, each committing step 120, its last kept step (as did the 18 recorded arms) |
+| Determinism | a second run of arm `t1` wrote the same 12 kept files |
+| The recorded analysis, unchanged | 474 numbers, none non-finite |
+
+| Lead | Quantity (its line) | Recorded, `sum` | Control, `independent` |
+|---|---|---|---|
+| L1 | layers' cosine across starts (at most 0.5) | 0.1247 [0.1235, 0.1257] | 0.1254 [0.1232, 0.1267] |
+| L1 | layers' cosine, two record orders (at least 0.8) | 0.9179 [0.9163, 0.9201] | 0.9172 [0.9168, 0.9179] |
+| L2 | gap, layers minus the head's named columns (at least 0.3) | 0.6335 [0.6228, 0.6406] | 0.6213 [0.6175, 0.6263] |
+| L3 | never-named share under cross-entropy (at least 0.5) | 0.7854 [0.7472, 0.8146] | 0.8024 [0.8002, 0.8051] |
+
+**All three leads hold with independent starts**, n = 3 starts, one run per arm, one model
+(SmolLM-135M) and one corpus. No mean moved by more than 0.017 and none came near its line.
+
+What did move is the head's part of the update. Its energy spans a factor of 1.9 over the recorded
+starts (77.5, 62.0, 40.5 at T = 1) and 3 % over the control's (51.2, 51.5, 52.9), while the layers'
+energy is the same under both rules and in every start (52 to 53). All arms of one start share one head
+matrix, so this is three draws against three: it shows that a start's head matrix can move the head's
+share a great deal, not that either rule does.
+
+## 5. What the loop caught in its own run
 
 - **A1's default is not flipped.** The witness for an opt-in rule cannot be "red on main, green after" on
-  the default path: the default still has the defect, on purpose, until decision E1. The item is recorded
-  as executed, not closed.
-- **A7's rule was shaped by an existing test.** `RejectsAnOutputThatIsNotRankTwoWithAStaticWidth` builds
-  a zero-width constant that must still reach the output proof, so the rule is "declared size = payload
-  = dims' bytes", not "dims positive".
+  the default path: the default still has the defect, on purpose, until decision E1.
 - **A1 skipped a step of the loop, and the advisor's check caught it.** The first commit recorded the
   rule nowhere but the recipe hash. The follow-up names it in the compile report. Its own gate then
   failed once, correctly: the ABI manifest lists the report's rows and the committed one was a line
   short.
+- **The control found a claim of mine that was wrong.** I wrote in #287 that PR #282's tools would read
+  an independent-stream run unchanged. `tool/lora_dynamics.py` draws a run's step-0 A itself, with the
+  default rule: on the real 211-adapter package every element would have been wrong. The fix is one
+  argument; the file exists only on #282, so it is in neither pull request. #287 now says so.
+- **A3's invariant has two halves, and off the cadence they part.** A call that ends on a step the
+  evaluation cadence does not name scores a state the uninterrupted run never scores. Over ten cuts of
+  one run the two legs commit the uninterrupted run's state in all ten, and in four of the nine
+  off-cadence cuts that is worse than what the first leg had committed. The on-cadence case is fixed;
+  the other is decision E6.
+- **"Hold A3 until #282 merges" was replaced by a test.** `git merge-tree` with a control showed a clean
+  merge, and a local three-way build ran both sets of tests together.
+- **A7's rule was shaped by an existing test.** A zero-width constant that an existing test builds must
+  still reach the output proof, so the rule is "declared size = payload = dims' bytes", not "dims
+  positive".
+- **A4's teeth test needed a model that attends.** On the demo decoder, whose queries and keys are
+  small, three of four emission defects stay inside the parity bound. A parity bound cannot see a
+  rotation defect on a model whose attention is almost uniform; the test scales queries and keys by ten.
 - **B1/B2 is the one class where the witness is not a test.** On main the three new tests pass; what is
   red on main is the mutant, and the gate is the mutant run repeated.
-- **CI reds were read, not explained away.** Every red job on the four pull requests was a runner
-  failure, none a test: macOS jobs cancelled after fifteen minutes with zero steps run, and one Linux
-  job that failed installing its toolchain from an apt mirror. After reruns, at 12:00 on 2026-12-22:
-  #284 and #285 are 15 of 15 green; #286 and #287 are 14 of 15. The one job that never ran on either is
-  `e2e package (macOS, Metal backend vendored)`, cancelled before its first step on four attempts and
-  on two.
+- **CI reds were read, not explained away.** Every red job was a runner failure, none a test: macOS jobs
+  cancelled after fifteen minutes with zero steps run, and one Linux toolchain install. They starve when
+  two of these pull requests queue at once and pass when re-run one at a time.
 - **The shell slip recurred twice.** An unquoted variable holding a list is one word in this shell. It
-  emptied the 2026-12-21 search silently. In this pass it hit a formatter call, which failed loudly, and
-  a merge-conflict check, which reported a conflict for every pair until a control (a branch against
-  itself) was added. Lists now go through `xargs` or explicit arguments, and a check gets a control.
+  emptied the 2026-12-21 search silently, then hit a formatter call (loudly) and a merge-conflict check
+  (every pair a conflict, until a control was added). Lists now go through `xargs` or explicit
+  arguments, and a check gets a control.
+- **A removal was stopped.** A safety check refused `rm` on a path built from a shell variable; the two
+  exported model files were removed by literal path afterwards.
 
-### Where the items stand against the design
+## 6. Where the items stand
 
 | Stage | Closed | Executed, waiting on a decision or a merge | Not started |
 |---|---|---|---|
-| A validity | — | A7 (#285), A1 opt-in (#287; default = E1) | A2 (E2), A3, A4, A5, A6, A8 |
+| A validity | — | A7 (#285); A1 opt-in, control run (#287; default = E1); A3 on the cadence (#288; off it = E6); A4 (#289) | A2 (E2), A5, A6, A8 |
 | B guards | — | B1 and half of B2 (#286) | B2's two missing rules, B3, B4, B5, B6, B7 (E3), B8 |
 | C measurement | — | C1 (#284) | C2, C3, C4 |
 | D scale | — | — | D1 … D5 |
 
-Held on purpose: A3, A5, A6 and the runner LOWs touch `update_engine.cc`, `update_main.cc` and the
-frontier tests that PR #282 also edits; they go after it merges. B5's CMake half cannot be checked on
-this host (no CMake, no libFuzzer), so it was not sent to CI unverified.
-
-Merge overlap, checked with `git merge-tree` and a control: the four branches merge cleanly with each
-other and with PR #282. #284, #285 and #286 merge cleanly with PR #283; #287 conflicts with it in
+Merge overlap, checked with `git merge-tree` and a control: the six branches merge cleanly with each
+other and with PR #282. All but #287 merge cleanly with PR #283; #287 conflicts with it in
 `tool/frontier_run.py`, where both edit option help texts.
 
-## 4. Not done
+## 7. Not done
 
-- No item is closed: the four are draft pull requests and nothing is merged. On #286 and #287 one macOS
-  CI job has not run. The local gate on this Apple-silicon host builds and runs emitted packages, Metal
-  included, but it is not that job's script.
+- No item is closed: all six are draft pull requests and nothing is merged.
+- The control stands on three starts, one model and one corpus. It says the 2026-12-18 leads do not
+  depend on the stream rule there; it says nothing about another model or objective.
+- Two fixes for PR #282's tools are known and unwritten as a pull request: the step-0 draw under the
+  package's rule (one line), and A5 (a row's numbers describe one state; a pre-registered line holds
+  only on finite numbers). Both edit files that exist only on #282.
+- A3 leaves the off-cadence case (E6) and the runner's other LOWs alone: loss windows sized by the
+  horizon, patience at one width, `--steps` bounded before the reserve, the late stop signal.
+- A4 measures the file the compiler reads, not the plan it writes.
 - B2 is half done: its two missing load rules are not written, and the first (no eval or merge write
   into the persistent segment) needs a check against plans of older versions before it is enforced.
-- No control run (loop step 7) for A1: the 2026-12-18 sweep's three starts were not rerun with
-  independent streams, so whether its leads hold is unknown.
-- Step 5d was not exercised: none of the four items has a cost counter.
-- No timing anywhere: the host was on battery on both days.
-- Not reproduced by me: the two S13b simulations, S13a-2, S13a-3. The S07 mutants were re-run only after
-  the guard tests were added; the "before" numbers are the reviewer's.
+- Step 5d was not exercised: none of the six items has a cost counter. No timing anywhere: the host was
+  on battery on both days.
+- Not reproduced by me: the two S13b simulations, S13a-2, S13a-3.
 - The mutation gate is a script in this folder (`mutation_gate.py`), not a tool in the tree (item B8).
 - The roughly ninety LOW findings are untouched.
 
-## 5. Decisions that are the owner's
+## 8. Decisions that are the owner's
 
-- **E1 — the seed default.** Flip `--lora-streams` to `independent` (the old rule stays named, so recorded
-  runs regenerate), and say whether the three 2026-12-18 starts are rerun before they are quoted.
+- **E1 — the seed default.** Flip `--lora-streams` to `independent`. The evidence is now in: the old rule
+  stays named, so every recorded run regenerates (60 digest lines and the recorded arm, byte for byte),
+  and the 2026-12-18 leads hold under the new rule.
 - **E2 — accumulation under a mask.** The exact effective-batch mean, or the mean of means with the claim
   narrowed.
 - **E3 — the certificate.** The any-order bound enters the verdict, or the schedule-independence claim is
@@ -137,9 +181,13 @@ other and with PR #282. #284, #285 and #286 merge cleanly with PR #283; #287 con
 - **E4 — file modes.** A durable replace keeps the destination's mode, or 0644 is documented.
 - **E5 — the review's artifacts.** They are local; pushing them was blocked as a possible leak of unfixed
   findings.
+- **E6 — a call that ends off the evaluation cadence.** Keep "a continued run commits what the
+  uninterrupted run commits" (today's behaviour), or carry the first leg's closing score so that a
+  continued run never commits worse than its first leg, at the price of depending on where calls ended.
 
-## 6. Next
+## 9. Next
 
-In the design's order: A4 (exporter parity measured on the written file; it needs a Python SMF reader,
-which the tree does not have), then A3 and A6 once PR #282 has merged, then B3 and B4. C2 and every
-timing wait for AC power.
+In the design's order: A6 (the comparison harness's rules) and A5 with the one-line fix once PR #282
+has merged or as a branch on top of it; then B4 (the differential oracle's tolerance on optimizer
+writes), B2's two rules, and D1 (a sweep manifest with job identity, which the control's hand-written
+driver stood in for). C2 and every timing wait for AC power.

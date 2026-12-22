@@ -1,0 +1,2 @@
+hf parity: max |Δ logits| = 6.39e-05 (max |logits| 23.3), the written file's graph vs transformers
+hf parity: max |Δ logits| = 0.000217 (max |logits| 22.1), the written file's graph vs transformers

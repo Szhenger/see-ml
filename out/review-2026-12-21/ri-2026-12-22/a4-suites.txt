@@ -1,0 +1,4 @@
+C++ suites: 34 run, 0 failed, 747 tests passed
+gate 5c: digests equal to the baseline
+python rc=0
+system python (no NumPy) exporter tests rc=0 OK (skipped=33)
