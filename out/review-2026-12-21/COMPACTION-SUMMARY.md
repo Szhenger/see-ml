@@ -29,8 +29,8 @@ nothing fixed, nothing pushed. Everything is in `out/review-2026-12-21/` of the 
   mask (mean of means, ratio 1.5), A3 a continued run keeps its best state, A4 exporter parity measured
   on the file, A5 one state per row in PR #282, A6 the harness's rules, A7 the input contract, A8 the SFT
   mask boundary.
-- Stage B, guards: 24 of 39 validator overlap rules and the emit-entry bound have no test that fails
-  without them; the oracle cannot fail on a dropped weight decay; fuzz builds lack UBSan; the certificate's
+- Stage B, guards: 20 real validator overlap rules, the emit-entry bound and the class-label bound have
+  no test that fails without them; the oracle cannot fail on a dropped weight decay; fuzz builds lack UBSan; the certificate's
   bound never enters its verdict. B8 turns the mutation sweep into a tool so an item closes on a printed 0.
 - Stage C, measurement: probes best-effort (B-1), power source travels with numbers, gate statistics.
 - Stage D, scale: sweep manifest with job identity, writes above 2 GiB, checkpoint copy and hash,

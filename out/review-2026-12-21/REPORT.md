@@ -13,14 +13,16 @@ The defects cluster in three places, none of them the kernels:
 
 1. **What a research claim rests on** — how starts are seeded, what accumulation means under a mask, which
    state a continued run commits, and what the comparison harness and the differential oracle can fail on.
-2. **Rules that no test can fail on** — 24 of the validator's 39 operand-overlap rules, the emit-table
-   bound, two CI gates.
+2. **Rules that no test can fail on** — 20 of the validator's 35 real operand-overlap rules, the
+   emit-table bound, the class-label bound, two CI gates.
 3. **Scale edges** — a single `write(2)` above 2 GiB, a best-state copy and hash at every checkpoint, six
    images of the trainable state at resume.
 
-Counts as the reviewers reported them: 0 HIGH, 27 MEDIUM, about 90 LOW over 18 slices and the PR #282
-diff, plus one MEDIUM the baseline run itself produced. After my own check of every MEDIUM (below): one
-is downgraded to LOW, two are one root cause, one is already on the roadmap.
+Counts as the reviewers reported them: 0 HIGH, 27 MEDIUM, 91 LOW over 18 slices and the PR #282 diff,
+plus one MEDIUM the baseline run itself produced. After my own check of every MEDIUM (below): one is
+downgraded to LOW, two are one root cause, one is already on the roadmap. Coverage, diffed mechanically
+against the manifests (`coverage_diff.py`, `COVERAGE.md`): 202 of 205 product files read in full; of 98
+test and test-support files, 38 in full, 23 in part, 37 not read.
 
 ## Method
 
@@ -56,13 +58,17 @@ quarter of an hour each; test files are mostly sampled, not read (the coverage t
 - **Autodiff and the fusers.** Every VJP rule's wiring against the lowering and the CPU dispatch; the
   norm, activation and loss backward formulas derived by hand; the fusers' move-a-read preconditions; the
   rematerializer's ordering; the schedule (no off-by-one); DCE's use counts (S02).
-- **Arena binding and lowering.** The linear scan's expiry rule and first fit; all 60 opcodes' operand
-  slots against `instruction.h`; no unordered iteration reaches an offset (S03).
+- **Arena binding and lowering.** A property fuzz of the transient scan over 60,000 random programs
+  found 0 overlaps among 19.6 M simultaneously live pairs, and a `<=` mutant of the expiry rule is caught;
+  all 60 opcodes' operand slots agree with `instruction.h`; plan bytes are identical at 1 and 7 threads
+  over six compile variants (S03).
 - **Validator vs kernels.** For every opcode the validator's extents cover what the CPU kernels walk,
   remainders included; data-dependent indices are pinned by the staged-slot rules (S07).
 - **Metal.** The backend is synchronous by construction (no CPU read while a buffer is in flight); every
-  kernel guards its ragged edge; 32-bit index products are bounded or widened; the low-rank fold is
-  bit-identical to the unfused stream in 288 of 288 configurations on the M5 (S10).
+  kernel guards its ragged edge; 32-bit index products are bounded or widened. On the M5: the low-rank
+  fold is bit-identical to the unfused stream in 288 of 288 configurations; the GEMM family agrees with
+  the CPU within tolerance in 176 shape and alignment configurations, and cached, tiled and relaxed
+  attention in 112 odd-geometry ones (S10).
 - **Storage.** No crash point at which a reader accepts a torn checkpoint; the `.sds` header overflow and
   exact-fill checks; the shuffle and epoch replay (S11).
 - **Formats and export.** The committed `abi.json` is byte-for-byte what `seeml_abi.cc` prints and
@@ -90,7 +96,8 @@ Class: **V** validity of a result · **G** a guard no test can fail on · **M** 
 | S03-1 = S01-2 | `compiler/frontend/topology/sema.cc:492`, `compiler/backend/allocation/arena_binder.cc:275-290` | An in-memory tensor with `byte_size == 0` (or dims that disagree with its payload) passes sema; with `quantize_base` a small model compiles to a valid plan whose int8 weights are its scale bytes. C++ API only: a file always carries the size. | reproduced | read both sites | V |
 | S07-1 | `runtime/executor/metal_backend.mm:2553-2568` vs `:1756-1761`, `runtime/verifier/plan_validator.cc:111-134` | The validator admits a source-model ref on a cached-attention operand; the Metal encoder for those opcodes sets the rodata bit only, so the GPU reads the arena at that offset — out of bounds when the offset exceeds the arena. Needs a crafted, re-sealed plan: the compiler never emits one. | reproduced on the M5 (in-bounds variant) | read `BindRef`, `EncodeAttentionGemm`'s `set`, `RBASE` | G |
 | S07-2 | `runtime/loader/contract.cc:437-442` | The emit-entry bounds rule guards an unchecked dereference in `RunMerge` and `CommitToModel`, and no test fails when it is deleted. | mutation: five suites pass | read; no test names the rule; read the five mutant logs | G |
-| S07 (sweep) | `runtime/verifier/plan_validator.cc`, the `Disjoint()` sites | Deleting the operand-overlap proof one site at a time: 24 of 39 sites survive every suite. | mutation sweep | read `disjoint_sweep.log`; not re-run | G |
+| S07-3 | `runtime/loader/plan_loader.cc:245-266` | The class-label bound (`NarrowestSoftmax`) can lose the backward softmax widths, or the merge and step programs, and all 34 suites still pass; the kernels index with the raw label, so a wrong bound is an out-of-bounds write. | mutation: two mutants survive | read the reviewer's account; mutants not re-run | G |
+| S07-4 (LOW) | `runtime/verifier/plan_validator.cc`, the `Disjoint()` sites | Deleting the operand-overlap proof one site at a time: 24 of 39 sites survive every suite; 4 of those are equivalent (one operand), 20 are real. In bounds, so the reviewer rates it LOW. | mutation sweep | read `disjoint_sweep.log`; not re-run | G |
 | S13a-1 | `tool/frontier_exec.py:3514-3532` | The differential oracle bounds an optimizer write by `atol + rtol·max\|p\|`, not by the update: an AdamW step that drops weight decay agrees. | reproduced | read; with rtol 1e-5 and max\|p\| ≈ 1 the bound is 1.01e-5 and the whole decay term at lr 1e-4, λ 0.01 is 1e-6 | G |
 | S13a-2 | `tool/frontier_exec.py:2932-2939` | The tiled-attention stats row (max, 1/denominator, δ, start) is compared as one extent at one scale; zeroing δ agrees at S = 512. | reproduced | shares the comparison code read above | G |
 | S13a-3 | `tool/frontier_exec.py:3452-3472, 3583` | The probe's final arena is never compared with the trace replay: a stray write inside another instruction's extent is adopted as the next step's state. | reproduced with a stand-in probe | read `outside` (the allowed set is the union over the section) | G |
@@ -155,9 +162,7 @@ parity corpus's newest code point is Unicode 10, so a different wheel could disa
 
 ## Still open in this review
 
-- S07, S08b and S12b were still writing when this file was written; their final counts are in their own
-  files.
-- Not reproduced by me: S07's overlap sweep, S13b's two simulations, S13a-2 and S13a-3.
-- Not checked by anyone: the Metal kernels' math against the hand-derived backward rules (S02 compared
-  the CPU); the Accelerate branches by execution; whether any of the 18 recorded 12-18 arms committed a
-  state other than its last step (PR282-1).
+- Not reproduced by me: S07's mutants and overlap sweep, S13b's two simulations, S13a-2 and S13a-3.
+- Not checked by anyone: the Accelerate branches by execution; whether any of the 18 recorded 12-18 arms
+  committed a state other than its last step (PR282-1); 37 test files (`COVERAGE.md`).
+- The reviewers' own second-reader calls timed out, so each findings file has had one reader besides me.

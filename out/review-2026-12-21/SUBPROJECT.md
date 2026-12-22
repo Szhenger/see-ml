@@ -88,8 +88,8 @@ first.
 
 | Item | Finding | Close condition |
 |---|---|---|
-| **B1** operand-overlap table | 24 of 39 `Disjoint()` sites survive deletion | the sweep reports 0 survivors, or names each as an equivalent mutant with the reason |
-| **B2** load rules that guard a dereference | S07-2 emit entry; no rule keeps an eval or merge write out of the persistent segment (S08a, cross-slice); no rule refuses an unknown `label_kind` (S05-4) | one test row per rule; the two missing rules written validator-first |
+| **B1** operand-overlap table | S07-4: 24 of 39 `Disjoint()` sites survive deletion, 20 of them real | the sweep reports 0 survivors beyond the 4 named equivalent mutants |
+| **B2** load rules that guard a dereference | S07-2 emit entry; S07-3 the class-label bound over every program and both directions; no rule keeps an eval or merge write out of the persistent segment (S08a, cross-slice); no rule refuses an unknown `label_kind` (S05-4) | one test row per rule; the two missing rules written validator-first |
 | **B3** one address-space rule | S07-1 | the validator admits a source ref only on the operands the compiler emits one for, and a Metal test crosses address space × opcode |
 | **B4** oracle teeth | S13a-1 … -4, -8 | an optimizer write is compared on the update; the stats row per column; the final arena byte for byte; the seal and source identity checked — each with an injected wrong kernel result the oracle must flag |
 | **B5** fuzz reach | S14-2, S07's fuzz holes | the fuzz builds carry UBSan; a fuzz unit executes a source-reading instruction; corpus tokens are non-zero; `imm` is mutated |
