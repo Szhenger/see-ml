@@ -21,6 +21,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 sys.path.insert(0, os.path.join(REPO, "tool"))
@@ -276,6 +277,104 @@ class ContainerTest(unittest.TestCase):
         b.add_op(em.OP_EMBEDDING, "embed", ["x", "emb"], "e")
         em._emit_decoder_graph(b, blocks, head, 2, prev="e", rope_base=rope_base)
         return b
+
+    def written(self, builder):
+        d_ = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d_, True)
+        path = os.path.join(d_, "m.smf")
+        with open(path, "wb") as f:
+            f.write(builder.serialize())
+        return path
+
+    def test_the_file_forward_is_the_array_forward_on_a_file_written_right(self):
+        # --hf-parity measures the file an export wrote (reviews 2026-11-25
+        # and 2026-12-21): its own op list, read back from its bytes. On a
+        # file written right that is the array reference, bit for bit — the
+        # same arithmetic over the same floats.
+        tokens = np.random.default_rng(3).integers(0, 11, (3, 4))
+        for base in (10000.0, 500000.0):
+            _, emb, blocks, head = self.build(base)
+            path = self.written(self.rebuild(emb, blocks, head, base))
+            graph = em.read_smf_graph(path)
+            self.assertEqual((graph["input"], graph["output"], graph["seq_len"]),
+                             ("x", "logits", 4))
+            self.assertTrue(np.array_equal(graph["tensors"]["emb"], emb))
+            got = em.smf_decoder_logits(path, tokens)
+            want = em.reference_decoder_logits(emb, blocks, head, 2, base, tokens)
+            self.assertEqual(got.dtype, np.float32)
+            self.assertTrue(np.array_equal(got, want))
+
+    def test_the_file_forward_sees_a_graph_the_arrays_do_not_describe(self):
+        # The arrays right, the graph written wrong: what a forward of the
+        # arrays cannot see and a forward of the file must. Each of these is
+        # a defect of emission, none of conversion, and each moves the
+        # logits past the bound --hf-parity holds a delta to.
+        base = 500000.0
+        _, emb, blocks, head = self.build(base)
+        # The demo's queries and keys are small, so its attention is almost
+        # uniform and no rotation moves its logits past the bound (three of
+        # the four defects below stay within it). Ten times larger, the
+        # attention attends, as a trained model's does.
+        blocks = [dict(b, wq=(b["wq"] * 10).astype(np.float32),
+                       wk=(b["wk"] * 10).astype(np.float32)) for b in blocks]
+        tokens = np.random.default_rng(3).integers(0, 11, (3, 4))
+        want = em.reference_decoder_logits(emb, blocks, head, 2, base, tokens)
+        scale = float(np.max(np.abs(want)))
+        bound = em.HF_PARITY_RTOL * (1.0 + scale)
+
+        def op(builder, name):
+            return next(o for o in builder.ops if o["name"] == name)
+
+        def another_base(b):  # the RoPE base that reached the file is not the model's
+            for name in ("l0.rope_q", "l0.rope_k", "l1.rope_q", "l1.rope_k"):
+                op(b, name)["attr1"] = em._rope_base_bits(7.0)
+
+        def k_rotates_q(b):  # the key rotation reads the query
+            op(b, "l0.rope_k")["inputs"] = ["l0.q"]
+
+        def keys_and_queries_swapped(b):
+            a = op(b, "l0.attn")
+            a["inputs"] = [a["inputs"][1], a["inputs"][0], a["inputs"][2]]
+
+        def the_gate_is_the_up_projection(b):
+            op(b, "l1.mm_gate")["inputs"] = ["l1.n2", "l1.w_up"]
+
+        for wrong in (another_base, k_rotates_q, keys_and_queries_swapped,
+                      the_gate_is_the_up_projection):
+            b = self.rebuild(emb, blocks, head, base)
+            wrong(b)
+            got = em.smf_decoder_logits(self.written(b), tokens)
+            delta = float(np.max(np.abs(got - want)))
+            self.assertIsNotNone(em.hf_parity_problem(delta, scale),
+                                 (wrong.__name__, delta, scale))
+            self.assertGreater(delta, 5 * bound, wrong.__name__)
+
+    def test_the_file_reader_refuses_what_it_cannot_run(self):
+        base = 10000.0
+        _, emb, blocks, head = self.build(base)
+        b = self.rebuild(emb, blocks, head, base)
+        path = self.written(b)
+        tokens = np.zeros((2, 4), np.int64)
+        with self.assertRaisesRegex(ValueError, "sequences of 4, not 5"):
+            em.smf_decoder_logits(path, np.zeros((2, 5), np.int64))
+        b.ops[1]["kind"] = em.OP_RELU  # an op the decoder import never writes
+        with self.assertRaisesRegex(ValueError, "does not write"):
+            em.smf_decoder_logits(self.written(b), tokens)
+        b = self.rebuild(emb, blocks, head, base)
+        b.ops[3]["inputs"] = ["nowhere"] + b.ops[3]["inputs"][1:]
+        with self.assertRaisesRegex(ValueError, "nothing before it produced"):
+            em.smf_decoder_logits(self.written(b), tokens)
+        with open(path, "rb") as f:
+            blob = f.read()
+        cut = os.path.join(os.path.dirname(path), "cut.smf")
+        with open(cut, "wb") as f:
+            f.write(blob[:40])
+        with self.assertRaisesRegex(ValueError, "ends inside its metadata"):
+            em.read_smf_graph(cut)
+        with open(cut, "wb") as f:
+            f.write(b"NOPE" + blob[4:])
+        with self.assertRaisesRegex(ValueError, "not an SMF file"):
+            em.read_smf_graph(cut)
 
     def test_streamed_file_equals_the_oracle_blob_and_serialize(self):
         for base, version in ((10000.0, 4), (500000.0, 5)):
@@ -742,11 +841,56 @@ class HfParityTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, d, True)
         cfg = hf_tiny_config(D=32, H=4, Hkv=2, F=48, L=2, V=40)
         write_hf_dir(d, cfg, hf_tiny_tensors(cfg, 9))
-        config, tensors = em.load_hf_checkpoint(d)
-        conv = em.hf_llama_to_seeml(config, tensors, seq_len=16)
-        delta, scale = em.hf_parity(d, conv)
+        out = os.path.join(d, "m.smf")
+        with contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            em.export_hf_decoder(d, out, seq_len=16)
+        delta, scale = em.hf_parity(d, out)
         self.assertLess(delta, 1e-4 * (1.0 + scale))
         self.assertIsNone(em.hf_parity_problem(delta, scale))
+
+    def test_every_imported_shape_reproduces_transformers_through_its_file(self):
+        # The file's graph, not the arrays: grouped and full heads, a tied
+        # and an untied head, Qwen2's biases and epsilon, a non-default
+        # RoPE base — each through the op list the export wrote.
+        for cfg in (hf_tiny_config(),
+                    hf_tiny_config(H=4, Hkv=4, tied=False, theta=500000.0),
+                    hf_tiny_config(model_type="qwen2", eps=1e-6, theta=1e6,
+                                   tied=False),
+                    hf_tiny_config(model_type="qwen2", D=64, H=8, Hkv=2, F=40,
+                                   eps=1e-6, theta=1e6)):
+            d = tempfile.mkdtemp()
+            self.addCleanup(shutil.rmtree, d, True)
+            write_hf_dir(d, cfg, hf_tiny_tensors(cfg, 11))
+            out = os.path.join(d, "m.smf")
+            with contextlib.redirect_stdout(io.StringIO()), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                em.export_hf_decoder(d, out, seq_len=8)
+            delta, scale = em.hf_parity(d, out)
+            self.assertIsNone(em.hf_parity_problem(delta, scale), cfg)
+            self.assertLess(delta, 1e-4 * (1.0 + scale))
+
+    def test_a_graph_written_wrong_is_not_parity(self):
+        # The witness of 2026-12-22. The conversion is right and the RoPE
+        # base that reaches the file is not the model's: a forward of the
+        # converted arrays reproduces transformers to rounding, so the
+        # report said parity had been checked — against a file whose forward
+        # is another function. Measured on the file, it is refused.
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        cfg = hf_tiny_config(D=32, H=4, Hkv=2, F=48, L=2, V=40)
+        write_hf_dir(d, cfg, hf_tiny_tensors(cfg, 9))
+        out = os.path.join(d, "m.smf")
+        real = em._rope_base_bits
+        with mock.patch.object(em, "_rope_base_bits",
+                               lambda base: real(base * 64.0)), \
+                contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            em.export_hf_decoder(d, out, seq_len=16)
+        delta, scale = em.hf_parity(d, out)
+        why = em.hf_parity_problem(delta, scale)
+        self.assertIsNotNone(why, (delta, scale))
+        self.assertIn("does not reproduce transformers", why)
 
 
 @unittest.skipIf(np is None or not have_torch(), "PyTorch not installed")
