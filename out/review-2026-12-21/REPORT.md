@@ -37,9 +37,11 @@ test and test-support files, 38 in full, 23 in part, 37 not read.
 4. One independent reviewer per slice and one for the PR #282 diff, each given `BRIEF.md` only: no
    earlier report, no memory, no commit messages. Product files read in full; test files sampled to answer
    "what defect could these tests not fail on".
-5. I checked every MEDIUM at its cited lines, re-ran the reproductions named below, and searched the
-   earlier review reports (2026-10-22 … 2026-12-08) for each: none was reported before, except where the
-   table says "roadmap".
+5. I checked every MEDIUM at its cited lines and re-ran the reproductions named below.
+6. I searched the 77 files of the seven earlier review reports (2026-10-22 … 2026-12-08) for each
+   MEDIUM, with a control pattern that must hit. Seven were known before and are still open; the rest
+   are new ("Reconciliation" below). A first search on 2026-12-21 reported no hits at all: it searched
+   nothing, because the shell passed the file list as one word, and its conclusion was wrong.
 
 Limits, stated once: the host ran on battery all day (38 % → 15 %), so nothing here is a timing; the
 first launch of the reviewers hit the account's usage limit before any had written a line, and the
@@ -113,6 +115,22 @@ Class: **V** validity of a result · **G** a guard no test can fail on · **M** 
 | S11-1 | `source/platform/durable.h:120-129` | The POSIX `WriteSome` hands `write(2)` the whole part; macOS refuses more than INT_MAX bytes, so a checkpoint save fails once the persistent segment reaches 2 GiB. Loud. | reproduced | read: the Win32 branch caps at 1 GiB, the POSIX one does not | S |
 | S11-2 | `source/platform/durable.h:102-106` | Every durable replace installs a new 0644 file: a model or checkpoint set to 0600 is world-readable after the next commit or save. | read | read; no `fchmod` / `fstat` in either file; `file_mode_test.py` pins something else | V |
 
+### Reconciliation with earlier reviews
+
+| Finding | Earlier record | Status |
+|---|---|---|
+| S12a-1 parity not measured on the file | review 2026-11-25, item 5 (MEDIUM): "compares `transformers` to a NumPy restatement, not to the compiled plan"; restated in the 2026-12-08 notes | known, half fixed (the threshold landed), still open |
+| S01-1 input rank | review 2026-12-08, compiler-frontend B4 (LOW), same lines, same inputs | known, never entered a fix loop |
+| S03-1 = S01-2 in-memory size and dims | review 2026-12-08, compiler-frontend B5 (LOW); the trace stopped at the pack size | known; the wrong-plan consequence is new |
+| S13b-1 stale matrix row | review 2026-12-08, tools-py-frontier B15 (LOW, by reading) | known; now reproduced |
+| S12b-1 bound not in the verdict | review 2026-12-08 notes: "recorded, not enforced" | known as a fact; the grant flipping with `--lanes` is new |
+| S13b-2 bench gate absorbs a slow regression | review 2026-12-08, tools-py-packaging: eight nights of −9 % all promote without an epoch | known, documented hole |
+| S14-1 Metal Python tests in no CI job | 2026-12-08 fix log, `docs/roadmap.md:143-145` | known, on the roadmap |
+| S02-2 seed derivation | review 2026-10-22 describes `seed + adapter_index`; nobody drew the consequence | new as a finding |
+| S02-1, S08a-1, S07-1, S07-2, S07-3, S07-4, S13a-1 … -4, S13b-3, S13b-4, S12b-2, S14-2, S11-1, S11-2, PR282-1, PR282-2, B-1 | no record found | new |
+
+No earlier recorded decision takes any of the known ones off the table.
+
 Downgraded by my check — **S06-1** (the Unicode tables come from the generating Python's Unicode 16.0.0,
 not from the reference): on the pinned stack the reference agrees. `tokenizers` 0.23.2 splits
 `"\U00031350's"` and `"\U00010D4A's"` as the core does (`[letter]['s]`). What remains is a gate hole: the
@@ -163,6 +181,7 @@ parity corpus's newest code point is Unicode 10, so a different wheel could disa
 ## Still open in this review
 
 - Not reproduced by me: S07's mutants and overlap sweep, S13b's two simulations, S13a-2 and S13a-3.
-- Not checked by anyone: the Accelerate branches by execution; whether any of the 18 recorded 12-18 arms
+- Not checked by anyone: the Metal norms, losses, RoPE and optimizer kernels against the CPU (S10's
+  differential covered the GEMM family and attention); the Accelerate branches by execution; whether any of the 18 recorded 12-18 arms
   committed a state other than its last step (PR282-1); 37 test files (`COVERAGE.md`).
 - The reviewers' own second-reader calls timed out, so each findings file has had one reader besides me.

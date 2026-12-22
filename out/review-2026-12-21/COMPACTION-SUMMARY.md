@@ -16,8 +16,9 @@ nothing fixed, nothing pushed. Everything is in `out/review-2026-12-21/` of the 
    Result as reported: 0 HIGH, 27 MEDIUM, about 90 LOW.
 5. Verify. Every MEDIUM read by me at its cited lines; `seed_shift` and `masked_accum` re-run; S06-1
    checked against `tokenizers` 0.23.2 → 1 downgraded, 2 merged into one root cause, 1 already on the roadmap.
-6. Reconcile. Keyword search of the earlier review reports (2026-10-22 … 2026-12-08) → none of the
-   MEDIUMs was reported before.
+6. Reconcile. Search of the 77 files of seven earlier review reports, with a control pattern → seven
+   MEDIUMs were known and still open (S12a-1, S01-1, S03-1, S13b-1, S12b-1, S13b-2, S14-1), the rest are
+   new. The first search (2026-12-21) searched nothing and its "none reported before" was wrong.
 7. Design. SUBPROJECT.md: four root-cause classes (V validity, G guard, M measurement, S scale), the
    RI-LOOP (state → witness red on main → classify B0/B1/T/P → change → gate → record → control),
    stages A–D with a close condition per item, five owner decisions.
