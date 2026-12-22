@@ -1,8 +1,9 @@
 # Compaction summary — the Research Instrument subproject (RI)
 
 State on 2026-12-22: the from-scratch review of main 46fd26c is complete, the subproject is designed, and
-four of its items have been taken through the loop and are open as draft pull requests #284–#287. No
-default behaviour of SeeML has changed and nothing is merged. The review's own files (`REPORT.md`,
+four of its items have been taken through the loop and are open as draft pull requests #284–#287.
+Nothing is merged. No accepted model's plan or committed bits move: #285 newly refuses malformed inputs
+the compiler used to accept, #287 adds a rule behind a flag, #286 is tests, #284 is a Python tool. The review's own files (`REPORT.md`,
 `SUBPROJECT.md`, `findings/`, this file) are committed locally on `worktree-review-2026-12-21` and were
 not pushed.
 
@@ -13,7 +14,9 @@ not pushed.
    failures; Python under the project venv 427 tests, 8 errors, all one defect (B-1).
 3. **Partition.** `slice.py` → every tracked file in exactly one of 18 slices; it prints `UNASSIGNED []`.
 4. **Review.** One independent reviewer per slice and one for the PR #282 diff, given `BRIEF.md` only →
-   `findings/<SLICE>.md`. Reported: 0 HIGH, 27 MEDIUM, 91 LOW, plus B-1 from the baseline.
+   `findings/<SLICE>.md`. Reported: 0 HIGH, 27 MEDIUM, 91 LOW, plus B-1 from the baseline. Twelve of
+   the nineteen reviews were time-boxed to about a quarter of an hour each after a usage-limit
+   interruption; step 5 shows what that cost.
 5. **Coverage.** `coverage_diff.py` diffs each reviewer's table against its manifest → 202 of 205 product
    files read in full (the three others are two generated files, machine-compared, and one shell script);
    of 98 test and test-support files, 38 in full, 23 in part, 37 not read.
@@ -62,38 +65,47 @@ NumPy 2.5.3, torch 2.14.0); the build is the shell driver with `-Werror`.
 |---|---|---|---|---|---|
 | **C1** a probe cannot fail its run (B-1, S08b-8) | P | three tests in `gpu_state_test.py`: `UnicodeDecodeError: 'utf-8' codec can't decode byte 0xe4` from a real child process; `TypeError` in `describe`; the guard's reason | `_run` decodes with replacement; `stop()` turns anything a probe raises into an unavailable reading; `describe()` handles a reading with no numbered state | witness green, red again with `gpu_state.py` reverted; 34 C++ suites / 747 tests; Python 431 tests, 0 skips; ruff, mypy clean; 60 of 60 digest lines equal | #284 (draft) |
 | **A7** the input contract (S01-1, S03-1 = S01-2) | B0 | two tests in `parser_test.cc`, six cases, all accepted by `sema::VerifyModel`: inputs `[-1,3,4]`, `[7,4]`, `[4]`; a constant with `byte_size 0`, one holding 4 bytes more than its dims, one 4 fewer | `SeedShapes` refuses an input that is not `[-1]` or `[-1, width]`; a constant's `byte_size`, payload and dims' bytes must be equal | witness green; full build; 34 suites / 749 tests; Python 427; clang-format 19 clean; 60 of 60 digest lines equal | #285 (draft) |
-| **B1/B2** guard tests (S07-2, S07-3, S07-4) | T | the mutants: 24 of 39 `Disjoint()` sites, both label-bound mutants and the emit-entry bound survive every suite | three tests, no product byte: every written operand laid over each sibling; emit entries at, past and wrapping the arena's end; a one-class backward softmax planted in each program | the same mutants again (`b-mutation-gate.log`): 35 of 39 killed, the 4 survivors are the one-operand opcodes; label-bound (both), emit bound and emit alignment killed; 34 suites / 750 tests; the two suites at 1, 3, 8 threads; Python 427; 60 of 60 digest lines equal | #286 (draft) |
-| **A1** independent starts, opt-in (S02-2) | B1 | the real compiler at seeds 42 and 43 on the demo decoder: under the current rule more than half of seed 43's start matrices are seed 42's bytes; over seeds 0..1023 × 256 adapters the current rule's narrowest gap between two streams is 0 draws | `--lora-streams sum\|independent`: `AdapterStreamSeed` mixes seed and index through splitmix64 twice; the recipe line is written only off the default; Python twin `seeml_stream_key`; ABI manifest and documents | independent keys all distinct, narrowest gap 249,223,804 draws (no two streams of up to 2^26 elements share a draw); plans at seeds 42 / 43 share no start matrix; the twin accepts the plan's own rule and refuses the other; naming `sum` gives the plan and recipe hash of naming nothing; 60 of 60 baseline digest lines equal; the new rule's plans commit one hash at 1, 3, 8 threads (`a1-stream-digests.txt`); 34 suites / 751 tests; Python 429; clang-format, ruff, mypy clean | #287 (draft) |
+| **B1**, and B2 in part (S07-2, S07-3, S07-4) | T | the mutants: 24 of 39 `Disjoint()` sites, both label-bound mutants and the emit-entry bound survive every suite | three tests, no product byte: every written operand laid over each sibling; emit entries at, past and wrapping the arena's end; a one-class backward softmax planted in each program | the same mutants again (`b-mutation-gate.log`): 35 of 39 killed, the 4 survivors are the one-operand opcodes; label-bound (both), emit bound and emit alignment killed; 34 suites / 750 tests; the two suites at 1, 3, 8 threads; Python 427; 60 of 60 digest lines equal. B2's two missing rules (no eval or merge write into the persistent segment; an unknown `label_kind` refused) are not written | #286 (draft) |
+| **A1** independent starts, opt-in (S02-2) | B1 | the real compiler at seeds 42 and 43 on the demo decoder: under the current rule more than half of seed 43's start matrices are seed 42's bytes; over seeds 0..1023 × 256 adapters the current rule's narrowest gap between two streams is 0 draws | `--lora-streams sum\|independent`: `AdapterStreamSeed` mixes seed and index through splitmix64 twice; the recipe line is written only off the default; the compile report names the rule off the default and `frontier_run.py` reads it from the package; Python twin `seeml_stream_key`; ABI manifest and documents. The plan itself carries the rule only inside its recipe hash | independent keys all distinct, narrowest gap 249,223,804 draws (no two streams of up to 2^26 elements share a draw); plans at seeds 42 / 43 share no start matrix; the twin accepts the plan's own rule and refuses the other; naming `sum` gives the plan and recipe hash of naming nothing; 60 of 60 baseline digest lines equal; the new rule's plans commit one hash at 1, 3, 8 threads (`a1-stream-digests.txt`); 34 suites / 751 tests; Python 429; clang-format, ruff, mypy clean | #287 (draft) |
 
 What the loop caught in its own run:
 
 - **A1's default is not flipped.** The witness for an opt-in rule cannot be "red on main, green after" on
   the default path: the default still has the defect, on purpose, until decision E1. The item is recorded
   as executed, not closed.
-- **A7's second witness changed the fix.** A zero-width constant that an existing test relies on would
-  have been refused by a stricter rule; the rule became "declared size = payload = dims' bytes", not
-  "dims positive".
+- **A7's rule was shaped by an existing test.** `RejectsAnOutputThatIsNotRankTwoWithAStaticWidth` builds
+  a zero-width constant that must still reach the output proof, so the rule is "declared size = payload
+  = dims' bytes", not "dims positive".
+- **A1 skipped a step of the loop, and the advisor's check caught it.** The first commit recorded the
+  rule nowhere but the recipe hash. The follow-up names it in the compile report. Its own gate then
+  failed once, correctly: the ABI manifest lists the report's rows and the committed one was a line
+  short.
 - **B1/B2 is the one class where the witness is not a test.** On main the three new tests pass; what is
   red on main is the mutant, and the gate is the mutant run repeated.
 - **CI reds were read, not explained away.** Five jobs across #284–#286 showed red: four macOS jobs
   cancelled before any step ran (no runner took them) and one Linux job that failed installing its
   toolchain (an apt mirror). All were re-run; their results were pending when this was written.
-- **The shell slip recurred once.** An unquoted variable holding a file list is one word in this shell.
-  It emptied the 2026-12-21 search silently; in this pass it hit a formatter call and failed loudly. File
-  lists now go through `xargs`.
+- **The shell slip recurred twice.** An unquoted variable holding a list is one word in this shell. It
+  emptied the 2026-12-21 search silently. In this pass it hit a formatter call, which failed loudly, and
+  a merge-conflict check, which reported a conflict for every pair until a control (a branch against
+  itself) was added. Lists now go through `xargs` or explicit arguments, and a check gets a control.
 
 ### Where the items stand against the design
 
 | Stage | Closed | Executed, waiting on a decision or a merge | Not started |
 |---|---|---|---|
 | A validity | — | A7 (#285), A1 opt-in (#287; default = E1) | A2 (E2), A3, A4, A5, A6, A8 |
-| B guards | — | B1, B2 (#286) | B3, B4, B5, B6, B7 (E3), B8 |
+| B guards | — | B1 and half of B2 (#286) | B2's two missing rules, B3, B4, B5, B6, B7 (E3), B8 |
 | C measurement | — | C1 (#284) | C2, C3, C4 |
 | D scale | — | — | D1 … D5 |
 
 Held on purpose: A3, A5, A6 and the runner LOWs touch `update_engine.cc`, `update_main.cc` and the
 frontier tests that PR #282 also edits; they go after it merges. B5's CMake half cannot be checked on
 this host (no CMake, no libFuzzer), so it was not sent to CI unverified.
+
+Merge overlap, checked with `git merge-tree` and a control: the four branches merge cleanly with each
+other and with PR #282. #284, #285 and #286 merge cleanly with PR #283; #287 conflicts with it in
+`tool/frontier_run.py`, where both edit option help texts.
 
 ## 4. Not done
 

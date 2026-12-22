@@ -55,7 +55,8 @@ RI-LOOP(item):
               T  test-only        product bytes unchanged
               P  Python plane     a tool's behaviour changes
   4 CHANGE    the smallest patch that makes the invariant hold. B1 only: the validator rule first, the old
-              behaviour kept reachable and named, and the derivation recorded in plan metadata.
+              behaviour kept reachable and named, and the rule named where a package says things in
+              words (the compile report); the plan carries it in its recipe hash.
   5 GATE      a  the witness is green, and reverting the change turns it red again
               b  34 C++ suites and the Python suite under the pinned stack, 0 failures, 0 new skips
               c  B0: fixture plan digests and committed-model hashes equal before and after, at
