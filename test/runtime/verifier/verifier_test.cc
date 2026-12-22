@@ -1768,6 +1768,46 @@ TEST(PlanValidator, EveryOperandOfEveryOpcodeIsBounded) {
   }
 }
 
+TEST(PlanValidator, EveryWrittenOperandLaidOverAnotherIsRefused) {
+  // The kernels hold their pointers SEEML_RESTRICT, so a written range over
+  // another operand of the same instruction is undefined behaviour inside
+  // the bounds the test above proves. The validator ends each case with its
+  // aliasing proof; until 2026-12-22 that proof could be deleted for twenty
+  // opcode families and no suite failed (review 2026-12-21, S07-4): the
+  // table moved each operand to the end of its space and into the other
+  // space, never onto a sibling. One row per opcode form is enough here
+  // too: each written operand is laid at the start of each other operand of
+  // its address space, in turn.
+  size_t pairs = 0;
+  for (const OperandRow& row : OperandRows()) {
+    const PlacedRow placed = Place(row);
+    for (const Operand& written : row.operands) {
+      if (!written.write) continue;
+      for (const Operand& other : row.operands) {
+        // A rodata-only operand is in the other address space: no write
+        // reaches it (a written ref in rodata is the bounds test's row).
+        if (&other == &written || other.rodata_only) continue;
+        up::UpdateInstruction ins = placed.ins;
+        const uint64_t over = WordOf(ins, other.slot);
+        WordOf(ins, written.slot) = over;
+        ++pairs;
+        const std::string where =
+            std::string(row.name) + ": written operand word " +
+            std::to_string(written.slot) + " laid over operand word " +
+            std::to_string(other.slot);
+        const auto r = Validate(ins, placed);
+        if (r.has_value())
+          ADD_FAILURE(where + " was accepted");
+        else if (r.error().find("alias a written range") == std::string::npos)
+          ADD_FAILURE(where + " was refused for another reason: " + r.error());
+      }
+    }
+  }
+  // The table has rows with one operand only (kNop, kFill, kClipNorm,
+  // kRopeTable): they contribute no pair, and that is all that may.
+  EXPECT_GT(pairs, size_t{100});
+}
+
 TEST(PlanValidator, TheOperandTableCoversEveryOpcode) {
   // The validator's switch is held to the opcode enum by the compiler, so
   // the words it knows are the instruction set: each needs a row above, and

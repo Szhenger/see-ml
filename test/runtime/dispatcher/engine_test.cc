@@ -167,6 +167,31 @@ TEST(EngineContract, ExecutorContractSpeaksAsThePlanValidator) {
   EXPECT_EQ(r.error().find("PlanValidator: "), 0u);
 }
 
+TEST(EngineContract, ExecutorContractHoldsEveryEmitEntryInsideTheArena) {
+  // RunMerge and CommitToModel read arena + arena_offset for byte_size / 4
+  // floats with no check of their own: this rule is their bounds proof.
+  // Until 2026-12-22 no test named it, and deleting it failed nothing
+  // (review 2026-12-21, S07-2).
+  up::PlanHeader header{};
+  header.arena_size = 1024;
+  const auto verdict = [&](uint64_t arena_offset, uint64_t byte_size) {
+    const up::EmitEntry entry{.smf_data_offset = 0,
+                              .byte_size = byte_size,
+                              .arena_offset = arena_offset};
+    return VerifyExecutorContract({}, {}, {}, {}, std::span(&entry, 1), {},
+                                  header);
+  };
+  EXPECT_OK(verdict(0, 1024));  // the whole arena
+  EXPECT_OK(verdict(1016, 8));  // flush against its end
+  EXPECT_ERROR_CONTAINS(verdict(1016, 12), "emit entry outside the arena");
+  EXPECT_ERROR_CONTAINS(verdict(1024, 4), "emit entry outside the arena");
+  // The sum of offset and size wraps: the rule must not form it.
+  EXPECT_ERROR_CONTAINS(verdict(UINT64_MAX - 3, 8),
+                        "emit entry outside the arena");
+  EXPECT_ERROR_CONTAINS(verdict(2, 8), "emit entry misaligned");
+  EXPECT_ERROR_CONTAINS(verdict(8, 6), "emit entry misaligned");
+}
+
 // =============================================================================
 // The feeder boundary
 // =============================================================================
@@ -972,6 +997,48 @@ TEST(CoverageTable, TheClassWidthScanCoversEveryProgram) {
                 loaded.has_value() ? "NOT checked" : loaded.error().c_str());
     ASSERT_FALSE(loaded.has_value());
     EXPECT_STR_CONTAINS(loaded.error(), "class widths");
+  }
+}
+
+TEST(CoverageTable, TheLabelBoundCoversBackwardWidthsInEveryProgram) {
+  // The forward widths are held equal across programs (the test above), so
+  // what the label bound adds is the BACKWARD opcodes' widths, and a
+  // softmax that sits in the merge or the step program alone. The kernels
+  // index a row with the raw label (dlogits[n * C + label] -= scale), so a
+  // bound that misses one of them is an out-of-bounds write. Until
+  // 2026-12-22 the bound could ignore the backward opcodes, or scan the
+  // train and eval programs only, and no suite failed (review 2026-12-21,
+  // S07-3). The fixture's labels are 0 and 1; the planted backward softmax
+  // has one class.
+  const std::vector<uint8_t> plan = MlpPlan();
+  ASSERT_FALSE(plan.empty());
+  for (int p = 0; p < kPrograms; ++p) {
+    OpenPlan open(plan);
+    ASSERT_TRUE(open.Count(p) > 0);
+    const uint64_t probs = open.Scratch(kBatch * 4 * sizeof(float), 0);
+    const uint64_t seed = open.Scratch(16, 1);
+    const uint64_t dlogits = open.Scratch(kBatch * 4 * sizeof(float), 2);
+    ASSERT_TRUE(probs != UINT64_MAX && seed != UINT64_MAX &&
+                dlogits != UINT64_MAX);
+    up::UpdateInstruction bwd{};
+    bwd.opcode = static_cast<uint16_t>(up::OpCode::kSoftmaxXEntBwd);
+    bwd.in[0] = up::MakeArenaRef(probs);
+    bwd.in[1] = open.h.label_ref;
+    bwd.in[2] = up::MakeArenaRef(seed);
+    bwd.in[3] = up::MakeArenaRef(dlogits);
+    bwd.out[0] = open.h.batch;
+    bwd.out[1] = 1;  // narrower than the plan's 3 classes
+    open.Replace(p, 0, bwd);
+    const std::vector<uint8_t> edited = open.Sealed();
+    UpdateEngine engine;
+    // Backward widths are not an agreement rule: the plan loads.
+    ASSERT_OK(engine.LoadFromMemory(edited.data(), edited.size()));
+    ASSERT_OK_AND_ASSIGN(Dataset data, MakeClassificationData(32, kInDim, 3));
+    const auto r = engine.Train(data, 1, QuietOptions());
+    std::printf("  [ %-5s ] label bound: %s\n", kProgramName[p],
+                r.has_value() ? "NOT narrowed" : r.error().c_str());
+    ASSERT_FALSE(r.has_value());
+    EXPECT_STR_CONTAINS(r.error(), "outside [0, 1)");
   }
 }
 
