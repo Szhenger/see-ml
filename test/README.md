@@ -80,6 +80,7 @@ test/
     ctx_kl_run_test.py        what a ctx-kl run reports: accuracy for the mixed objective, a refusal for the lone one
     ctx_kl_vectors_test.py    the ctx-kl conformance vectors: the committed file is its generator's output; the oracle against it
     distill_corpus_test.py    the teacher pass against the teacher run uncached; its corpus, sidecar and refusals
+    docs_map_test.py          the reference documents in bijection with the flags, options, tools, suites, opcodes, versions and CI jobs
     driver_shape_test.py      no function in compiler/driver/ over 150 lines
     energy_test.py            the energy meter never raises
     export_model_test.py      the exporter's writers against the original algorithms, byte for byte
@@ -90,6 +91,8 @@ test/
     function_length_test.py   no function over 200 lines in compiler/, runtime/ or tool/
     fuzz_seeds_test.py        seeds/ is what make_seeds.py writes today
     gpu_state_test.py         the GPU clock meter never raises
+    lora_arms_test.py         a sweep's arms side by side, against the dense matrices and what each checkpoint binds
+    lora_dynamics_test.py     a run's adapters over time, every number against the dense matrices
     masked_loss_test.py       masked cross-entropy against PyTorch's ignore_index=-1
     pack_update_test.py       the package assembler, on fabricated packages
     plan_cost_test.py         the cost of the fixture plans, in FLOPs and bytes, against the committed ledger

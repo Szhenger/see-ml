@@ -3891,11 +3891,16 @@ def build_parser():
 
     def common(sp):
         sp.add_argument("plan")
-        sp.add_argument("--corpus", metavar="SDS", default=None)
-        sp.add_argument("--seed", type=int, default=0)
+        sp.add_argument("--corpus", metavar="SDS", default=None,
+                        help="the corpus to stage; default: synthetic batches "
+                             "of the plan's geometry")
+        sp.add_argument("--seed", type=int, default=0,
+                        help="the batches' seed: the corpus's shuffle, or the "
+                             "synthetic data")
         sp.add_argument("--threads", type=int, default=None,
                         help="SEEML thread count for the C++ probe")
-        sp.add_argument("--report", metavar="JSON", default=None)
+        sp.add_argument("--report", metavar="JSON", default=None,
+                        help="a JSON report")
         sp.add_argument("--source", metavar="SMF", default=None,
                         help="the model the plan was compiled from — a v17 "
                              "plan's eval program reads its f32 weights, every "
@@ -3909,37 +3914,55 @@ def build_parser():
     diff = sub.add_parser("diff", help="compare every write against the "
                                        "C++ runtime")
     common(diff)
-    diff.add_argument("--probe", default=default_probe())
-    diff.add_argument("--steps", type=int, default=2)
-    diff.add_argument("--backend", default="numpy")
+    diff.add_argument("--probe", default=default_probe(),
+                      help="the seeml-plan-probe that runs the C++ side")
+    diff.add_argument("--steps", type=int, default=2,
+                      help="training steps compared")
+    diff.add_argument("--backend", default="numpy",
+                      help="this side's arithmetic: " + ", ".join(BACKENDS))
     diff.add_argument("--cpp-backend", default="cpu",
-                      choices=("cpu", "metal"))
-    diff.add_argument("--rtol", type=float, default=1e-5)
-    diff.add_argument("--atol", type=float, default=1e-7)
+                      choices=("cpu", "metal"),
+                      help="the C++ backend compared against")
+    diff.add_argument("--rtol", type=float, default=1e-5,
+                      help="a write's relative tolerance")
+    diff.add_argument("--atol", type=float, default=1e-7,
+                      help="a write's absolute tolerance")
     diff.set_defaults(fn=cmd_diff)
 
     run = sub.add_parser("run", help="train a plan as the device would")
     common(run)
     run.add_argument("--steps", type=int, default=0,
                      help="optimizer steps (default: the plan's)")
-    run.add_argument("--backend", default="numpy")
+    run.add_argument("--backend", default="numpy",
+                     help="the arithmetic: " + ", ".join(BACKENDS))
     run.add_argument("--val-fraction", type=float, default=None,
                      help="held out by position (default 0.1); refused for "
                           "a plan that compiled its split")
-    run.add_argument("--no-shuffle", action="store_true")
-    run.add_argument("--log-every", type=int, default=100)
+    run.add_argument("--no-shuffle", action="store_true",
+                     help="serve the records in the file's order")
+    run.add_argument("--log-every", type=int, default=100,
+                     help="steps between printed losses (0: none)")
     run.set_defaults(fn=cmd_run)
 
     price = sub.add_parser("price", help="what would AMX / the GPU buy?")
     common(price)
-    price.add_argument("--backends", default="torch,mlx")
+    price.add_argument("--backends", default="torch,mlx",
+                       help="the backends to time, comma-separated")
     price.add_argument("--probe", default=None,
                        help="seeml-plan-probe, for the C++ numbers")
-    price.add_argument("--cpp-backends", default="cpu")
-    price.add_argument("--steps-lo", type=int, default=5)
-    price.add_argument("--steps-hi", type=int, default=20)
-    price.add_argument("--repeats", type=int, default=3)
-    price.add_argument("--peak-gflops", type=float, default=0.0)
+    price.add_argument("--cpp-backends", default="cpu",
+                       help="the C++ backends to time through the probe, "
+                            "comma-separated")
+    price.add_argument("--steps-lo", type=int, default=5,
+                       help="the shorter timed run's steps")
+    price.add_argument("--steps-hi", type=int, default=20,
+                       help="the longer run's steps; the slope between the "
+                            "two is a step")
+    price.add_argument("--repeats", type=int, default=3,
+                       help="lo / hi pairs timed a backend")
+    price.add_argument("--peak-gflops", type=float, default=0.0,
+                       help="the device's peak, for each row's share of it "
+                            "(0: none)")
     price.set_defaults(fn=cmd_price)
     return p
 

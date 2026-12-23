@@ -638,7 +638,7 @@ TEST(Recipe, TheRunnersFlagsAreHeldToThePlan) {
   PlanHeader constant;
   f.steps = 1;
   EXPECT_FALSE(recipe::RunFlagsViolation(constant, f).has_value());
-  // N24: the two flags that were ignored without their partner.
+  // N24: the flags that would be ignored without their partner.
   recipe::RunFlags c;
   c.checkpoint_every_given = true;
   c.checkpoint_every = 5;
@@ -646,6 +646,15 @@ TEST(Recipe, TheRunnersFlagsAreHeldToThePlan) {
                       "--checkpoint-every needs --checkpoint");
   c.has_checkpoint_path = true;
   EXPECT_FALSE(recipe::RunFlagsViolation(h, c).has_value());
+  c.keep_checkpoints = true;  // with both its partners
+  EXPECT_FALSE(recipe::RunFlagsViolation(h, c).has_value());
+  c.checkpoint_every = 0;
+  EXPECT_STR_CONTAINS(recipe::RunFlagsViolation(h, c).value_or(""),
+                      "--keep-checkpoints needs --checkpoint");
+  c.has_checkpoint_path = false;
+  c.checkpoint_every_given = false;
+  EXPECT_STR_CONTAINS(recipe::RunFlagsViolation(h, c).value_or(""),
+                      "--keep-checkpoints needs --checkpoint");
   recipe::RunFlags e;
   e.eval_every_given = true;
   e.eval_every = 2;

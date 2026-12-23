@@ -35,6 +35,8 @@ tool/
   probe_trace.h            the probe's trace format
   frontier_run.py          torch.compile and MLX-LM beside SeeML
   certify_numerics.py      the certifier -> numerics_certificate.json
+  lora_dynamics.py         a run's adapters over time, from kept checkpoints
+  lora_arms.py             the arms of a sweep side by side, from kept checkpoints
   gen_unicode_tables.py    regenerates source/tokenizer/unicode_tables.h
   create_next_project.sh   syncs docs/next-project/issues/ with GitHub
   requirements.txt         the floors; requirements-pinned.txt the gated stack
@@ -129,8 +131,8 @@ count, power state and host. `show PLAN` prints the four programs;
 exits 1 when they do. Run it before timing one plan against another: a
 ratio between two plans means what their cost difference says, and the
 clock cannot tell a slower kernel from thirty instructions one plan has
-and the other lacks. `ledger` compiles ten fixture plans (one decoder,
-the compile paths that change what a step costs) and holds their cost
+and the other lacks. `ledger` compiles the fixture plans (`FIXTURES`: one
+decoder, the compile paths that change what a step costs) and holds their cost
 to `test/tool/plan_cost_ledger.json`: a compiler change that adds an
 instruction, a FLOP or a byte of traffic fails
 `test/tool/plan_cost_test.py` with the numbers that moved, and a change
@@ -146,17 +148,16 @@ ran on the CPU and the waits for the GPU they forced.
 reads `[context ; record]` for every record of a corpus and its
 next-token distribution at each position — at `--temperature`, in
 float64 — is cut to the `--k` most probable tokens and the rest mass,
-and written as an SDS v4 corpus for `--loss ctx-kl`. `--distill-weight W`
-stores the mixed target `W·teacher + (1 − W)·onehot(next token)` instead
-(at temperature 1), so the composite objective costs one loss pair a step,
-not two. The context is the
-same for every record, so its keys and values are computed once and
+and written as an SDS v4 corpus for `--loss ctx-kl`; `--distill-weight`
+stores the mixed target instead ([docs/usage.md](../docs/usage.md), "The
+mixed objective, without its cost"). The context is the same for every
+record, so its keys and values are computed once and
 each batch starts from a copy of that cache; a sample of records also
 runs uncached, and the largest logit difference is reported and held to
 `--cache-tolerance` (a NaN on either path is a refusal, not a zero).
 A batch's rows are cut on four threads while the device computes the next
 batch's logits; the corpus is the same bytes at any thread count.
-`<out>.distill.json` records the provenance: the hashes of the
+`<out>.distill.json` (schema 2) records the provenance: the hashes of the
 teacher's files and of the context, the dtypes stored, k, T, the device,
 the records' digest and the library versions; a corpus never stands beside
 another's. A `--sds` corpus that names its tokenizer must name the
@@ -210,6 +211,32 @@ start image (`seeml_b_columns`: q and k change column order); `--dtype f64
 `--dump-adapters-at` writes the row's adapters in SeeML's layout. Tier 2
 for the framework rows and `synth`; `seeml` and `check` are standard
 library.
+
+**`lora_arms.py SPEC.json`** lays the arms of a sweep side by side, from their
+kept checkpoints: per arm |D|, the layers' |D|, the head's share and the
+share in head columns of tokens the run's own records never named (labels,
+or the teacher's top-k), A's drift, the effective rank and the loss closed;
+per pair, the layers' cosine at chosen steps and the head's over all,
+named and unnamed columns. The records are those the checkpoint binds — the
+corpus by hash, the runner's tail split, the shuffle of the arm's `--seed`
+— and a spec naming another corpus or seed is refused. Runs from different
+`--lora-seed` starts are nearly orthogonal, so compare objectives within one
+start and report the spread over starts
+(docs/ledger/lora-dynamics-2026-12-18).
+
+**`lora_dynamics.py`** reads the trajectory of a run's adapters from the
+checkpoints `model_update --keep-checkpoints` left behind. A and B are only
+defined up to a change of basis between them, so it measures the update
+itself, `D = scale·A·B`, per adapter and kept step: its norm, its singular
+values and effective rank, how far it moved since the step before, how
+straight its path was, and how far A has left its random start. `--against
+PACKAGE CHECKPOINT` lays a second run beside the first — another objective,
+temperature, seed or learning rate over the same weights — with the cosine
+of the two updates and the overlap of their input and output subspaces,
+beside the overlap chance would give. Every number comes through r × r
+factors, so the k × m products are never formed; the tests hold it to dense
+matrices and to the weights the runner merged. `--json` writes it all for a
+plot. Needs NumPy.
 
 **`certify_numerics.py`** is the gate in front of any relaxed plan: *no
 certificate, no relaxed plan*. Relaxed arithmetic changes bits, so the

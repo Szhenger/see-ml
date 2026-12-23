@@ -311,6 +311,53 @@ TEST(ForwardBuilder, RejectsATensorDeclaringMoreThanItHolds) {
                         "bytes and holds");
 }
 
+TEST(ForwardBuilder, RejectsAnInputThatIsNeitherTokenIdsNorFeatureRows) {
+  // Reviews 2026-12-08 (B4) and 2026-12-21 (S01-1): sema read the input's
+  // last dim alone, so a rank-3 input, a static leading dim and a rank-1
+  // static input each compiled as "4 features per row" at the compiled
+  // batch — another model than the file declares, with no diagnostic.
+  const std::vector<std::vector<int64_t>> shapes = {{-1, 3, 4}, {7, 4}, {4}};
+  for (const std::vector<int64_t>& dims : shapes) {
+    SmfModel model = seeml::testing::MakeMlp(4, 5, 3, 1);
+    ASSERT_OK(seeml::update::sema::VerifyModel(model, kBatch));
+    for (SmfTensor& t : model.tensors)
+      if (t.name == model.input_name) t.dims = dims;
+    EXPECT_ERROR_CONTAINS(seeml::update::sema::VerifyModel(model, kBatch),
+                          "token ids [-1] or feature rows [-1, width]");
+  }
+}
+
+TEST(ForwardBuilder, RejectsAConstantWhoseSizeIsNotItsPayloadAndItsDims) {
+  // Reviews 2026-12-08 (B5) and 2026-12-21 (S03-1, S01-2): the door held
+  // byte_size to the payload only when byte_size was not zero, and held dims
+  // to neither. The backend packs a weight by byte_size and the instruction
+  // stream reads it by dims, so a constant declaring nothing packed nothing:
+  // with an int8 base a small model compiled to a plan the device accepts
+  // whose weights were its own column scales.
+  using Edit = void (*)(SmfTensor&);
+  const Edit edits[] = {
+      [](SmfTensor& t) { t.byte_size = 0; },  // declares nothing, holds all
+      [](SmfTensor& t) {                      // holds more than its dims
+    t.data.resize(t.data.size() + sizeof(float));
+    t.byte_size = t.data.size();
+  },
+      [](SmfTensor& t) {  // holds less than its dims
+    t.data.resize(t.data.size() - sizeof(float));
+    t.byte_size = t.data.size();
+  }};
+  for (const Edit edit : edits) {
+    SmfModel model = seeml::testing::MakeMlp(4, 5, 3, 1);
+    ASSERT_OK(seeml::update::sema::VerifyModel(model, kBatch));
+    for (SmfTensor& t : model.tensors)
+      if (t.is_const) {
+        edit(t);
+        break;
+      }
+    EXPECT_ERROR_CONTAINS(seeml::update::sema::VerifyModel(model, kBatch),
+                          "bytes and holds");
+  }
+}
+
 TEST(ForwardBuilder, RejectsAnOperatorNothingReads) {
   // Review 2026-11-25: a dead MatMul over a frozen weight was an eligible
   // LoRA site, so the model failed three passes later with "no gradient

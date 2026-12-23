@@ -621,6 +621,44 @@ nothing. The gain is less than the two halves promise: the forward itself took
 longer beside the threads (496 → 716 ms a batch on SmolLM), for a reason not
 established. On AC power nothing was measured.
 
+## LoRA dynamics, a first look (2026-12-17)
+
+Raw records: [`docs/ledger/lora-dynamics-2026-12-17/`](ledger/lora-dynamics-2026-12-17/README.md).
+SmolLM-135M, rank 8 on all 211 linear weights, AdamW at 1e-4, 120 steps, a
+checkpoint kept every 10 and read back by `tool/lora_dynamics.py`. One run an
+arm, with two pairs of reruns as the yardstick: a first look, not a result
+with an interval.
+
+**What to hold fixed.** Two runs that differ only in the order of their
+records drift together: the cosine of their updates rises from 0.6 at step 10
+to 0.95 at step 120. Two that differ only in `--lora-seed` stay nearly at
+right angles (0.17), though they score the same: an update lives in the
+random input subspace A started with, and A moved 14 % of its length. So a
+comparison of two objectives in weight space needs one `--lora-seed`, and a
+pair of orders to say how close "the same" is.
+
+**What temperature changes.** The four distillation arms each closed most of
+their own objective's gap, the colder the more: 71, 67, 62 and 54 % at
+T = 0.1, 0.5, 1 and 2. On the yardstick that favours none of them, agreement
+with the teacher's first choice, they went from 0.614 to 0.694, 0.711, 0.716
+and 0.686: the middle two apart by about twice what a rerun moves it, the
+outer two well behind. In weight space the layers of the T = 0.5 arm are as
+near the T = 1 arm's as another record order's are (cosine 0.92), those at
+T = 0.1 a little farther (0.83). The LM head moves away much faster, and not
+only in its idle columns: over the tokens the data named 0.83 and 0.17, where
+another order gives 0.92. T = 2 changes both about alike.
+
+**Where the norm is, the effect is not.** Under the cross-entropy 83 % of the
+update's energy is in the head, and 98 % of that in the columns of tokens the
+training records never named. AdamW's normalization would do this, giving an
+entry a step of nearly full size however small its gradient: theirs moved 0.90
+of the learning rate times the steps. Undoing those columns costs 13 % of the
+gain in next-token loss, and the same columns 0.3 % of the ctx-kl student's
+gain. Trained without the head (`--targets .w`) the two objectives keep 80 %
+and 98 % of their gains. A norm or a cosine over every adapter is mostly about
+that tail: read the layers and the head apart (`lora_dynamics.py --targets
+.w`).
+
 ## History
 
 Every earlier measurement — the first GEMM and GPU rows, the frontier rows

@@ -1,0 +1,24 @@
+arm           |D| layers  head% head, named never named  own objective closed    KL@1    xent  agree
+t0.1         6.71   6.69    0.6       0.517       0.028                 71.4%  0.3452  4.6922 0.6937
+t0.5         7.88   7.13   18.1       2.399       2.343                 67.3%  0.2288  4.5674 0.7112
+t1          11.40   7.24   59.6       3.857       7.916                 62.2%  0.1684  4.5367 0.7156
+t2           8.81   5.65   58.8       3.076       6.013                 54.0%  0.1979  4.5562 0.6859
+ce          16.43   6.73   83.2       7.332      13.070                  9.7%  0.4002  4.2164 0.5701
+t1_order8   11.52   7.49   57.7       3.834       7.870                 62.6%  0.1664  4.5390 0.7138
+t1_init43   10.69   7.22   54.3       3.558       7.027                 62.4%  0.1675  4.5363 0.7137
+ce_order8   16.69   6.93   82.8       7.372      13.280                  9.7%  0.3980  4.2142 0.5786
+base {'kl_t1': 0.4453796631885025, 'xent': 4.668821190888027, 'accuracy': 0.25287441037735847, 'agreement': 0.6140182783018868}
+
+the head's update, cosine over: all columns / the columns the data or the teacher named / the rest; and the layers
+t1  ~ t1_order8  head  0.963 /  0.917 /  0.977    layers  0.599  0.881  0.920   output overlap 0.632
+ce  ~ ce_order8  head  0.976 /  0.942 /  0.989    layers  0.333  0.821  0.887   output overlap 0.586
+t1  ~ t1_init43  head  0.205 /  0.195 /  0.208    layers  0.014  0.059  0.125   output overlap 0.344
+t1  ~ t0.5       head  0.665 /  0.827 /  0.640    layers  0.915  0.928  0.922   output overlap 0.807
+t1  ~ t2         head  0.908 /  0.856 /  0.924    layers  0.748  0.823  0.823   output overlap 0.553
+t1  ~ t0.1       head  0.082 /  0.171 /  0.022    layers  0.824  0.862  0.826   output overlap 0.612
+t1  ~ ce         head  0.803 /  0.735 /  0.827    layers  0.349  0.408  0.414   output overlap 0.156
+
+of the ce arm's gain in next-token loss: tail undone keeps 0.867, head undone 0.765, trained without it 0.801
+of the t1 arm's gain in divergence: tail undone keeps 0.9970, head undone 0.955, trained without it 0.977
+ce: never-named columns (44167 tokens) hold 97.9 % of the head's energy, 81.5 % of the whole update's
+t1: never-named columns (32093 tokens) hold 80.8 % of the head's energy, 48.2 % of the whole update's

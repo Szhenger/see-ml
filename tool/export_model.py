@@ -1632,7 +1632,7 @@ def _export_corpus(data_path: str, out_path: str):
                          f"found {sorted(names)}")
 
 
-if __name__ == "__main__":
+def build_parser():
     parser = argparse.ArgumentParser(
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -1703,6 +1703,11 @@ if __name__ == "__main__":
                         help="--demo-decoder only: rotary base θ (HF "
                              "rope_theta; default 10000 — 500000 for Llama 3, "
                              "1000000 for Qwen)")
+    return parser
+
+
+if __name__ == "__main__":
+    parser = build_parser()
     args = parser.parse_args()
     if args.rope_base is not None:
         try:
