@@ -58,6 +58,16 @@ enum class SegmentMaskKind : uint8_t { kAuto = 0, kOff = 1, kOn = 2 };
 // and 8 and loses at rank 16 — a larger scale, not a better rule.
 enum class LoraScaling : uint8_t { kAlphaOverRank = 0, kAlphaOverSqrtRank = 1 };
 
+// How an adapter's init stream is keyed. kSum is the rule of every plan
+// before 2026-12-22, lora_seed + the adapter's index: under it seed S + 1
+// hands adapter i the stream seed S handed adapter i + 1, so consecutive
+// seeds are one set of start matrices moved one site along, not independent
+// starts (review 2026-12-21). kIndependent mixes the pair
+// (AdapterStreamSeed, compiler/analysis/algebra/lora_grafter.h). kSum stays
+// the default: every recorded run regenerates under it, and which rule new
+// runs take is the owner's decision.
+enum class LoraStreams : uint8_t { kSum = 0, kIndependent = 1 };
+
 struct LoRASpec {
   int64_t rank = 8;
   float alpha = 16.0f;
@@ -69,6 +79,7 @@ struct LoRASpec {
                                                       : alpha / r;
   }
   uint64_t seed = 42;
+  LoraStreams streams = LoraStreams::kSum;
   // Substring filters matched against the frozen weight's tensor name.
   // Empty => every eligible student MatMul is adapted.
   std::vector<std::string> target_filters;

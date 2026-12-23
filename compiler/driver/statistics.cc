@@ -231,6 +231,12 @@ void FillAnalysis(const CompileFacts& f, const UpdateConfig& config,
                       : "r");
     an.Set("lora_scale", std::string(scale));
   }
+  // Named only off the default, as the recipe line is: a report compiled
+  // under the sum rule is the report it was. The plan itself carries the
+  // rule inside its recipe hash; this is where a package says it in words,
+  // and where tool/frontier_run.py reads it.
+  if (config.lora.streams == LoraStreams::kIndependent)
+    an.Set("lora_streams", "independent");
   uint64_t trainable = 0;
   for (const AdapterDebugInfo& a : r.adapters)
     trainable += static_cast<uint64_t>(a.r) * static_cast<uint64_t>(a.k + a.m);

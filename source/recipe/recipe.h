@@ -107,6 +107,11 @@ inline constexpr Field kFields[] = {
      "the adapter scale: alpha / r, or rank-stabilized alpha / sqrt(r)"},
     {"lora_seed", "--lora-seed", Kind::kUInt, 0, kU64Max, 0, 0, false, false,
      "", "seed of the adapters' initial image"},
+    {"lora_streams", "--lora-streams", Kind::kEnum, 0, 0, 0, 0, false, false,
+     "sum|independent",
+     "how an adapter's init stream is keyed: lora_seed + its index (every "
+     "earlier plan's rule, under which consecutive seeds share streams), or "
+     "a mix of the two"},
     {"targets", "--targets", Kind::kList, 0, 0, 0, 0, false, false, "",
      "substrings naming the weights to adapt; omitted = every eligible one"},
     {"optimizer", "--optimizer", Kind::kEnum, 0, 0, 0, 0, false, false,
@@ -391,6 +396,9 @@ struct Inputs {
                            : LoraScaling::kAlphaOverRank;
     else if (n == "lora_seed")
       c.lora.seed = u;
+    else if (n == "lora_streams")
+      c.lora.streams =
+          v == "independent" ? LoraStreams::kIndependent : LoraStreams::kSum;
     else if (n == "targets") {
       c.lora.target_filters.clear();
       std::string_view rest = v;
@@ -595,7 +603,7 @@ struct Inputs {
 /// included: the same text for a recipe file and for the flags that say the
 /// same thing. Floats print as their exact f32 bits. One exception, the
 /// fields added after the hash was first published whose default is what
-/// every earlier plan did (`moments`, #192): their line is written only
+/// every earlier plan did (`moments`, #192; `lora_streams`): their line is written only
 /// when they leave that default, so every recipe that does not name them
 /// keeps the hash — and every plan the bytes — it had.
 inline std::string ResolvedText(const UpdateConfig& c) {
@@ -639,6 +647,8 @@ inline std::string ResolvedText(const UpdateConfig& c) {
                            ? "alpha_over_sqrt_r"
                            : "alpha_over_r"},
       {"lora_seed", std::to_string(c.lora.seed)},
+      {"lora_streams",
+       c.lora.streams == LoraStreams::kIndependent ? "independent" : ""},
       {"targets", targets},
       {"optimizer",
        c.optimizer.kind == OptimizerKind::kAdamW ? "adamw" : "sgd"},
@@ -679,7 +689,8 @@ inline std::string ResolvedText(const UpdateConfig& c) {
                 "the resolved text names every field");
   std::string text;
   for (const auto& [name, value] : lines) {
-    if (value.empty() && std::string_view(name) == "moments")
+    if (value.empty() && (std::string_view(name) == "moments" ||
+                          std::string_view(name) == "lora_streams"))
       continue;  // at its default: the text it had before the field
     text += name;
     text += '=';
