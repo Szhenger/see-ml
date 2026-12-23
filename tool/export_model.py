@@ -44,8 +44,8 @@ Usage:
         qwen2, SmolLM2: config.json + safetensors) as a token-native SMF
         decoder — NumPy only. Adds: --text-corpus text.txt out.sds
         (tokenizes with the checkpoint's tokenizer.json; needs the
-        `tokenizers` package), --hf-parity (max |Δ logits| of the SeeML
-        forward vs transformers; needs torch + transformers), and
+        `tokenizers` package), --hf-parity (max |Δ logits| of the written
+        file's own graph vs transformers; needs torch + transformers), and
         --allow-eps-drift (accepted for old scripts and ignored: the
         checkpoint's rms_norm_eps is carried in SMF v6 now).
 
@@ -622,9 +622,11 @@ def export_token_decoder_smf(embedding, blocks, head, path: str, seq_len: int,
 #   RMSNorm eps                 per RmsNorm op (SMF v6 attr2, P7 #96): a
 #                               Qwen2-class 1e-6 is the model's own forward
 #                               on the device, not an approximation of it.
-# The parity check (--hf-parity) runs the SeeML-semantics NumPy forward
-# below against `transformers` when it is installed — a second, independent
-# implementation of every op the compiled plan will execute.
+# The parity check (--hf-parity) reads the written file back and runs its
+# op list in the SeeML-semantics NumPy arithmetic below (smf_decoder_logits)
+# against `transformers` when it is installed — a second, independent
+# implementation of every op the compiled plan will execute, over the graph
+# the compiler will read.
 
 RUNTIME_NORM_EPS = DEFAULT_NORM_EPS  # what a norm with no attr2 computes
 
@@ -1156,6 +1158,173 @@ def reference_decoder_logits(embedding, blocks, head, num_heads: int,
     return (nf @ head["w_head"]).astype(np.float32)
 
 
+def read_smf_graph(path: str):
+    """A written SMF file as its own bytes state it: {"version", "input",
+    "output", "seq_len", "tensors": {name: the float32 array of its dims,
+    for every constant}, "ops": [dicts with the builder's keys]}. The
+    product's reader is compiler/frontend/ingressor/model_reader.cc; this
+    one exists so that --hf-parity measures the file an export wrote and
+    not the arrays it was written from. The arrays are views of a
+    read-only mapping of the file."""
+    import mmap
+    import numpy as np
+
+    with open(path, "rb") as f:
+        size = os.fstat(f.fileno()).st_size
+        if size < formats.SMF_PREAMBLE.size:
+            raise ValueError(f"{path} is too short to be an SMF file")
+        blob = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
+    at = [formats.SMF_PREAMBLE.size]
+
+    def rd(fmt):
+        st = struct.Struct("<" + fmt)
+        if at[0] + st.size > size:
+            raise ValueError(f"{path} ends inside its metadata")
+        values = st.unpack_from(blob, at[0])
+        at[0] += st.size
+        return values if len(values) > 1 else values[0]
+
+    def text():
+        n = rd("H")
+        if at[0] + n > size:
+            raise ValueError(f"{path} ends inside its metadata")
+        s = bytes(blob[at[0]:at[0] + n]).decode("utf-8")
+        at[0] += n
+        return s
+
+    magic, version, n_tensors, n_ops = formats.SMF_PREAMBLE.unpack_from(blob, 0)
+    if magic != SMF_MAGIC:
+        raise ValueError(f"{path} is not an SMF file")
+    if not 3 <= version <= SMF_VERSION:
+        raise ValueError(f"{path} is SMF v{version}: this reader knows v3 "
+                         f"to v{SMF_VERSION}")
+    graph = {"version": version, "input": text(), "output": text(),
+             "seq_len": rd("Q"), "tensors": {}, "ops": []}
+    if version >= 7:
+        rd("QQ")  # the tokenizer section's place and size
+    for _ in range(n_tensors):
+        name = text()
+        rank, flags = rd("BB")
+        dims = [rd("q") for _ in range(rank)]
+        offset, nbytes = rd("QQ")
+        if not flags & 1:
+            continue
+        count = 1
+        for d in dims:
+            count *= d
+        if (not dims or min(dims) <= 0 or nbytes != 4 * count
+                or offset + nbytes > size):
+            raise ValueError(f"{path}: tensor '{name}' is not {dims} f32 "
+                             "values inside the file")
+        graph["tensors"][name] = np.frombuffer(blob, "<f4", count,
+                                               offset).reshape(dims)
+    for _ in range(n_ops):
+        op = {"kind": rd("B"), "name": text()}
+        op["inputs"] = [text() for _ in range(rd("B"))]
+        op["output"] = text()
+        op["attr0"] = rd("I")
+        op["attr1"] = rd("I") if version >= 5 else 0
+        op["attr2"] = rd("I") if version >= 6 else 0
+        graph["ops"].append(op)
+    return graph
+
+
+def smf_decoder_logits(path: str, tokens):
+    """float32 logits [B, S, V]: the forward of the FILE's own op list, each
+    op in the arithmetic of reference_decoder_logits — RMSNorm at the op's
+    eps, interleaved RoPE at the op's base by the kernel's frequency
+    recurrence, causal softmax, SiLU. Where reference_decoder_logits runs
+    the decoder the arrays describe, this runs the graph that was written:
+    a base on the wrong op, an operand wired to the wrong value, an
+    attribute that did not reach the file all show here and nowhere else
+    (reviews 2026-11-25, 2026-12-21). An op the decoder import does not
+    write is refused: no parity can be claimed over a graph this cannot
+    run."""
+    import numpy as np
+
+    graph = read_smf_graph(path)
+    tok = np.asarray(tokens)
+    if tok.ndim != 2:
+        raise ValueError("tokens are [B, S]")
+    B, S = tok.shape
+    if graph["seq_len"] and graph["seq_len"] != S:
+        raise ValueError(f"{path} was written for sequences of "
+                         f"{graph['seq_len']}, not {S}")
+
+    def f32_of(bits, default):
+        return struct.unpack("<f", struct.pack("<I", bits))[0] if bits else default
+
+    rotations = {}
+
+    def rotation(d, base):  # angle(s, c) = s * base^(-2c/d), as the kernel
+        if (d, base) not in rotations:
+            step = np.float32(base) ** np.float32(-2.0 / d)
+            freq = np.empty(d // 2, np.float32)
+            f = np.float32(1.0)
+            for c in range(d // 2):
+                freq[c] = f
+                f = np.float32(f * step)
+            theta = np.arange(S, dtype=np.float32)[:, None] * freq[None, :]
+            rotations[d, base] = (np.cos(theta), np.sin(theta))
+        return rotations[d, base]
+
+    mask = np.triu(np.ones((S, S), dtype=bool), 1)
+    env = dict(graph["tensors"])
+    env[graph["input"]] = tok
+    for op in graph["ops"]:
+        for name in op["inputs"]:
+            if name not in env:
+                raise ValueError(f"{path}: op '{op['name']}' reads '{name}', "
+                                 "which nothing before it produced")
+        x = [env[name] for name in op["inputs"]]
+        kind = op["kind"]
+        if kind == OP_EMBEDDING:  # {tokens, table}
+            y = np.asarray(x[1], np.float32)[x[0]]
+        elif kind == OP_MATMUL:
+            y = x[0] @ x[1]
+        elif kind in (OP_ADDBIAS, OP_ADD):
+            y = x[0] + x[1]
+        elif kind == OP_SILU:
+            y = x[0] / (1.0 + np.exp(-x[0]))
+        elif kind == OP_MUL:
+            y = x[0] * x[1]
+        elif kind == OP_RMSNORM:  # {x, gain}
+            eps = f32_of(op["attr2"], DEFAULT_NORM_EPS)
+            rs = 1.0 / np.sqrt(np.mean(x[0].astype(np.float32) ** 2, axis=-1,
+                                       keepdims=True) + np.float32(eps))
+            y = (x[0] * rs * x[1]).astype(np.float32)
+        elif kind == OP_ROPE:
+            H = op["attr0"]
+            d = x[0].shape[-1] // H
+            cs, sn = rotation(d, f32_of(op["attr1"], DEFAULT_ROPE_BASE))
+            v = x[0].reshape(B, S, H, d)
+            a, b = v[..., 0::2], v[..., 1::2]
+            c_, s_ = cs[None, :, None, :], sn[None, :, None, :]
+            y = np.empty_like(v)
+            y[..., 0::2] = a * c_ - b * s_
+            y[..., 1::2] = a * s_ + b * c_
+            y = y.reshape(B, S, H * d)
+        elif kind == OP_ATTENTION:  # {q, k, v}, causal
+            H = op["attr0"]
+            d = x[0].shape[-1] // H
+            qh, kh, vh = (z.reshape(B, S, H, d).transpose(0, 2, 1, 3)
+                          for z in x)
+            scores = (qh @ kh.transpose(0, 1, 3, 2)) / np.float32(np.sqrt(d))
+            scores = np.where(mask, np.float32(-np.inf), scores)
+            scores = scores - scores.max(axis=-1, keepdims=True)
+            p = np.exp(scores)
+            p = p / p.sum(axis=-1, keepdims=True)
+            y = (p @ vh).transpose(0, 2, 1, 3).reshape(B, S, H * d)
+        else:
+            raise ValueError(f"{path}: op '{op['name']}' is of kind {kind}, "
+                             "which the decoder import does not write")
+        env[op["output"]] = y
+    if graph["output"] not in env:
+        raise ValueError(f"{path}: no op produces the output "
+                         f"'{graph['output']}'")
+    return np.asarray(env[graph["output"]]).astype(np.float32)
+
+
 # What --hf-parity accepts: max |Δ logits| within this fraction of
 # 1 + max |logits|. f32 forwards of the same function differ by rounding —
 # SmolLM-135M reproduces transformers to 6.4e-05 on logits of order 10 — and
@@ -1177,10 +1346,14 @@ def hf_parity_problem(delta: float, scale: float):
             f"({HF_PARITY_RTOL:g} × (1 + max |logits| {scale:.3g}))")
 
 
-def hf_parity(model_dir: str, conv: dict, batch: int = 2, seed: int = 0):
-    """max |Δ logits| between the SeeML-semantics NumPy forward of the
-    converted arrays and `transformers`' forward of the checkpoint on
-    seeded random tokens. Needs torch + transformers (tier 2)."""
+def hf_parity(model_dir: str, smf_path: str, batch: int = 2, seed: int = 0):
+    """(max |Δ logits|, max |logits|) between the forward of the SMF file
+    the export wrote — its own op list, read back from its bytes
+    (smf_decoder_logits) — and `transformers`' forward of the checkpoint,
+    on seeded random tokens. Until 2026-12-22 the SeeML side was a forward
+    of the converted arrays in memory: the figure was then recorded against
+    the file's hash without the file having been read. Needs torch +
+    transformers (tier 2)."""
     import numpy as np
     try:
         import torch
@@ -1189,9 +1362,15 @@ def hf_parity(model_dir: str, conv: dict, batch: int = 2, seed: int = 0):
         raise RuntimeError("--hf-parity needs torch and transformers "
                            f"({e.name} is not installed)") from e
 
+    graph = read_smf_graph(smf_path)
+    embed = [op for op in graph["ops"] if op["kind"] == OP_EMBEDDING]
+    if len(embed) != 1 or not graph["seq_len"]:
+        raise ValueError(f"{smf_path} is not a token decoder: --hf-parity "
+                         "feeds token ids to one embedding, sequence by "
+                         "sequence")
+    vocab = graph["tensors"][embed[0]["inputs"][1]].shape[0]
     rng = np.random.default_rng(seed)
-    tokens = rng.integers(0, conv["vocab"], (batch, conv["seq_len"]),
-                          dtype=np.int64)
+    tokens = rng.integers(0, vocab, (batch, graph["seq_len"]), dtype=np.int64)
     try:  # transformers >= 5 spells the keyword `dtype`; older, `torch_dtype`
         model = AutoModelForCausalLM.from_pretrained(model_dir,
                                                      dtype=torch.float32)
@@ -1201,10 +1380,7 @@ def hf_parity(model_dir: str, conv: dict, batch: int = 2, seed: int = 0):
     model.eval()
     with torch.no_grad():
         want = model(torch.from_numpy(tokens)).logits.float().numpy()
-    got = reference_decoder_logits(conv["embedding"], conv["blocks"],
-                                   conv["head"], conv["num_heads"],
-                                   conv["rope_base"], tokens,
-                                   norm_eps=conv["norm_eps"])
+    got = smf_decoder_logits(smf_path, tokens)
     return float(np.max(np.abs(got - want))), float(np.max(np.abs(want)))
 
 
@@ -1654,8 +1830,9 @@ def build_parser():
                              "ignored — rms_norm_eps is carried (SMF v6)")
     parser.add_argument("--hf-parity", action="store_true",
                         help="--hf only: after the export, compare the "
-                             "SeeML-semantics NumPy forward against "
-                             "transformers (needs torch + transformers); a "
+                             "forward of the written file's own op list, in "
+                             "SeeML's arithmetic, against transformers "
+                             "(needs torch + transformers); a "
                              "delta above 1e-3 x (1 + max |logits|) "
                              "withdraws the export")
     parser.add_argument("--no-tokenizer", action="store_true",
@@ -1807,15 +1984,15 @@ if __name__ == "__main__":
                                    conv["vocab"],
                                    tokenizer_section=conv["tokenizer_section"])
             if args.hf_parity:
-                delta, scale = hf_parity(args.hf[0], conv)
+                delta, scale = hf_parity(args.hf[0], args.hf[1])
                 why = hf_parity_problem(delta, scale)
                 if why:
                     withdraw_export(args.hf[1])
                     raise ValueError(f"{why}; the export is withdrawn")
                 logits_delta = delta
                 print(f"hf parity: max |Δ logits| = {delta:.3g} "
-                      f"(max |logits| {scale:.3g}) vs transformers",
-                      file=sys.stderr)
+                      f"(max |logits| {scale:.3g}), the written file's "
+                      "graph vs transformers", file=sys.stderr)
             # The report the compiler verifies (S4 #150), with what this
             # export proved. A figure no report can state (a non-finite
             # logit delta) is a proof that failed: the export is withdrawn,
