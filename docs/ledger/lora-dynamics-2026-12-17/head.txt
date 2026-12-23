@@ -1,0 +1,8 @@
+AdamW moves an entry at most about lr a step: 0.0120 after 120 steps
+arm    named |D head|  % of the head energy in      median |b| entry, in lr*steps
+                            tokens never named            named       never named
+ce      4985    14.99                   97.9 %            0.246             0.903
+t2     17059     6.75                   79.3 %            0.245             0.417
+t1     17059     8.81                   80.8 %            0.295             0.562
+t0.5   17059     3.35                   48.8 %            0.166             0.073
+t0.1   17059     0.52                    0.3 %            0.000             0.000
