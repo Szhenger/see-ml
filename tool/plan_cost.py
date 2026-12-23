@@ -298,7 +298,7 @@ LEDGER_COMMENT = (
     "is meant to move a number.")
 
 
-def main(argv=None):
+def build_parser():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd")
     sub.required = True
@@ -315,16 +315,29 @@ def main(argv=None):
     ledger = sub.add_parser("ledger", help="the fixture plans' cost, checked "
                             "against the committed ledger")
     mode = ledger.add_mutually_exclusive_group()
-    mode.add_argument("--check", action="store_true", help="the default")
-    mode.add_argument("--update", action="store_true")
-    ledger.add_argument("--ledger", default=LEDGER)
+    mode.add_argument("--check", action="store_true",
+                      help="compare the fixtures' cost with the ledger, "
+                      "exit 1 on a difference (the default)")
+    mode.add_argument("--update", action="store_true",
+                      help="rewrite the ledger with the fixtures' cost")
+    ledger.add_argument("--ledger", default=LEDGER,
+                        help="the ledger file (default: "
+                        "test/tool/plan_cost_ledger.json)")
     ledger.add_argument("--compiler",
-                        default=os.path.join(BUILD, "seeml-update-compile"))
+                        default=os.path.join(BUILD, "seeml-update-compile"),
+                        help="the compiler that builds the fixtures (default: "
+                        "build/seeml-update-compile)")
     ledger.set_defaults(fn=cmd_ledger)
     for parser in (show, compare, ledger):
         parser.add_argument("--probe",
-                            default=os.path.join(BUILD, "seeml-plan-probe"))
-    args = ap.parse_args(argv)
+                            default=os.path.join(BUILD, "seeml-plan-probe"),
+                            help="the probe that prices a plan (default: "
+                            "build/seeml-plan-probe)")
+    return ap
+
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)
     try:
         return args.fn(args)
     except (plan_cost.CostError, OSError) as err:

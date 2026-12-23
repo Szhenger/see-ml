@@ -1363,13 +1363,16 @@ def build_parser():
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="command", required=True)
-    c = sub.add_parser("certify")
+    c = sub.add_parser("certify", help="measure a plan's reduction sites and a "
+                       "free run, and grant or refuse its certificate")
     c.add_argument("target", help="a .seeu plan or an emitted package dir")
-    c.add_argument("--corpus", required=True)
+    c.add_argument("--corpus", required=True,
+                   help="the corpus the measured run trains on")
     c.add_argument("--steps", type=int, default=20,
                    help="the free run's length: default 20, at least "
                         f"{MIN_EVIDENCE_STEPS}")
-    c.add_argument("--lanes", type=int, default=8)
+    c.add_argument("--lanes", type=int, default=8,
+                   help="the lanes of the modelled relaxed summation")
     c.add_argument("--scope", choices=SCOPES, default="all",
                    help="the backends the certificate covers: all (the "
                         "relaxed GEMMs modelled as the Metal tensor-op "
@@ -1377,7 +1380,8 @@ def build_parser():
                         "Accelerate's f32 SGEMM does, no input rounding; "
                         "the runner then runs the plan relaxed on the CPU "
                         "alone)")
-    c.add_argument("--seed", type=int, default=0)
+    c.add_argument("--seed", type=int, default=0,
+                   help="the run's record-order seed")
     c.add_argument("--val-fraction", type=float, default=None,
                    help="held out by position (default 0.1); refused for a "
                         "plan that compiled its split")
@@ -1397,16 +1401,23 @@ def build_parser():
                    help="tolerance for the free run's loss and validation "
                         "deviation: default 1e-3 for a plan with relaxed "
                         "instructions, 1e-4 for an exact one; ceiling 1e-2")
-    c.add_argument("--out", default=None)
+    c.add_argument("--out", default=None,
+                   help="the certificate (default: numerics_certificate.json "
+                        "beside the plan)")
     c.set_defaults(fn=cmd_certify)
-    v = sub.add_parser("verify")
+    v = sub.add_parser("verify", help="hold a certificate to a plan, and a "
+                       "run's measured deviations to its tolerances")
     v.add_argument("certificate")
-    v.add_argument("--plan", required=True)
-    v.add_argument("--corpus", default=None)
+    v.add_argument("--plan", required=True,
+                   help="the plan (or package) the certificate must be for")
+    v.add_argument("--corpus", default=None,
+                   help="the corpus it must have been measured over")
     v.add_argument("--source", metavar="SMF", default=None,
                    help="the source model the certificate was issued "
                         "over (refused when it is another file)")
-    v.add_argument("--observed", default=None)
+    v.add_argument("--observed", default=None,
+                   help="a diff report whose measured deviations must lie "
+                        "inside the certified tolerances")
     v.set_defaults(fn=cmd_verify)
     return p
 
