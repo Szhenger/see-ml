@@ -1940,6 +1940,72 @@ class DifferentialSuite(unittest.TestCase):
                           for line in report["failures"]}
                 self.assertEqual(blamed, {fx.OPCODES[opcode]})
 
+    def test_the_rest_floor_on_a_compiled_plan(self):
+        """The rest bucket below kCtxKlRestFloor (2^-80), taken in the log
+        domain, through a whole compiled plan, the runtime's CPU kernels
+        against this executor: a teacher that keeps the student's own five
+        likeliest tokens, at the temperature that puts about half the rows
+        below the floor (near T = 0.02 here). The matrix's ctx-kl rows
+        (T = 1.25) never reach it; the coldest arm of a temperature sweep
+        lives there."""
+        import export_model as em
+        plan_path, corpus_path, model = self.plans["dec_ctx_kl"]
+        plan = fx.Plan.load(plan_path)
+        fwd = next(i for i in plan.sections["eval"] if i.opcode == 59)
+        n, c, _, _, _ = fx.ctx_kl_words(fwd)
+        corpus = fx.Corpus(np, corpus_path)
+        ex = fx.Executor(plan, fx.NumpyBackend("float64"), source=model)
+        logits = []
+        for _ in range(corpus.num_samples * plan.seq_len // n):
+            ex.stage(corpus.batch(plan))
+            ex.execute("eval")
+            logits.append(ex.mem.read(fwd.src[0], (n, c)))
+        z = np.concatenate(logits).astype(np.float64)
+        k = 5
+        ids = np.argsort(-z, axis=1, kind="stable")[:, :k]
+        ranked = -np.sort(-z, axis=1)
+        # A temperature that puts about half the rows below the floor: there
+        # log q_R is near -(z1 - z6) / T (the rest's largest logit against
+        # the row's), and the floor is e^-55.5.
+        t = float(np.float32(max(1e-3, np.median(ranked[:, 0] -
+                                                  ranked[:, k]) / 55.5)))
+
+        def logsumexp(x):
+            top = x.max(axis=1, keepdims=True)
+            return top[:, 0] + np.log(np.exp(x - top).sum(axis=1))
+        kept = np.zeros(z.shape, bool)
+        kept[np.arange(len(z))[:, None], ids] = True
+        scaled = z / np.float32(t)
+        rest = np.where(kept, -np.inf, scaled)
+        below = (logsumexp(rest) - logsumexp(scaled) <
+                 np.log(2.0 ** -80))  # kernels::kCtxKlRestFloor
+        self.assertTrue(0.25 < below.mean() < 0.75, below.mean())
+        s, records = plan.seq_len, corpus.num_samples
+        probs = np.tile([0.4, 0.2, 0.15, 0.1, 0.05], (len(z), 1))
+        cold = os.path.join(self.dir, "decoder_cold.sds")
+        with contextlib.redirect_stdout(io.StringIO()):
+            em.export_token_sds(corpus.tokens, cold, soft=(
+                ids.reshape(records, s, k), probs.reshape(records, s, k),
+                np.full((records, s), 0.1), t))
+        out = os.path.join(self.dir, "dec_ctx_kl_cold")
+        done = subprocess.run(
+            [COMPILER, "--source", model, "--out", out, "--data-batch",
+             str(n), "--no-embed", "--loss", "ctx-kl", "--data", cold,
+             "--lora-rank", "4", "--report", os.path.join(out, "report.json")],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        self.assertEqual(done.returncode, 0, done.stdout)
+        self.plans["dec_ctx_kl_cold"] = (os.path.join(out, "update_plan.seeu"),
+                                         cold, model)
+        try:
+            status, report, log = self.diff("dec_ctx_kl_cold")
+        finally:
+            del self.plans["dec_ctx_kl_cold"]
+        self.assertEqual(status, 0, log)
+        self.assertTrue(report["agrees"])
+        for name in ("ctx_kl.fwd", "ctx_kl.bwd"):
+            self.assertGreater(report["opcodes"][name]["extents"], 0, name)
+            self.assertLess(report["opcodes"][name]["worst_ratio"], 1.0, name)
+
     def test_the_oracle_has_teeth_on_an_integer_output(self):
         """A document-start table is integers: a wrong start is a
         disagreement at any tolerance, blamed on the opcode that wrote it.

@@ -671,6 +671,50 @@ std::expected<bool, std::string> UpdateEngine::ResumeIfAsked(
   return from_checkpoint;
 }
 
+std::expected<void, std::string> UpdateEngine::HoldKeptToRun(
+    const Dataset& data, uint64_t steps, const TrainOptions& options) const {
+  if (!options.keep_checkpoints) return {};
+  const std::string& path = options.checkpoint_path;
+  const std::vector<uint64_t> kept = KeptCheckpointSteps(path);
+  if (kept.empty()) return {};
+  const RunBinding now = BindingOf(data, options.validation);
+  const auto of_this_run = [&](const CheckpointRecord& r) {
+    return r.plan_hash == header_.plan_hash && BindingOf(r) == now;
+  };
+  // Where this call starts — at 0, where an earlier call of this engine left
+  // off, or at the checkpoint a resume loads — and the horizon
+  // DecideStepsAndHorizon will give it.
+  const bool fresh = step_ == 0 && !options.resume;
+  uint64_t start = step_;
+  uint64_t horizon =
+      step_ > 0 && horizon_ > 0 ? horizon_ : header_.default_steps;
+  if (options.resume && CheckpointExists(path)) {
+    const auto from = PeekCheckpointRecord(path);
+    // Not a checkpoint this run can resume: the resume refuses it by name.
+    if (!from || !of_this_run(*from)) return {};
+    start = from->step;
+    horizon = from->horizon_steps;
+  }
+  if (steps != 0) horizon = start + steps;
+  if (options.horizon_steps != 0) horizon = options.horizon_steps;
+  // A run that goes on passes the steps after its start again, and on one
+  // horizon to the same bits: a copy of this very run standing there (a kill
+  // between the two writes of RunSteps leaves one) is the one it would write.
+  std::vector<uint64_t> foreign;
+  for (const uint64_t step : kept) {
+    const auto record = PeekCheckpointRecord(KeptCheckpointPath(path, step));
+    if (fresh || !record || !of_this_run(*record) ||
+        (step > start && record->horizon_steps != horizon))
+      foreign.push_back(step);
+  }
+  if (foreign.empty()) return {};
+  return diag::executing::Error(
+      "'" + KeptCheckpointPath(path, foreign.front()) + "'" +
+      (foreign.size() > 1 ? " and others beside it are" : " is") +
+      " of an earlier run: remove what it kept, or keep this run's "
+      "checkpoints at another path");
+}
+
 std::expected<uint64_t, std::string> UpdateEngine::DecideStepsAndHorizon(
     uint64_t steps, bool explicit_steps, const TrainOptions& options) {
   // The step count and the schedule horizon, decided AFTER the checkpoint
@@ -816,6 +860,16 @@ std::expected<void, std::string> UpdateEngine::RunSteps(
   // exits inside the loop (non-finite loss, checkpoint failure) leave
   // mutated parameters behind too.
   merged_ = false;
+  // One checkpoint of the present state, its cost added to the report's.
+  const auto save =
+      [&](const std::string& path) -> std::expected<void, std::string> {
+    DurableWriteStats written;
+    if (auto r = SaveCheckpoint(path, &written); !r) return r;
+    ++report->checkpoints;
+    report->checkpoint_bytes += written.bytes;
+    report->checkpoint_fsyncs += written.fsyncs;
+    return {};
+  };
   {
     // The feeder thread stages batch s+1 (shuffle gather + epoch reshuffles)
     // while step s computes; the batch sequence is exactly the serial one, so
@@ -843,12 +897,7 @@ std::expected<void, std::string> UpdateEngine::RunSteps(
         if (!options.checkpoint_path.empty()) {
           if (executed > 0 && !(options.checkpoint_every &&
                                 step_ % options.checkpoint_every == 0)) {
-            DurableWriteStats written;
-            if (auto r = SaveCheckpoint(options.checkpoint_path, &written); !r)
-              return std::unexpected(r.error());
-            ++report->checkpoints;
-            report->checkpoint_bytes += written.bytes;
-            report->checkpoint_fsyncs += written.fsyncs;
+            if (auto r = save(options.checkpoint_path); !r) return r;
           }
           report->stop_checkpointed = executed > 0 || from_checkpoint;
         }
@@ -922,12 +971,16 @@ std::expected<void, std::string> UpdateEngine::RunSteps(
       }
       if (options.checkpoint_every && !options.checkpoint_path.empty() &&
           step_ % options.checkpoint_every == 0) {
-        DurableWriteStats written;
-        if (auto r = SaveCheckpoint(options.checkpoint_path, &written); !r)
-          return std::unexpected(r.error());
-        ++report->checkpoints;
-        report->checkpoint_bytes += written.bytes;
-        report->checkpoint_fsyncs += written.fsyncs;
+        // The kept copy first: a kill between the two leaves the resume at
+        // the checkpoint before, or at the start where this is the first,
+        // and it passes this step, and writes the copy, again
+        // (HoldKeptToRun lets it stand). The other way round it would be
+        // missing for good.
+        if (options.keep_checkpoints)
+          if (auto r = save(KeptCheckpointPath(options.checkpoint_path, step_));
+              !r)
+            return r;
+        if (auto r = save(options.checkpoint_path); !r) return r;
       }
       if (out_of_patience) {
         report->stopped_by_patience = true;
@@ -995,6 +1048,8 @@ std::expected<TrainReport, std::string> UpdateEngine::TrainImpl(
     if (auto r = ValidateDataset(*options.validation); !r)
       return std::unexpected(r.error());
 
+  if (auto r = HoldKeptToRun(data, steps, options); !r)
+    return std::unexpected(r.error());
   const auto from_checkpoint = ResumeIfAsked(data, options, explicit_steps);
   if (!from_checkpoint) return std::unexpected(from_checkpoint.error());
   const auto decided = DecideStepsAndHorizon(steps, explicit_steps, options);
@@ -1279,6 +1334,19 @@ UpdateEngine::RunBinding UpdateEngine::BindingOf(
   return b;
 }
 
+UpdateEngine::RunBinding UpdateEngine::BindingOf(
+    const CheckpointRecord& record) {
+  RunBinding b;
+  b.bound = record.has_binding;
+  b.shuffle_origin = record.shuffle_origin;
+  b.train_samples = record.train_samples;
+  b.val_samples = record.val_samples;
+  b.corpus_hash = record.corpus_hash;
+  b.split_hash = record.split_hash;
+  b.backend = record.backend;
+  return b;
+}
+
 // The strict resume (CR4 #221). The checkpoint is an input: the storage
 // role has verified the file as a file (version, header hash, field bounds,
 // length, plan, payload hashes); here it is held to the RUN — and the two
@@ -1353,6 +1421,8 @@ std::expected<void, std::string> UpdateEngine::ResumeFromCheckpoint(
     return refuse("was written over another validation split (split hash " +
                   hex(binding_.split_hash) + "; this run's is " +
                   hex(now.split_hash) + ", field 'split_hash')");
+  // The whole binding, so a field added to it is held before it is named.
+  if (!(binding_ == now)) return refuse("was written by another run");
   // The fields only the run bounds. A stated horizon on a resume of the
   // remainder must be the run's own; an explicit step count is a request
   // for more steps on a schedule stretched to cover them (E8), which
@@ -1523,13 +1593,7 @@ std::expected<void, std::string> UpdateEngine::LoadCheckpoint(
   if (!record) return std::unexpected(record.error());
   step_ = record->step;
   horizon_ = record->horizon_steps;  // 0: saved outside a run (plan default)
-  binding_.bound = record->has_binding;
-  binding_.shuffle_origin = record->shuffle_origin;
-  binding_.train_samples = record->train_samples;
-  binding_.val_samples = record->val_samples;
-  binding_.corpus_hash = record->corpus_hash;
-  binding_.split_hash = record->split_hash;
-  binding_.backend = record->backend;
+  binding_ = BindingOf(*record);
   windows_ = LossWindows{};
   if (record->has_windows) {
     windows_.window = record->window;

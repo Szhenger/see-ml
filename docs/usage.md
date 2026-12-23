@@ -143,7 +143,7 @@ Every eligible frozen matmul is adapted unless `--targets` narrows the set by su
 | Flag | Default | Meaning |
 |---|---|---|
 | `--lora-rank R` | 8 | the adapter rank, in [1, 4096] |
-| `--lora-alpha A` | 16 | the scale's numerator, in (0, 1e6] |
+| `--lora-alpha A` | 16 | the scale's numerator, in (0, 1e6]; under AdamW it also sets B's effective learning rate against A's: λ times alpha behaves as the LoRA+ ratio λ, with no clip and away from epsilon (checked on a PyTorch toy; docs/ledger/lora-dynamics-2026-12-18) |
 | `--lora-scaling alpha_over_r\|alpha_over_sqrt_r` | `alpha_over_r` | `α/r` or `α/√r` |
 | `--lora-seed S` | 42 | seed of the adapters' initial values |
 | `--targets substr,...` | every eligible weight | adapt only weights whose names contain a substring |
@@ -326,6 +326,7 @@ The runner verifies the plan, trains, gates and commits ([runtime.md](runtime.md
 | `--force` | off | commit even if the gate rejects |
 | `--checkpoint FILE` | none | the checkpoint, bound to the plan by hash |
 | `--checkpoint-every N` | 0 = off | steps between checkpoints; needs `--checkpoint` |
+| `--keep-checkpoints` | off | keep each periodic checkpoint as `FILE.step-<step>` too, the run's trajectory; needs both flags above |
 | `--resume` | off | continue the run `--checkpoint` holds; needs `--checkpoint` |
 | `--loss-log curve.csv` | none | the per-step training loss, as CSV: the run's own step numbers (a resume continues them), nine significant digits |
 | `--report report.json` | none | the run as JSON (schema 3) |
@@ -340,6 +341,17 @@ Each "needs", and a `--steps` inside the warmup, is a usage error (exit 2) found
 **`--resume` is strict.** No file at the `--checkpoint` path starts a fresh run. A file that *is* there and cannot be resumed — corrupt, truncated, an older format, another plan's, written over another corpus, split, `--seed`, `--val-frac` or backend, or one whose stored losses this run does not re-measure to the bit — is refused, exit 1, and left as it was. Without `--steps` the resume trains exactly the **remainder** of the interrupted run, bit-identical to the uninterrupted run; `--steps N` trains N *further* steps, the schedule stretched to end there. A resume re-measures the gate's starting numbers and runs on the checkpoint's backend.
 
 **`--report`** holds the backend, the gate, the loss and accuracy pairs (`validation_loss[1]` is the committed state's), `best_state`, `relaxed_executions`, the runtime screen (`"runtime"`), the verdict and whether the commit landed. **`--loss-log`** is written once training ends, one row per step this run trained (its numbering: the table above).
+**`--keep-checkpoints` records the run's trajectory.** A checkpoint file is replaced by the next one; with this flag each periodic checkpoint also stays, as `FILE.step-<step>`. The run does not change by a bit. The files at one path are one run's: a fresh run is refused where any stand, and a `--resume` where they are another run's, or stand past its checkpoint on another schedule (`--steps N` stretches it); one that finishes the run it resumes writes the same bytes again. `--checkpoint` refuses a kept copy that stands beside its `FILE`, so to branch from step 40, copy `FILE.step-40` to a name of its own and resume that. `tool/lora_dynamics.py` reads them back as a trajectory — how far each adapter has moved, in how many directions, how straight — and lays two runs side by side ([tool/README.md](../tool/README.md)):
+
+```bash
+model_update --model model.smf --data soft.sds --out tuned.smf \
+  --checkpoint run/state --checkpoint-every 10 --keep-checkpoints
+python3 tool/lora_dynamics.py pkg/ run/state --against other_pkg/ other/state
+```
+
+The tool reads the compile's report (`--report pkg/report.json`) beside the plan for the adapters' names. A kept file is the size of the adapters and their optimizer moments — 36 MB for SmolLM-135M at rank 8 — and twice that when it carries a best state other than its own.
+
+**`--report`** holds the backend, the gate, the loss and accuracy pairs (`validation_loss[1]` is the committed state's), `best_state`, `relaxed_executions`, the runtime screen (`"runtime"`), the verdict and whether the commit landed. **`--loss-log`** is written once training ends, one row per step this run trained, under the run's own step numbers, so a resumed run's log covers the resumed part only and goes on where the interrupted one's ended.
 
 After the gate, the device prints the runtime screen: the plan's own rows beside what this run measured. The `--demo` package, compiled and run with every default on the CPU of an Apple M5:
 

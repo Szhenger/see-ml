@@ -80,6 +80,40 @@ shares are reliable. The current ratios against PyTorch and MLX are in
   fused package first to size what is left; the backward low-rank fold was
   measured at 2 % or less and dropped, so do not repeat it.
 
+### Masked context distillation (SFT-shaped data): the design
+
+Distilling a context — a system prompt, a manual — into the answers of a
+chat corpus needs `ctx-kl` over the response positions alone; today a loss
+mask is refused under `ctx-kl` and a soft corpus carries none. The pieces
+are mostly there:
+
+- **The mask is already staged.** `Dataset::FillBatch` writes
+  `kSdsIgnoreLabel` (-1) at every masked position of the label slot in the
+  same pass that copies the teacher block, whatever the label kind, so a
+  masked soft corpus stages its mask in the block's first N words with no
+  new slot layout.
+- **The corpus.** SDS v4 refuses the mask flag beside the soft flag; the
+  record would be the ids, the mask (padded to 4 bytes) and the teacher
+  block, in that order, in `Dataset::LoadFromFile`, `SdsTailViolation`, the
+  writers and both readers.
+- **The kernels.** 59 and 60 skip a row whose label is negative and average
+  over the rest (1/(N_unmasked T) in the backward, the eval tail the same),
+  on the CPU, Metal and the oracle, with conformance rows. An unmasked plan
+  has no negative label, so its bits cannot move.
+- **The plan.** The masked-loss flag beside label kind 3 stamps v29, so a
+  runtime without the skip refuses the plan rather than train on the
+  prompts; the executor contract's masked-flag rules then admit a lone
+  `ctx-kl` (no cross-entropy) and `xent+ctx-kl` with the masked
+  cross-entropy.
+- **The teacher pass** takes a masked token corpus (`--sds`, the compiler's
+  `corpus.sds` from a `.jsonl` of prompt / response) and keeps its mask.
+
+Open, and the owner's: the teacher reads the context once, before a packed
+window, so a later conversation in the window is conditioned on the earlier
+ones and the context is far away. A segment-aware teacher (the context
+before each conversation, the student's segment mask on) is the faithful
+form; one conversation per window is the first.
+
 ### Closing the gap to PyTorch and MLX
 
 - **Find out whether the CPU relaxed path can be certified at all.** The

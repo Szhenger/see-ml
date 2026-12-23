@@ -2735,6 +2735,171 @@ TEST(UpdateEngineBest, TheReportCountsWhatItsCheckpointsCost) {
   EXPECT_EQ(none.checkpoint_bytes, uint64_t{0});
 }
 
+TEST(UpdateEngineBest, KeptCheckpointsAreTheRunsTrajectory) {
+  // keep_checkpoints: the run leaves the state of every period on disk, each
+  // file a checkpoint like any other. The run is the one that keeps none,
+  // bit for bit; the last kept file is the checkpoint itself; and a resume
+  // from a kept one in mid-run ends on the same bytes.
+  using namespace best_state;
+  const std::vector<uint8_t> plan = OverfitPlan();
+  ASSERT_FALSE(plan.empty());
+  ScopedTempDir tmp;
+  // EXPECT_OK may return from the lambda: it fills `out` instead.
+  const auto run = [&](const TrainOptions& options,
+                       seeml::update_rt::TrainReport* report,
+                       std::vector<uint8_t>* out) {
+    UpdateEngine e;
+    ASSERT_OK(e.LoadFromMemory(plan.data(), plan.size()));
+    Dataset d = TrainSet();
+    auto r = e.Train(d, options.resume ? 0 : 8, options);
+    ASSERT_OK(r);
+    *report = *r;
+    out->assign(e.arena(), e.arena() + e.header().persistent_size);
+  };
+  seeml::update_rt::TrainReport report;
+  std::vector<uint8_t> plain, kept, resumed;
+  TrainOptions o = Quiet();
+  o.checkpoint_path = tmp.File("plain.ckpt");
+  o.checkpoint_every = 2;
+  run(o, &report, &plain);
+  EXPECT_EQ(report.checkpoints, uint64_t{4});
+  EXPECT_FALSE(
+      seeml::update_rt::CheckpointExists(o.checkpoint_path + ".step-2"));
+  o.checkpoint_path = tmp.File("kept.ckpt");
+  o.keep_checkpoints = true;
+  run(o, &report, &kept);
+  EXPECT_EQ(report.checkpoints, uint64_t{8});  // two files a period
+  ASSERT_FALSE(plain.empty());
+  EXPECT_TRUE(kept == plain);
+  for (uint64_t step = 2; step <= 8; step += 2) {
+    const std::string file =
+        o.checkpoint_path + ".step-" + std::to_string(step);
+    ASSERT_OK_AND_ASSIGN(seeml::update_rt::CheckpointRecord record,
+                         seeml::update_rt::PeekCheckpointRecord(file));
+    EXPECT_EQ(record.step, step);
+  }
+  ASSERT_OK_AND_ASSIGN(std::vector<uint8_t> last,
+                       seeml::update_rt::ReadFileBytes(o.checkpoint_path));
+  ASSERT_OK_AND_ASSIGN(
+      std::vector<uint8_t> copy,
+      seeml::update_rt::ReadFileBytes(o.checkpoint_path + ".step-8"));
+  EXPECT_TRUE(last == copy);
+  TrainOptions from = Quiet();
+  from.checkpoint_path = o.checkpoint_path + ".step-4";
+  from.resume = true;
+  run(from, &report, &resumed);
+  EXPECT_EQ(report.steps, uint64_t{4});
+  EXPECT_TRUE(resumed == plain);
+  // A second fresh run is refused where these stand, and leaves them as
+  // they were; the run itself, resumed, goes on among its own.
+  UpdateEngine again;
+  ASSERT_OK(again.LoadFromMemory(plan.data(), plan.size()));
+  Dataset same = TrainSet();
+  EXPECT_ERROR_CONTAINS(again.Train(same, 8, o), "of an earlier run");
+  ASSERT_OK_AND_ASSIGN(
+      std::vector<uint8_t> untouched,
+      seeml::update_rt::ReadFileBytes(o.checkpoint_path + ".step-8"));
+  EXPECT_TRUE(untouched == copy);
+  TrainOptions further = o;
+  further.resume = true;
+  ASSERT_OK(again.Train(same, 2, further));
+  EXPECT_TRUE(seeml::update_rt::KeptCheckpointSteps(o.checkpoint_path) ==
+              (std::vector<uint64_t>{2, 4, 6, 8, 10}));
+  // So does a further Train of one engine, which goes on from its own step
+  // (over the same data; over another corpus it is another run).
+  UpdateEngine twice;
+  ASSERT_OK(twice.LoadFromMemory(plan.data(), plan.size()));
+  Dataset served = TrainSet();
+  TrainOptions in_process = o;
+  in_process.checkpoint_path = tmp.File("twice.ckpt");
+  ASSERT_OK(twice.Train(served, 4, in_process));
+  ASSERT_OK(twice.Train(served, 2, in_process));
+  EXPECT_TRUE(
+      seeml::update_rt::KeptCheckpointSteps(in_process.checkpoint_path) ==
+      (std::vector<uint64_t>{2, 4, 6}));
+  Dataset reshuffled = TrainSet();
+  reshuffled.EnableShuffle(99);
+  EXPECT_ERROR_CONTAINS(twice.Train(reshuffled, 2, in_process),
+                        "of an earlier run");
+  // A kill between a period's two writes leaves one copy ahead of the
+  // checkpoint, or ahead of none in the first period. A resume that finishes
+  // the run goes on and writes the same bytes again; a stretched schedule
+  // would leave the copies past its start beside its own, and another run's
+  // files are refused wherever they stand. A refusal touches no file and
+  // leaves the engine as it was.
+  const std::string run_kept = tmp.File("kept.ckpt");
+  const auto bytes_of = [](const std::string& file) {
+    auto bytes = seeml::update_rt::ReadFileBytes(file);
+    return bytes ? *bytes : std::vector<uint8_t>{};
+  };
+  const auto stage = [&](const std::string& to, uint64_t main,
+                         std::initializer_list<uint64_t> steps) {
+    namespace fs = std::filesystem;
+    if (main != 0)
+      fs::copy_file(run_kept + ".step-" + std::to_string(main), to);
+    for (uint64_t step : steps)
+      fs::copy_file(run_kept + ".step-" + std::to_string(step),
+                    to + ".step-" + std::to_string(step));
+  };
+  const auto resume_at = [&](const std::string& path, uint64_t steps,
+                             uint64_t seed = 3) {  // 3: TrainSet's
+    UpdateEngine e;
+    if (auto r = e.LoadFromMemory(plan.data(), plan.size()); !r)
+      return std::expected<uint64_t, std::string>(std::unexpected(r.error()));
+    Dataset d = PortableSet(8, 101, 7);
+    d.EnableShuffle(seed);
+    const std::vector<uint8_t> before(e.arena(),
+                                      e.arena() + e.header().persistent_size);
+    TrainOptions options = Quiet();
+    options.checkpoint_path = path;
+    options.checkpoint_every = 2;
+    options.keep_checkpoints = true;
+    options.resume = true;
+    auto r = e.Train(d, steps, options);
+    if (!r) {
+      // An EXPECT may return from the lambda: the error carries the verdict.
+      const bool untouched =
+          e.step() == 0 && std::equal(before.begin(), before.end(), e.arena());
+      return std::expected<uint64_t, std::string>(std::unexpected(
+          untouched ? r.error() : "the refusal changed the engine"));
+    }
+    return std::expected<uint64_t, std::string>(r->steps);
+  };
+  stage(tmp.File("mid"), 4, {2, 4, 6});
+  EXPECT_ERROR_CONTAINS(resume_at(tmp.File("mid"), 2), "of an earlier run");
+  EXPECT_TRUE(bytes_of(tmp.File("mid.step-6")) ==
+              bytes_of(run_kept + ".step-6"));
+  ASSERT_OK_AND_ASSIGN(uint64_t finished, resume_at(tmp.File("mid"), 0));
+  EXPECT_EQ(finished, uint64_t{4});
+  for (const char* step : {".step-6", ".step-8"})
+    EXPECT_TRUE(bytes_of(tmp.File("mid") + step) == bytes_of(run_kept + step));
+  stage(tmp.File("first"), 0, {2});
+  EXPECT_ERROR_CONTAINS(resume_at(tmp.File("first"), 4), "of an earlier run");
+  ASSERT_OK_AND_ASSIGN(uint64_t whole, resume_at(tmp.File("first"), 8));
+  EXPECT_EQ(whole, uint64_t{8});
+  for (const char* step : {".step-2", ".step-8"})
+    EXPECT_TRUE(bytes_of(tmp.File("first") + step) ==
+                bytes_of(run_kept + step));
+  stage(tmp.File("foreign"), 0, {2});
+  EXPECT_ERROR_CONTAINS(resume_at(tmp.File("foreign"), 8, 99),
+                        "of an earlier run");
+  // The kept copy lands before the checkpoint a resume starts from: where
+  // the second write fails (here a directory is in its place), the copy of
+  // that step is already there, and no resume can pass a step it lacks.
+  UpdateEngine cut;
+  ASSERT_OK(cut.LoadFromMemory(plan.data(), plan.size()));
+  Dataset d = TrainSet();
+  o.checkpoint_path = tmp.File("blocked.ckpt");
+  ASSERT_TRUE(std::filesystem::create_directory(o.checkpoint_path));
+  EXPECT_FALSE(cut.Train(d, 8, o).has_value());
+  ASSERT_OK_AND_ASSIGN(
+      seeml::update_rt::CheckpointRecord landed,
+      seeml::update_rt::PeekCheckpointRecord(o.checkpoint_path + ".step-2"));
+  EXPECT_EQ(landed.step, uint64_t{2});
+  EXPECT_FALSE(
+      seeml::update_rt::CheckpointExists(o.checkpoint_path + ".step-4"));
+}
+
 TEST(UpdateEngineBest, ResumeRefusesADifferentSeedOrSplit) {
   using namespace best_state;
   const std::vector<uint8_t> plan = OverfitPlan();
