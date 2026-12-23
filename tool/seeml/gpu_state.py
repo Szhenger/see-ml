@@ -139,11 +139,15 @@ def merge(readings: Sequence[Reading]) -> Reading:
 
 
 def _run(cmd: Sequence[str]) -> str:
+    """The command's standard output as text; "" where it cannot be run.
+    Decoded leniently: `ioreg -l` prints registry properties as they are,
+    and one that is not UTF-8 must not cost the frequency table, whose own
+    bytes are ASCII."""
     try:
-        return subprocess.run(list(cmd), capture_output=True, text=True,
-                              timeout=20).stdout
+        done = subprocess.run(list(cmd), capture_output=True, timeout=20)
     except (OSError, subprocess.SubprocessError):
         return ""
+    return done.stdout.decode("utf-8", "replace")
 
 
 class GpuStateMeter:
@@ -247,6 +251,16 @@ class GpuStateMeter:
         return self
 
     def stop(self) -> Reading:
+        try:
+            return self._read()
+        except Exception as e:  # the contract: a probe never fails its run
+            self._start = None
+            return {"available": False,
+                    "reason": f"the GPU state probe failed: {type(e).__name__}: {e}",
+                    **summarize([], None),
+                    "power": {"low_power_mode": None, "source": None}}
+
+    def _read(self) -> Reading:
         out: Reading = {"available": False, "reason": self.reason,
                         **summarize([], None),
                         "power": parse_power(_run(["pmset", "-g"]),
@@ -298,8 +312,10 @@ def describe(reading: Reading) -> Optional[str]:
         clock = (f"GPU at {reading['mean_active_mhz']:.0f} of "
                  f"{reading['peak_mhz']:.0f} MHz "
                  f"({100 * reading['clock_fraction']:.0f} % of peak) while active")
-    else:
+    elif reading.get("mean_active_state") is not None:
         clock = f"GPU at mean state P{reading['mean_active_state']:.1f} while active"
+    else:  # states the OS does not number: shares, no clock and no mean
+        clock = "GPU clock unknown while active"
     active = reading.get("active_fraction")
     return (clock + (f", active {100 * active:.0f} % of the window" if active is not None
                      else "") + (f"; {where}" if where else ""))
