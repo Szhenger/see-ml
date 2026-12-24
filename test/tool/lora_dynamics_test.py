@@ -388,6 +388,38 @@ class Trajectory(unittest.TestCase):
         near(shares["w_head"][2], 100 * head[0] / whole(d) ** 2, 1)
         self.assertEqual(sum(int(row[1]) for row in shares.values()), 15)
 
+    def test_the_start_is_the_plans_under_its_own_stream_rule(self):
+        # Review of the RI record, 2026-12-22: step 0's A was drawn under
+        # the default rule (sum) whatever rule the package was compiled
+        # with, so an independent-stream run's first update, its overlap
+        # with the start and every number measured from step 0 were of
+        # another start. Held here to the plan's own start image.
+        import frontier_exec as fe
+
+        package = self.compile("independent_pkg", RANK, "--lora-streams",
+                               "independent", seed=13)
+        self.train("independent", 5, "--keep-checkpoints", package=package)
+        run = ld.Run(np, package, self.file("independent"), 13)
+        with open(os.path.join(package, "update_plan.seeu"), "rb") as f:
+            plan = fe.Plan(f.read(), package)
+        image = plan.blob[plan.persist_init_offset:
+                          plan.persist_init_offset + plan.persist_init_size]
+        off = 0
+        for (a, b), s in zip(run.adapters(0), ld.sites(package)):
+            k, r, m = s["k"], s["rank"], s["m"]
+            want = np.frombuffer(image, "<f4", k * r, off).reshape(k, r)
+            # numpy's log and cos may round the last f32 bit of a few
+            # elements differently from the C library's (seeml_lora_a)
+            self.assertLessEqual(float((a.astype(np.float32) != want).mean()),
+                                 0.01, s["weight"])
+            self.assertLessEqual(float(np.abs(a - want).max()), 1e-6,
+                                 s["weight"])
+            self.assertFalse(b.any())
+            off += 4 * r * (k + m)
+        self.assertEqual(run.streams, "independent")
+        # The step after it is read under the same rule.
+        self.assertEqual(len(run.adapters(run.steps[0])), len(run.sites))
+
     def test_files_that_are_not_one_runs_are_refused(self):
         # A file under another step's name, and the files of two runs under
         # one: each says so in its own header.
