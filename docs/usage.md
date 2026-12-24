@@ -342,6 +342,7 @@ Each "needs", and a `--steps` inside the warmup, is a usage error (exit 2) found
 **`--resume` is strict.** No file at the `--checkpoint` path starts a fresh run. A file that *is* there and cannot be resumed — corrupt, truncated, an older format, another plan's, written over another corpus, split, `--seed`, `--val-frac` or backend, or one whose stored losses this run does not re-measure to the bit — is refused, exit 1, and left as it was. Without `--steps` the resume trains exactly the **remainder** of the interrupted run, bit-identical to the uninterrupted run; `--steps N` trains N *further* steps, the schedule stretched to end there. A resume re-measures the gate's starting numbers and runs on the checkpoint's backend.
 
 **`--report`** holds the backend, the gate, the loss and accuracy pairs (`validation_loss[1]` is the committed state's), `best_state`, `relaxed_executions`, the runtime screen (`"runtime"`), the verdict and whether the commit landed. **`--loss-log`** is written once training ends, one row per step this run trained (its numbering: the table above).
+
 **`--keep-checkpoints` records the run's trajectory.** A checkpoint file is replaced by the next one; with this flag each periodic checkpoint also stays, as `FILE.step-<step>`. The run does not change by a bit. The files at one path are one run's: a fresh run is refused where any stand, and a `--resume` where they are another run's, or stand past its checkpoint on another schedule (`--steps N` stretches it); one that finishes the run it resumes writes the same bytes again. `--checkpoint` refuses a kept copy that stands beside its `FILE`, so to branch from step 40, copy `FILE.step-40` to a name of its own and resume that. `tool/lora_dynamics.py` reads them back as a trajectory — how far each adapter has moved, in how many directions, how straight — and lays two runs side by side ([tool/README.md](../tool/README.md)):
 
 ```bash
@@ -351,8 +352,6 @@ python3 tool/lora_dynamics.py pkg/ run/state --against other_pkg/ other/state
 ```
 
 The tool reads the compile's report (`--report pkg/report.json`) beside the plan for the adapters' names. A kept file is the size of the adapters and their optimizer moments — 36 MB for SmolLM-135M at rank 8 — and twice that when it carries a best state other than its own.
-
-**`--report`** holds the backend, the gate, the loss and accuracy pairs (`validation_loss[1]` is the committed state's), `best_state`, `relaxed_executions`, the runtime screen (`"runtime"`), the verdict and whether the commit landed. **`--loss-log`** is written once training ends, one row per step this run trained, under the run's own step numbers, so a resumed run's log covers the resumed part only and goes on where the interrupted one's ended.
 
 After the gate, the device prints the runtime screen: the plan's own rows beside what this run measured. The `--demo` package, compiled and run with every default on the CPU of an Apple M5:
 

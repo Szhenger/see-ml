@@ -1715,15 +1715,14 @@ def build_parser():
                    help="steps left out of the median step time")
     t.add_argument("--threads", type=int, default=None,
                    help="default: $SEEML_THREADS, else every core")
-    t.add_argument("--lora-seed", type=int, default=42)
+    t.add_argument("--lora-seed", type=int, default=42,
+                   help="the compiler's --lora-seed, for --lora-init seeml and "
+                        "--seeml-checkpoint")
     t.add_argument("--lora-streams", default=None, choices=("sum", "independent"),
                    help="the package's seeml-update-compile --lora-streams: how "
                         "--lora-init seeml and --seeml-checkpoint key each "
                         "adapter's start values (default: the rule "
                         "--seeml-package's report names, else sum)")
-    t.add_argument("--lora-seed", type=int, default=42,
-                   help="the compiler's --lora-seed, for --lora-init seeml and "
-                        "--seeml-checkpoint")
     t.add_argument("--expand-kv-heads", action="store_true",
                    help="repeat grouped key/value heads to full multi-head "
                         "before the adapters attach, as SeeML's importer does: "
@@ -1853,10 +1852,6 @@ def build_parser():
     g.add_argument("--lora-streams", default=None, choices=("sum", "independent"),
                    help="the package's seeml-update-compile --lora-streams "
                         "(default: the rule the package's report names)")
-    g.add_argument("--prompt", required=True)
-    g.add_argument("--max-new-tokens", type=int, default=32)
-    g.add_argument("--device", default="cpu", choices=["cpu", "mps"])
-    g.add_argument("--dtype", default="f32", choices=["f32", "f64"])
     g.add_argument("--prompt", required=True, help="the text to continue")
     g.add_argument("--max-new-tokens", type=int, default=32,
                    help="the most tokens to add; fewer at an end token")
