@@ -1,38 +1,30 @@
-// S08a-engine reproductions. Links the tree's own objects (build/*.o, read
-// only); writes only under the directory given as argv[1].
+// A3's off-cadence case (a3-offcadence.txt is its output). Links the tree's
+// own objects (build/*.o, read only); writes only under the directory given
+// as argv[1] (one checkpoint, off.ckpt).
 //
-//   R1  a run cut at a call boundary (horizon_steps) gates differently from
-//       the uninterrupted run (finding 4)
-//   R2  a Train that fails AFTER a successful resume leaves the engine and
-//       the feeder at the checkpoint (finding 3)
-//   R3  record_loss_curve + a huge step count throws out of Train (finding 2)
-//   R4  the evaluation's error path restores the serving position under a
-//       live feeder, whose destructor then overwrites it (finding 1; shown at
-//       the pipeline level with the engine's own call order)
-#include <bit>
-#include <chrono>
+// For each (eval_every, checkpoint_every, cut) in `cases`, a 12-step run is
+// trained uninterrupted and again as two legs: the first cut at `cut` with a
+// checkpoint, the second resumed from it. Each line prints the best state
+// the three commit and whether the two legs commit the uninterrupted run's
+// state; the last line counts the off-cadence cuts where they do AND commit
+// worse than the first leg (decision E6).
 #include <cstdint>
 #include <cstdio>
-#include <cstring>
-#include <exception>
+#include <cstdlib>
+#include <expected>
 #include <random>
 #include <string>
-#include <thread>
 #include <vector>
 
 #include "compiler/driver/update_compiler.h"
 #include "runtime/dispatcher/update_engine.h"
-#include "runtime/pipeline/batch_pipeline.h"
 #include "runtime/pipeline/dataset.h"
-#include "source/parallel/parallel_for.h"
 #include "source/plan/update_types.h"
 #include "test/support/builders.h"
 
 using namespace seeml::update;
 using seeml::testing::BaseConfig;
-using seeml::testing::MakeClassificationData;
 using seeml::testing::MakeMlp;
-using seeml::update_rt::BatchPipeline;
 using seeml::update_rt::Dataset;
 using seeml::update_rt::TrainOptions;
 using seeml::update_rt::UpdateEngine;
@@ -125,6 +117,9 @@ int main(int argc, char** argv) {
   const std::vector<uint8_t> plan = OverfitPlan();
   const uint64_t kSteps = 12;
   struct Case { uint64_t eval_every, ckpt_every, cut; };
+  // {4, 3, 6} and {4, 2, 6} are one case: both cuts fall on their checkpoint cadence, so leg 2 resumes
+  // from the same step-6 file (a3-offcadence.txt rows 1 and 3 are equal). The final count of 4 is 3
+  // distinct (eval_every, cut) cases of 8 off-cadence ones.
   const Case cases[] = {{4, 3, 6}, {4, 3, 9}, {4, 2, 6}, {4, 2, 10}, {5, 2, 6}, {5, 2, 8},
                         {3, 2, 4}, {3, 2, 8}, {3, 2, 10}, {2, 2, 6}};
   int conflict = 0;

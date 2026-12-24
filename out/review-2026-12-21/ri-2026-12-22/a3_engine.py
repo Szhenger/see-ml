@@ -4,7 +4,8 @@ update_engine.cc as PR #288 has it (claude/ri-a3-continued-run), line for line. 
 witness tests (update_engine_test.cc) are not in this script."""
 def edit(path, old, new):
     s = open(path).read()
-    assert s.count(old) == 1, (path, old[:70], s.count(old))
+    if s.count(old) != 1:  # not an assert: `python -O` strips those, and the edit would be skipped
+        raise SystemExit(f"{path}: {old[:70]!r} occurs {s.count(old)} times, not once")
     open(path, 'w').write(s.replace(old, new))
 E = 'runtime/dispatcher/update_engine.cc'
 edit(E,

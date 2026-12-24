@@ -1,4 +1,8 @@
 import subprocess, re, collections, os
+# The tree's root, wherever this is run from: `git ls-files` lists the current folder's files and the
+# slices are written to a relative path, so another folder would give a partial manifest, elsewhere.
+os.chdir(subprocess.check_output(['git', 'rev-parse', '--show-toplevel'], text=True,
+                                 cwd=os.path.dirname(os.path.abspath(__file__))).strip())
 files = subprocess.check_output(['git','ls-files'],text=True).split('\n')
 files = [f for f in files if f and not f.startswith('out/')]
 rules = [  # first match wins

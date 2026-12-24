@@ -1,8 +1,10 @@
 # Compaction summary: the Research Instrument subproject (RI)
 
-State on 2026-12-22, 15:30. The from-scratch review of main 46fd26c is complete, the subproject is
-designed, and six of its items have been taken through the loop and are open as draft pull requests
-#284–#289. One of them (A1) has had its control run. Nothing is merged and no item is closed.
+State on 2026-12-24. The from-scratch review of main 46fd26c is complete, the subproject is designed,
+and six of its items have been taken through the loop as pull requests #284–#289. One of them (A1) has
+had its control run. The owner merged all six on 2026-12-23, with #282 and #283; main is b9db6a4. No
+item is closed: step 6's ledger entry is unwritten, and a second code review of this folder found
+defects in the merged code of A1, A3 and A4 (section 7), which a follow-up takes through the loop.
 
 For an uninterrupted run, no accepted model's plan or committed bits move. What does move:
 
@@ -21,12 +23,15 @@ The review's own files (`REPORT.md`, `SUBPROJECT.md`, `findings/`, this file) ar
    and reviewed only there.
 2. **Baseline.** `SEEML_BENCH=1 SEEML_ACCELERATE=1 sh build/build.sh` gave 34 C++ suites, 747 tests and
    0 failures. Python under the project venv ran 427 tests with 8 errors, all one defect (B-1).
-3. **Partition.** `slice.py` put every tracked file in exactly one of 18 slices; it prints
-   `UNASSIGNED []`.
-4. **Review.** One independent reviewer per slice and one for the PR #282 diff, each given `BRIEF.md`
-   only, wrote `findings/<SLICE>.md`. They reported 0 HIGH, 27 MEDIUM and 91 LOW, plus B-1 from the
-   baseline. Twelve of the nineteen reviews were time-boxed to about a quarter of an hour each after a
-   usage-limit interruption; step 5 shows what that cost.
+3. **Partition.** `slice.py` matched each of the 857 tracked files to one rule (it prints
+   `UNASSIGNED []`): 312 into 18 manifests (17 slices to review, plus `REF-docs`, the 9 contract
+   documents) and 545 into an excluded bucket (`docs/ledger/` 429, `docs/next-project/` 47,
+   `test/fuzz/seeds/` 43, and 26 READMEs, dot-files, `LICENSE`, `STYLE.md`, an empty root file `md`,
+   `pyproject.toml` and the two `tool/requirements` files).
+4. **Review.** One independent reviewer for each of the 17 slices and one for the PR #282 diff, each
+   given `BRIEF.md` only, wrote `findings/<SLICE>.md`. They reported 0 HIGH, 27 MEDIUM and 91 LOW, plus
+   B-1 from the baseline. Twelve of the eighteen reviews were time-boxed to about a quarter of an hour
+   each after a usage-limit interruption; step 5 shows what that cost.
 5. **Coverage.** `coverage_diff.py` diffs each reviewer's table against its manifest. 202 of 205 product
    files were read in full; the three others are two generated files, machine-compared, and one shell
    script. Of 98 test and test-support files, 38 were read in full, 23 in part and 37 not at all.
@@ -76,12 +81,12 @@ the build is the shell driver with `-Werror`. What each step of the loop returne
 | Step | C1 | A7 | B1, half of B2 | A1 | A3 | A4 |
 |---|---|---|---|---|---|---|
 | 3 class | P | B0 | T | B1 | B0 | P |
-| 2 witness on 46fd26c | 3 tests red | 6 cases accepted | 28 mutants survive | starts shared | 3 tests red | wrong file passes |
+| 2 witness on 46fd26c | 2 tests red, a third only on its reason | 6 cases accepted | 28 mutants survive | starts shared | 3 tests red | wrong file passes |
 | 5a after the change | green, red on revert | 6 refused | 4 survive | none shared (opt-in) | green, red on revert | refused, red on revert |
 | 5b C++ tests / Python tests | 747 / 431 | 749 / 427 | 750 / 427 | 751 / 429 | 750 / 427 | 747 / 432 |
 | 5c digest lines equal | 60 of 60 | 60 of 60 | 60 of 60 | 60 of 60 | 60 of 60 | 60 of 60 |
 | 5d cost counter | none | none | none | none | evaluations per run equal | none |
-| 7 control | none | none | not required | run, n = 3 starts | two sweeps, both backends | two real models |
+| 7 control | none | none | not required | run, n = 3 starts | not run (two sweeps are its gate) | not run (two real models beyond the gate) |
 | Pull request | #284 | #285 | #286 | #287 | #288 | #289 |
 | CI checks green | 15 of 15 | 15 of 15 | 15 of 15 | 15 of 15 | 15 of 15 | 15 of 15 |
 
@@ -91,9 +96,11 @@ roadmap line struck; neither is written for any item.
 
 ### C1: a probe cannot fail its run (findings B-1, S08b-8)
 
-- **Witness.** Three tests in `test/tool/gpu_state_test.py`: `UnicodeDecodeError: 'utf-8' codec can't
-  decode byte 0xe4` from a real child process, `TypeError` in `describe`, and the guard's reason
-  (`c1-witness-red.log`).
+- **Witness.** Two tests in `test/tool/gpu_state_test.py` are red on 46fd26c because of the defect:
+  `UnicodeDecodeError: 'utf-8' codec can't decode byte 0xe4` from a real child process, and `TypeError`
+  in `describe` (`c1-witness-red.log`). A third, the guard's test, is red there only on its reason
+  string: it injects the failure through `_read`, a seam 46fd26c does not have, so on main nothing
+  raises. On the branch it has teeth: it errors with the guard removed.
 - **Change.** `_run` decodes with replacement; `stop()` turns anything a probe raises into an
   unavailable reading; `describe()` handles a reading with no numbered state.
 - **Gate.** Green, and red again with `gpu_state.py` reverted. Python 431 tests with 0 failures and 0
@@ -130,8 +137,13 @@ roadmap line struck; neither is written for any item.
   current rule's narrowest gap between two streams is 0 draws.
 - **Change.** `--lora-streams sum|independent`. `AdapterStreamSeed` mixes seed and index through
   splitmix64 twice. The recipe line is written only off the default; the compile report names the rule
-  off the default and `frontier_run.py` reads it from the package. Python twin `seeml_stream_key`, ABI
-  manifest, documents. The plan itself carries the rule only inside its recipe hash.
+  off the default and `frontier_run.py` reads it from the package's `report.json`. Python twin
+  `seeml_stream_key`, ABI manifest, documents. The plan itself carries the rule only inside its recipe
+  hash, so a package compiled without `--report PKG/report.json` names no rule: `package_streams` then
+  returns `sum` without a word, and `frontier_run.py torch --lora-init seeml` draws every start A of an
+  independent package under the wrong rule (all 2,176 elements of a 15-adapter demo package differ; found
+  by the code review of this folder, 2026-12-23). Only `--seeml-checkpoint` holds the draw to the plan.
+  #287 does not fix this.
 - **Gate, new rule.** Keys all distinct, narrowest gap 249,223,804 draws, so no two streams of up to
   2^26 elements share a draw. Plans at seeds 42 and 43 share no start matrix. The twin accepts the
   plan's own rule and refuses the other. The new rule's plans commit one hash at 1, 3 and 8 threads
@@ -153,18 +165,40 @@ roadmap line struck; neither is written for any item.
   - after a leg that ends on the evaluation that spends the patience, the continuation trains on.
 - **Change.** The call's last step is scored inside the loop when it falls on the evaluation cadence,
   through the gate's `Observe`, before its checkpoint. `CloseValidation` takes that score. A call's
-  own report is unchanged.
-- **Gate.** 86 engine tests green, also at 1, 3 and 8 threads. The four run reports of uninterrupted
-  runs equal main's in every field but timings, memory and the plan's path, 57 fields each and 51 for
-  the run with no evaluation (`a3-report-fields-all.txt`; the script's own print had skipped that run).
-  All 34 suites again at the second commit: 750 tests, 0 failing (`a3-second-suites.txt`).
+  own report is unchanged but for two fields. The runner's `runtime.checkpoint_bytes`, the mean bytes
+  per checkpoint, falls when the last step is on both cadences and is the best, because that checkpoint
+  loses its best payload (below; a 60-step decoder run checkpointing every 10 steps: 84,624 bytes per
+  checkpoint on main and 75,248 on #288's build, measured, with the same committed model:
+  `a3-checkpoint-bytes.txt`). The engine's `val_last_*` of a call stopped by
+  `should_stop` now holds the last periodic score instead of 0 (read from the code, not run; the runner
+  writes NaN there for a stopped run).
+- **Gate.** At the first commit (4d86cb6): 85 engine tests green, also at 1, 3 and 8 threads, 749 tests
+  in all (`a3-suites.txt`). At the second (ae6dd0e), which adds only the patience test: all 34 suites
+  once, at the default thread count, 750 tests with 86 of the engine's, 0 failing
+  (`a3-second-suites.txt`). The engine suite at that commit, patience test included, also passes at 1, 3 and
+  8 threads (`a3-second-threads.txt`, 2026-12-24; run on 2026-12-22 too, but without a kept log). The four run reports
+  of uninterrupted runs, at the first commit, equal main's in every field but timings, memory and the
+  plan's path, 57 fields each and 51 for the run with no evaluation (`a3-report-fields-all.txt`; the
+  script's own print had skipped that run). None of the four writes a checkpoint, so the report's
+  checkpoint rows were not compared.
 - **Cost.** Evaluations per run are unchanged: the four reports, and 5 against 5 on the recorded
   SmolLM-135M arm.
-- **Control.** The review's stop/resume sweep (66 cuts, six decoder plans) and kill sweep (133 kill
-  points, nine gate settings): 0 discrepancies on CPU and Metal. Merged locally with #282 and #287:
-  86 engine tests pass, the kept copy of a call's last step equals the main checkpoint byte for byte,
-  and a two-leg run commits the uninterrupted run's model (same hash).
-- **What else moves.** The bytes of a call's last-step checkpoint, and patience; section 5 has both.
+- **Control.** Not run: A3 has not been repeated under a second seed or record order. The review's
+  stop/resume sweep (66 cuts, six decoder plans) and kill sweep (133 kill points, nine gate settings),
+  0 discrepancies on CPU and Metal, are its regression gate (`SUBPROJECT.md`, A3's row), not a control:
+  both read 0 discrepancies on 46fd26c too, since neither ends a leg on its step budget mid-horizon, the
+  path A3 changes. Their sources are in `scratch/S08a-engine/`, which is not committed. Merged locally
+  with #282, #287 and #288's first commit only (4d86cb6, in `local/ri-control` at 77cfb56): 86 engine
+  tests pass, which is 83 + 1 (#282) + 2, so the patience test was not in the merge (a merge with
+  ae6dd0e has 87). The kept copy of a call's last step equals the main checkpoint byte for byte, and a
+  two-leg run commits the uninterrupted run's model (same hash), but neither line tells A3 from its
+  absence: the two files are one state saved twice, and 46fd26c's binaries print the same legs and
+  hashes, because that run's best step (10) lies inside the second leg. In the merge only A3's two
+  witness tests discriminate. The kept step-6 file's own header does too (best step 6 and one payload
+  in the merge's file on disk; best step 4 and a best payload in 46fd26c's: `a3-kept-header.txt`), and
+  `a3-with-pr282-check.sh` now prints it; not re-run.
+- **What else moves.** The bytes of a call's last-step checkpoint (and with them the report's
+  `runtime.checkpoint_bytes`), and patience; section 5 has both.
 
 ### A4: parity measured on the written file (S12a-1, known since 2026-11-25)
 
@@ -174,17 +208,23 @@ roadmap line struck; neither is written for any item.
   `hf_parity(model_dir, smf_path)`. One sentence in `docs/usage.md`.
 - **Gate.** The witness is refused. On a file written right the file forward equals the array forward
   bit for bit. Four emission defects with the arrays right each move the logits more than five times
-  past the bound. Six tests fail with `export_model.py` reverted. Python 432 tests, 0 skips; ruff and
-  mypy clean.
-- **Control.** Two real models through their files: SmolLM-135M 6.39e-05 and Qwen2.5-0.5B 2.17e-04.
+  past the bound. Six tests fail with `export_model.py` reverted, as errors: the functions they call are
+  new, so the revert breaks them before any assertion (the red-on-main evidence is the witness above).
+  Python 432 tests, 0 skips; ruff and mypy clean.
+- **Control.** Not run in the design's sense (a second seed or order). Beyond the gate: two real models
+  through their files, SmolLM-135M 6.39e-05 and Qwen2.5-0.5B 2.17e-04.
   Four imported shapes reproduce `transformers` through their files. The file forward took about 9 s
   and 30 s of wall clock on battery, which is not a measurement.
 
 ## 4. The control for A1 (loop step 7)
 
 The 2026-12-18 sweep's three starts again, with `--lora-streams independent`, in a local merge of #282
-and #287 that was never pushed. The protocol was written before any run (`control-a1/PROTOCOL.md`); the
-result is `control-a1/RESULTS.md`.
+and #287 that was never pushed: `local/ri-control` at bdd1840 (#282's 001a9b7, #287's 4a650c9 and the
+local `lora_dynamics.py` commit). Three minutes after the control finished, A3's first commit was merged
+into that branch (77cfb56, 13:45:35) and its worktree's `build/` was rebuilt for the merge check, so
+`run_control.sh` now refuses any other HEAD than bdd1840 and builds before it runs; at 77cfb56 step R
+would stop at 11 of 12 kept files (section 5). The protocol was written before any run
+(`control-a1/PROTOCOL.md`); the result is `control-a1/RESULTS.md`.
 
 | Step | Result |
 |---|---|
@@ -208,7 +248,10 @@ What did move is the head's part of the update, not the layers'. The layers' ene
 both rules, in every start and objective. The head's energy falls from start 42 to 43 to 44 under all
 five recorded objectives (largest over smallest: 1.11 to 1.91); in the control it has no common order
 and spreads by 2 % under cross-entropy, 3 % at T = 1 and 25 % at T = 2 (`control-a1/RESULTS.md` has the
-table). Three starts against three: no cause is claimed for either pattern.
+table; energy there is a part's squared norm, not its share). The five objectives of a start begin from
+the same start matrices (all 211 A, the head's included, byte for byte), so a start's five rows are one
+draw seen five times, not five replications: three draws against three, and no cause is claimed for
+either pattern.
 
 ## 5. What the checks caught
 
@@ -225,10 +268,11 @@ table). Three starts against three: no cause is claimed for either pattern.
   default rule: on the real 211-adapter package every element would have been wrong. The fix is one
   argument; the file exists only on #282, so it is in neither pull request. #287 now says so.
 - **A3's invariant has two halves, and off the cadence they part.** A call that ends on a step the
-  evaluation cadence does not name scores a state the uninterrupted run never scores. Over ten cuts of
-  one run the two legs commit the uninterrupted run's state in all ten, and in four of the nine
-  off-cadence cuts that is worse than what the first leg had committed. The on-cadence case is fixed;
-  the other is decision E6.
+  evaluation cadence does not name scores a state the uninterrupted run never scores. Over nine distinct
+  (cadence, cut) cases of one training trajectory under four evaluation cadences (`offcadence.cc` lists
+  ten, two of them the same case: the checkpoint cadence does not enter), the two legs commit the
+  uninterrupted run's state in all nine, and in three of the eight off-cadence cases that is worse than
+  what the first leg had committed. The on-cadence case is fixed; the other is decision E6.
 - **A3 moved more than its first description said, and the advisor's check caught it.** Scoring the
   last step in the loop also makes it count toward patience, and changes the bytes of that step's
   checkpoint. On the recorded SmolLM-135M arm 11 of 12 kept files are the recorded bytes and the last
@@ -237,7 +281,8 @@ table). Three starts against three: no cause is claimed for either pattern.
   "reproduction first" rule compares kept files byte for byte and would fail on that last file. #288
   now says both and tests the patience half.
 - **"Hold A3 until #282 merges" was replaced by a test.** `git merge-tree` with a control showed a clean
-  merge, and a local three-way build ran both sets of tests together.
+  merge, and a local three-way build ran both sets of tests together, with #288's first commit only: the
+  patience test (ae6dd0e) has not run against #282's kept-checkpoint code.
 - **A7's rule was shaped by an existing test.** A zero-width constant that an existing test builds must
   still reach the output proof, so the rule is "declared size = payload = dims' bytes", not "dims
   positive".
@@ -287,9 +332,9 @@ change; the run above shows it survived at 46fd26c like the other three.
 
 ## 6. Where the items stand
 
-| Stage | Closed | Executed, waiting on a decision or a merge | Not started |
+| Stage | Closed | Merged 2026-12-23, open on a decision, a defect or step 6 | Not started |
 |---|---|---|---|
-| A validity | none | A7 (#285); A1 opt-in, control run (#287; default = E1); A3 on the cadence (#288; off it = E6); A4 (#289) | A2 (E2), A5, A6, A8 |
+| A validity | none | A7 (#285); A1 opt-in, control run (#287; default = E1; the report-less package, section 7); A3 on the cadence (#288; off it = E6); A4 (#289; three defects, section 7) | A2 (E2), A5, A6, A8 |
 | B guards | none | B1 and half of B2 (#286) | B2's two missing rules, B3, B4, B5, B6, B7 (E3), B8 |
 | C measurement | none | C1 (#284) | C2, C3, C4 |
 | D scale | none | none | D1 to D5 |
@@ -300,10 +345,27 @@ other and with PR #282. All but #287 merge cleanly with PR #283; #287 conflicts 
 
 ## 7. Not done
 
-- No item is closed: all six are draft pull requests, nothing is merged, and step 6 lacks its ledger
-  entry and roadmap line.
+- No item is closed: on 2026-12-22 all six were draft pull requests and nothing was merged (all six
+  merged on 2026-12-23), and step 6 lacks its ledger entry and roadmap line.
 - The six pull requests' diffs have had no independent code review. The advisor checked the plan and
   this record; the owner's code review covered this folder.
+- A second code review of this folder (2026-12-23, `/code-review max`, after all six pull requests had
+  merged) read the merged pull requests' code and found these defects. None is fixed:
+  - #289: `--hf-parity` withdraws an export only for a delta over the bound. A file its reader refuses
+    (an op it cannot run, an input nothing produced) or crashes on (a head count of 0, swapped
+    embedding operands) stays on disk beside its "not run" report.
+  - #289: it draws the vocabulary and sequence length from the file it certifies, so a truncated
+    embedding table or a wrong header `seq_len` passes.
+  - #289: its file forward keeps every activation live, so memory grows with depth (about 23 GB against
+    10-11 GB for Qwen2.5-1.5B at `--seq-len 1024`, arithmetic).
+  - #287: `package_streams` reads `sum` from a package that has no `report.json`.
+
+  Not a defect, noted for the owner beside E6: under #288 a call whose last evaluation spends the
+  patience reports no stop (it ended anyway), while its checkpoint carries the spent patience, so a
+  0-step resume of it reports `stopped_by_patience` and `--resume --steps 6` trains nothing. That is
+  what the uninterrupted run does: on the offcadence fixture with patience 3, an 18-step run stops at
+  step 12 on both engines, where main's resume trains on to step 14. Only the finishing call's own
+  report says nothing of the spent patience.
 - The control stands on three starts, one model and one corpus. It says the 2026-12-18 leads do not
   depend on the stream rule there; it says nothing about another model or objective.
 - Two fixes for PR #282's tools are known and unwritten as a pull request: the step-0 draw under the

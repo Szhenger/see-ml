@@ -18,6 +18,8 @@ parts relevant to your slice and hold the code to them.
   scratch programs under out/review-2026-12-21/scratch/<slice>/ and compile them standalone (clang++ -std=c++20 -I.
   for header-only pieces) or run python3 tools with outputs directed to that scratch dir, to REPRODUCE a
   suspected defect. Reproduction beats argument.
+  (Erratum, 2026-12-23: -std=c++20 cannot compile the tree's headers, which use std::expected; build.sh
+  uses -std=c++23. The line above is left as the reviewers received it.)
 - No timing measurements (the host is on battery). Performance review is algorithmic: complexity, redundant
   passes/copies, dispatch counts, memory traffic, false sharing, allocation in hot loops, missed vectorization.
 - Read every PRODUCT file in your slice IN FULL (lines are long; page through with offset/limit if needed).

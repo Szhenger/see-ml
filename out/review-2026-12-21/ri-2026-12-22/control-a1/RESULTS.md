@@ -2,6 +2,10 @@
 
 The protocol (`PROTOCOL.md`) was written before any run. Every acceptance line holds.
 
+The tree was `local/ri-control` at bdd1840 (PR #282 + PR #287 + the local `lora_dynamics` fix) for the
+whole run. At 13:45:35, after it, the branch moved to 77cfb56 (A3 merged; its last kept checkpoint is
+not the recorded arm's), so a rerun checks out bdd1840 first; `run_control.sh` refuses any other HEAD.
+
 | Step | Result |
 |---|---|
 | R, reproduction under the default rule | today's plan is the recorded plan byte for byte; 12 of 12 kept files of arm `t1` equal the recorded arm's |
@@ -25,8 +29,9 @@ No lead's mean moved by more than 0.017, and none came near its line.
 
 ## What else moved
 
-The head's part of the update, not the layers'. Energy is the share of the update's squared norm, per
-start (42, 43, 44):
+The head's part of the update, not the layers'. Energy is a part's squared norm, not its share: the
+head's is the update's squared norm times the head's share (`results.json`, each arm's `norm`² ×
+`head_share`), the layers' is `layers_norm`²; per start (42, 43, 44):
 
 | Objective | Head's energy, recorded | max ÷ min | Head's energy, control | max ÷ min | Layers' energy, recorded | Layers' energy, control |
 |---|---|---|---|---|---|---|
@@ -38,8 +43,10 @@ start (42, 43, 44):
 
 The layers' energy is the same under both rules, in every start and objective. The head's energy falls
 from start 42 to 43 to 44 under all five recorded objectives; in the control it has no common order,
-and its spread runs from 2 % (cross-entropy) to 25 % (T = 2). These are three starts against three and
-no cause is claimed for either pattern.
+and its spread runs from 2 % (cross-entropy) to 25 % (T = 2). The five objectives of a start begin from
+the same start matrices (all 211 A, the head's included, byte for byte), so a start's five rows are one
+draw seen five times, not five replications: three draws against three, and no cause is claimed for
+either pattern.
 
 ## What the control found in the tools
 

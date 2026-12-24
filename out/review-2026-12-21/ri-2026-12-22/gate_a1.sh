@@ -2,7 +2,9 @@
 # A1's own lines: the independent rule's plans and commits at 1, 3 and 8 threads (new digests, recorded).
 set -u
 B=$1; W=$2; PY=${PY:-/Users/szhenger/SeeAI/see-ai/.venv/bin/python}
-rm -rf "$W"; mkdir -p "$W"
+# The work dir is wiped, so only one an RI gate script made is (gate.sh says why).
+[ ! -e "$W" ] || [ -f "$W/.ri-gate-work" ] || { [ -d "$W" ] && [ -z "$(ls -A "$W")" ]; } || { echo "refusing to remove $W: it is not empty and has no .ri-gate-work, so no RI gate script made it; pass a new or empty directory (a work dir from before the marker: remove it yourself)" >&2; exit 1; }
+rm -rf "$W"; mkdir -p "$W"; : > "$W/.ri-gate-work"
 "$PY" tool/export_model.py --demo-decoder "$W/dec" > /dev/null || exit 1
 sha() { shasum -a 256 "$1" | cut -d' ' -f1; }
 X="$W/dec/decoder.smf"; XC="$W/dec/decoder_corpus.sds"; D="$W/digests.txt"; : > "$D"

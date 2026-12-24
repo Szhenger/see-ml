@@ -1,5 +1,8 @@
-"""Diffs each reviewer's Coverage table against the slice manifest it was given."""
+"""Diffs each reviewer's Coverage table against the slice manifest it was given. Runs from anywhere:
+slices/ and findings/ are read beside this file (from another folder it used to print a table of
+zeros and exit 0)."""
 import glob, os, re, itertools
+os.chdir(os.path.dirname(os.path.abspath(__file__)))
 def expand(s):
     m = re.search(r'\{([^{}]*)\}', s)
     if not m: return [s]
@@ -47,6 +50,8 @@ for sl in sorted(glob.glob('slices/S*.txt')):
     notfull = [f"{f} ({s})" for f, s in zip(prod, ps) if s != 'FULL']
     rows.append((name, len(prod), ps.count('FULL'), len(test), ts.count('FULL'), ts.count('PARTIAL'),
                  ts.count('NOT READ'), ts.count('UNLISTED'), notfull))
+if not rows:
+    raise SystemExit("coverage_diff.py: no slices/S*.txt beside this file")
 print("| Slice | Product files | read in full | Test files | full | partial | not read | unlisted |")
 print("|---|---:|---:|---:|---:|---:|---:|---:|")
 for r in rows: print(f"| {r[0]} | {r[1]} | {r[2]} | {r[3]} | {r[4]} | {r[5]} | {r[6]} | {r[7]} |")

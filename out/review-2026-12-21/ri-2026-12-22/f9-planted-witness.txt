@@ -1,0 +1,6 @@
+# Finding 9 of the 2026-12-23 review, shown on PR #289's exporter as merged (ea6d2ea): f9_plant.py runs the
+# script's own __main__ block with read_smf_graph wrapped so the written file's last op reads a value nothing
+# produced. Tiny Llama (D 32, H 4, Hkv 2, F 48, L 2, V 40), --seq-len 8 --hf-parity --no-tokenizer, 2026-12-24.
+planted: exit 2; the SMF left: yes; its report left: yes (the export's preliminary report: logits_parity_checked false)
+  export_model.py: --hf: /Users/szhenger/.claude/jobs/b121933a/tmp/f9/planted.smf: op 'mm_head' reads 'written_by_nothing', which nothing before it produced
+control (nothing planted, the same driver): exit 0; hf parity: max |Δ logits| = 2.15e-06

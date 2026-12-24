@@ -4,7 +4,8 @@ first committed here it was an earlier draft: its teeth test failed on the demo 
 document out."""
 def edit(path, old, new, count=1):
     s = open(path).read()
-    assert s.count(old) == count, (path, old[:70], s.count(old))
+    if s.count(old) != count:  # not an assert: `python -O` strips those, and the edit would be skipped
+        raise SystemExit(f"{path}: {old[:70]!r} occurs {s.count(old)} times, not {count}")
     open(path, 'w').write(s.replace(old, new))
 E = 'tool/export_model.py'
 

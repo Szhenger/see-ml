@@ -7,7 +7,8 @@ commit (the compile report names the rule; frontier_run.py reads it from the pac
 two of its C++ edits are not clang-formatted."""
 def edit(path, old, new, count=1):
     s = open(path).read()
-    assert s.count(old) == count, (path, old[:70], s.count(old))
+    if s.count(old) != count:  # not an assert: `python -O` strips those, and the edit would be skipped
+        raise SystemExit(f"{path}: {old[:70]!r} occurs {s.count(old)} times, not {count}")
     open(path, 'w').write(s.replace(old, new))
 
 # --- the spec ---------------------------------------------------------------------------------------

@@ -4,7 +4,14 @@
 > afterwards; `../COMPACTION-SUMMARY.md`, sections 3 to 7, is the record. What is wrong below:
 > B2 is half done, not done (its two missing load rules are not written); A3 and A4 were executed later
 > the same day (#288, #289) and are neither "not started" nor held until PR #282 merges; A1's rule is
-> also named in the compile report; and the red CI jobs were macOS runners and one Linux toolchain install.
+> also named in the compile report; the red CI jobs were macOS runners and one Linux toolchain install;
+> and B1/B2's "before" is S07's own measurement (M2 = the emit bound and alignment deleted together,
+> against all 34 suites; each `Disjoint()` site against five suites, and the 24 surviving sites
+> dropped together against 34, `../findings/S07-verifier-loader.md`),
+> which leaves out the separate emit-alignment mutant: it also survives at 46fd26c
+> (`b-mutation-gate-before-46fd26c.log`, 28 survivors). The "after" is not the same mutants:
+> `mutation_gate.py` splits M2 in two and runs each mutant against the one suite that owns its rule
+> (`../COMPACTION-SUMMARY.md`, section 3).
 
 Three things were put right before the first change, on the advisor's check of the plan.
 

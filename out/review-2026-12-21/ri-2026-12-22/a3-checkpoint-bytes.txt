@@ -1,0 +1,5 @@
+# The runner's runtime.checkpoint_bytes (the mean bytes per checkpoint), 46fd26c against PR #288 (ae6dd0e),
+# 2026-12-24. Demo decoder plan (--lora-rank 4 --lr 2e-2 const --steps 60); runner --seed 7 --val-frac 0.2
+# --steps 60 --eval-every 10 --checkpoint-every 10. The last step (60) is on both cadences and is the best.
+main: runtime.checkpoint_bytes 84624 | checkpoints 6 | best step 60 | committed 1402df537e41d634 | last checkpoint 112752 bytes
+a3  : runtime.checkpoint_bytes 75248 | checkpoints 6 | best step 60 | committed 1402df537e41d634 | last checkpoint 56496 bytes

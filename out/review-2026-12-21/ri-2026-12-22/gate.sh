@@ -4,7 +4,10 @@
 # Two runs of this script on trees that compile and train the same bits print the same file.
 set -u
 B=$1; W=$2; PY=${PY:-/Users/szhenger/SeeAI/see-ai/.venv/bin/python}
-rm -rf "$W"; mkdir -p "$W"
+# The work dir is wiped, so only one an RI gate script made is: with the two arguments swapped this
+# line would remove build/, tracked build.sh included.
+[ ! -e "$W" ] || [ -f "$W/.ri-gate-work" ] || { [ -d "$W" ] && [ -z "$(ls -A "$W")" ]; } || { echo "refusing to remove $W: it is not empty and has no .ri-gate-work, so no RI gate script made it; pass a new or empty directory (a work dir from before the marker: remove it yourself)" >&2; exit 1; }
+rm -rf "$W"; mkdir -p "$W"; : > "$W/.ri-gate-work"
 "$PY" tool/export_model.py --demo "$W/mlp" > /dev/null || exit 1
 "$PY" tool/export_model.py --demo-decoder "$W/dec" > /dev/null || exit 1
 sha() { shasum -a 256 "$1" | cut -d' ' -f1; }

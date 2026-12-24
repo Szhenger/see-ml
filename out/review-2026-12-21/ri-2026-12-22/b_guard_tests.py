@@ -2,7 +2,8 @@
 (46fd26c) and gives the two files of PR #286 (claude/ri-b-guard-tests), line for line."""
 def edit(path, old, new):
     s = open(path).read()
-    assert s.count(old) == 1, (path, old[:60], s.count(old))
+    if s.count(old) != 1:  # not an assert: `python -O` strips those, and the edit would be skipped
+        raise SystemExit(f"{path}: {old[:60]!r} occurs {s.count(old)} times, not once")
     open(path, 'w').write(s.replace(old, new))
 
 # --- B1: every written operand laid over another is refused -------------------------------------

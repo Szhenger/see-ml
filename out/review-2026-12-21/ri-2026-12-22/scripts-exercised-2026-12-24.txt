@@ -1,0 +1,12 @@
+# The scripts the 2026-12-23 code review changed, run from this folder (2026-12-24, review tree at 46fd26c).
+rebuild.sh RI_SUITES=seeml_engin_test: exit 1 (rebuild.sh: build.sh has no suite seeml_engin_test)
+rebuild.sh RI_SUITES=hash_test: exit 1 (rebuild.sh: hash_test is not a suite name (seeml_<basename>))
+rebuild.sh RI_SOURCES=build/sema.o: exit 1 (rebuild.sh: build.sh compiles no source build/sema.o)
+rebuild.sh RI_SOURCES=sema.cc: exit 1 (rebuild.sh: build.sh compiles no source sema.cc)
+rebuild.sh RI_SOURCES=compiler/frontend/topology/sema.cc RI_SUITES=seeml_parser_test: exit 0, build complete; seeml_parser_test 34 passed
+coverage_diff.py run from the repository root: exit 0; its 19 table rows are all in COVERAGE.md
+slice.py run from the repository root: exit 0, UNASSIGNED []; slices/ unchanged (git status empty)
+mutation_gate.py: b-mutation-gate-control-46fd26c.log
+gate_report.sh on an empty folder: exit 0, marker written, fields.txt equal to the 2026-12-22 run's
+gate_report.sh on a non-empty folder without the marker: exit 1, its file kept
+run_control.sh, a3-with-pr282-check.sh: not run (both run git in, and build, the ri-control tree); sh -n only

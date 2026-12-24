@@ -18,7 +18,7 @@ The defects cluster in three places, none of them the kernels:
 3. **Scale edges** — a single `write(2)` above 2 GiB, a best-state copy and hash at every checkpoint, six
    images of the trainable state at resume.
 
-Counts as the reviewers reported them: 0 HIGH, 27 MEDIUM, 91 LOW over 18 slices and the PR #282 diff,
+Counts as the reviewers reported them: 0 HIGH, 27 MEDIUM, 91 LOW over 17 slices and the PR #282 diff,
 plus one MEDIUM the baseline run itself produced. After my own check of every MEDIUM (below): one is
 downgraded to LOW, two are one root cause, one is already on the roadmap. Coverage, diffed mechanically
 against the manifests (`coverage_diff.py`, `COVERAGE.md`): 202 of 205 product files read in full; of 98
@@ -30,13 +30,16 @@ test and test-support files, 38 in full, 23 in part, 37 not read.
 2. Baseline: 34 C++ suites, 747 tests, 0 failures. Python tool tests under the project venv
    (CPython 3.14.7, NumPy 2.5.3, torch 2.14.0): 427 tests, 8 errors, all one defect (B-1). Under the
    system interpreter (no NumPy): 415 tests, 218 skipped, 7 errors, the same defect.
-3. `slice.py` assigns every tracked file to exactly one of 18 slices (`slices/*.txt`). Excluded and why:
-   `out/`, `docs/ledger/` (records), `docs/next-project/` (issue bodies), `test/fuzz/seeds/` (binary
-   seeds), READMEs and dot-files. `SPECIFICATION.md` and `docs/*.md` were the contract every slice was
-   held to.
-4. One independent reviewer per slice and one for the PR #282 diff, each given `BRIEF.md` only: no
-   earlier report, no memory, no commit messages. Product files read in full; test files sampled to answer
-   "what defect could these tests not fail on".
+3. `slice.py` assigns 312 of the 857 tracked files to 18 manifests (`slices/*.txt`: 17 slices and
+   `REF-docs`, the contract) and excludes 545. Excluded and why: `out/`, `docs/ledger/` (records, 21
+   experiment scripts among them), `docs/next-project/` (issue bodies), `test/fuzz/seeds/` (binary
+   seeds), READMEs, dot-files, `LICENSE`, `STYLE.md`, an empty root file `md`, and `pyproject.toml`,
+   `tool/requirements.txt` and `tool/requirements-pinned.txt` (the ruff/mypy configuration and the pinned
+   stack the gates use; not reviewed). `SPECIFICATION.md` and `docs/*.md` were the contract every slice
+   was held to.
+4. One independent reviewer for each of the 17 slices and one for the PR #282 diff, each given
+   `BRIEF.md` only: no earlier report, no memory, no commit messages. Product files read in full; test
+   files sampled to answer "what defect could these tests not fail on".
 5. I checked every MEDIUM at its cited lines and re-ran the reproductions named below.
 6. I searched the 77 files of the seven earlier review reports (2026-10-22 … 2026-12-08) for each
    MEDIUM, with a control pattern that must hit. Seven were known before and are still open; the rest
@@ -45,8 +48,9 @@ test and test-support files, 38 in full, 23 in part, 37 not read.
 
 Limits, stated once: the host ran on battery all day (38 % → 15 %), so nothing here is a timing; the
 first launch of the reviewers hit the account's usage limit before any had written a line, and the
-resumed passes for the twelve slices S01, S04–S06, S08b, S11–S14 and PR #282 were time-boxed to about a
-quarter of an hour each; test files are mostly sampled, not read (the coverage table says which).
+resumed passes for the eleven slices S01, S04–S06, S08b, S11, S12a, S12b, S13a, S13b, S14 and the PR
+#282 diff (twelve reviews) were time-boxed to about a quarter of an hour each; test files are mostly
+sampled, not read (the coverage table says which).
 
 ## What held (attacked, no finding)
 

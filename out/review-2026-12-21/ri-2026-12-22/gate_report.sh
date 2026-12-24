@@ -3,7 +3,9 @@
 # the evaluation loop could move. usage: gate_report.sh <build dir> <work dir>
 set -u
 B=$1; W=$2; PY=${PY:-/Users/szhenger/SeeAI/see-ai/.venv/bin/python}
-rm -rf "$W"; mkdir -p "$W"
+# The work dir is wiped, so only one an RI gate script made is (gate.sh says why).
+[ ! -e "$W" ] || [ -f "$W/.ri-gate-work" ] || { [ -d "$W" ] && [ -z "$(ls -A "$W")" ]; } || { echo "refusing to remove $W: it is not empty and has no .ri-gate-work, so no RI gate script made it; pass a new or empty directory (a work dir from before the marker: remove it yourself)" >&2; exit 1; }
+rm -rf "$W"; mkdir -p "$W"; : > "$W/.ri-gate-work"
 "$PY" tool/export_model.py --demo-decoder "$W/dec" > /dev/null || exit 1
 X="$W/dec/decoder.smf"; XC="$W/dec/decoder_corpus.sds"
 "$B/seeml-update-compile" --source "$X" --out "$W/pkg" --no-embed --data "$XC" --data-batch 16 --lora-rank 4 --lr 2e-2 --lr-schedule const --steps 60 > "$W/compile.log" 2>&1 || exit 1

@@ -6,6 +6,21 @@
 # The gate of an item is always a full build/build.sh, never this.
 set -e
 cd "$(dirname "$0")/../../.."  # the tree's root, from out/review-2026-12-21/ri-2026-12-22
+# A name build.sh does not have would rebuild nothing, silently, under "build complete", and the old
+# binary would then be run as the new one: refuse it. The generated script matches names exactly, so
+# these do too: a source is what a `compile` line or an Objective-C++/bench `-c` compiles (not an
+# object such as sema.o), a suite is seeml_<basename> of an entry in build.sh's suite list.
+for s in ${RI_SOURCES:-}; do
+  grep -qE "^ *compile $s |-c $s " build/build.sh || { echo "rebuild.sh: build.sh compiles no source $s" >&2; exit 1; }
+done
+for t in ${RI_SUITES:-}; do
+  case "$t" in
+    seeml_*/*|seeml_) echo "rebuild.sh: $t is not a suite name (seeml_<basename>)" >&2; exit 1 ;;
+    seeml_*) ;;
+    *) echo "rebuild.sh: $t is not a suite name (seeml_<basename>)" >&2; exit 1 ;;
+  esac
+  grep -qE "/${t#seeml_}( |;|$)" build/build.sh || { echo "rebuild.sh: build.sh has no suite $t" >&2; exit 1; }
+done
 awk '
   # The two Objective-C++ compiles are direct evals: keep the object unless its source is listed.
   /^  eval "\$CXX \$FLAGS -x objective-c\+\+ -fobjc-arc -c runtime\/executor\/metal_gemm\.mm/ {
