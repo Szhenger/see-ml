@@ -1406,6 +1406,10 @@ def hf_parity(model_dir: str, smf_path: str, batch: int = 2, seed: int = 0,
         raise ValueError(f"{smf_path} is not a token decoder: --hf-parity "
                          "feeds token ids to one embedding, sequence by "
                          "sequence")
+    if len(embed[0]["inputs"]) != _FILE_FORWARD_ARITY[OP_EMBEDDING]:
+        raise ValueError(f"{smf_path}: embedding '{embed[0]['name']}' reads "
+                         f"{len(embed[0]['inputs'])} values where its kind "
+                         f"reads {_FILE_FORWARD_ARITY[OP_EMBEDDING]}")
     try:  # transformers >= 5 spells the keyword `dtype`; older, `torch_dtype`
         model = AutoModelForCausalLM.from_pretrained(model_dir,
                                                      dtype=torch.float32)

@@ -943,13 +943,17 @@ class HfParityTest(unittest.TestCase):
         def short_header(g):
             g["seq_len"] = 8
 
+        def embedding_one_operand(g):
+            first(g, em.OP_EMBEDDING)["inputs"].pop()
+
         for change, says in (
                 (unproduced, "nothing before it produced"),
                 (no_heads, "into 0 heads"),
                 (swapped, "no constant table"),
                 (one_operand, "reads 1 values"),
                 (short_table, "32 rows; the checkpoint's vocabulary is 40"),
-                (short_header, "sequences of 8; the export asked for 16")):
+                (short_header, "sequences of 8; the export asked for 16"),
+                (embedding_one_operand, "reads 1 values where its kind reads 2")):
             export()
             with mock.patch.object(em, "read_smf_graph", planted(change)), \
                     self.assertRaises(ValueError) as refused:
