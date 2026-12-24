@@ -1272,57 +1272,94 @@ def smf_decoder_logits(path: str, tokens):
     env = dict(graph["tensors"])
     env[graph["input"]] = tok
     for op in graph["ops"]:
+        kind = op["kind"]
+        if kind not in _FILE_FORWARD_ARITY:
+            raise ValueError(f"{path}: op '{op['name']}' is of kind {kind}, "
+                             "which the decoder import does not write")
+        if len(op["inputs"]) != _FILE_FORWARD_ARITY[kind]:
+            raise ValueError(f"{path}: op '{op['name']}' reads "
+                             f"{len(op['inputs'])} values where its kind reads "
+                             f"{_FILE_FORWARD_ARITY[kind]}")
         for name in op["inputs"]:
             if name not in env:
                 raise ValueError(f"{path}: op '{op['name']}' reads '{name}', "
                                  "which nothing before it produced")
+        if kind == OP_EMBEDDING and (op["inputs"][0] != graph["input"] or
+                                     op["inputs"][1] not in graph["tensors"]):
+            raise ValueError(f"{path}: embedding '{op['name']}' must read the "
+                             "model's input and a constant table, not "
+                             f"{op['inputs']}")
+        width = env[op["inputs"][0]].shape[-1]
+        if kind in (OP_ROPE, OP_ATTENTION) and (op["attr0"] < 1 or
+                                                width % op["attr0"]):
+            raise ValueError(f"{path}: op '{op['name']}' splits a width of "
+                             f"{width} into {op['attr0']} heads")
         x = [env[name] for name in op["inputs"]]
-        kind = op["kind"]
-        if kind == OP_EMBEDDING:  # {tokens, table}
-            y = np.asarray(x[1], np.float32)[x[0]]
-        elif kind == OP_MATMUL:
-            y = x[0] @ x[1]
-        elif kind in (OP_ADDBIAS, OP_ADD):
-            y = x[0] + x[1]
-        elif kind == OP_SILU:
-            y = x[0] / (1.0 + np.exp(-x[0]))
-        elif kind == OP_MUL:
-            y = x[0] * x[1]
-        elif kind == OP_RMSNORM:  # {x, gain}
-            eps = f32_of(op["attr2"], DEFAULT_NORM_EPS)
-            rs = 1.0 / np.sqrt(np.mean(x[0].astype(np.float32) ** 2, axis=-1,
-                                       keepdims=True) + np.float32(eps))
-            y = (x[0] * rs * x[1]).astype(np.float32)
-        elif kind == OP_ROPE:
-            H = op["attr0"]
-            d = x[0].shape[-1] // H
-            cs, sn = rotation(d, f32_of(op["attr1"], DEFAULT_ROPE_BASE))
-            v = x[0].reshape(B, S, H, d)
-            a, b = v[..., 0::2], v[..., 1::2]
-            c_, s_ = cs[None, :, None, :], sn[None, :, None, :]
-            y = np.empty_like(v)
-            y[..., 0::2] = a * c_ - b * s_
-            y[..., 1::2] = a * s_ + b * c_
-            y = y.reshape(B, S, H * d)
-        elif kind == OP_ATTENTION:  # {q, k, v}, causal
-            H = op["attr0"]
-            d = x[0].shape[-1] // H
-            qh, kh, vh = (z.reshape(B, S, H, d).transpose(0, 2, 1, 3)
-                          for z in x)
-            scores = (qh @ kh.transpose(0, 1, 3, 2)) / np.float32(np.sqrt(d))
-            scores = np.where(mask, np.float32(-np.inf), scores)
-            scores = scores - scores.max(axis=-1, keepdims=True)
-            p = np.exp(scores)
-            p = p / p.sum(axis=-1, keepdims=True)
-            y = (p @ vh).transpose(0, 2, 1, 3).reshape(B, S, H * d)
-        else:
-            raise ValueError(f"{path}: op '{op['name']}' is of kind {kind}, "
-                             "which the decoder import does not write")
-        env[op["output"]] = y
+        try:
+            env[op["output"]] = _file_forward_op(np, op, x, B, S, mask,
+                                                 rotation, f32_of)
+        except (IndexError, KeyError, TypeError, ValueError,
+                ZeroDivisionError) as e:
+            # Whatever else a malformed graph does to the arithmetic is a
+            # refusal too, never a traceback: --hf-parity withdraws an export
+            # whose file it cannot run.
+            raise ValueError(f"{path}: op '{op['name']}' (kind {kind}) cannot "
+                             f"run: {type(e).__name__}: {e}") from e
     if graph["output"] not in env:
         raise ValueError(f"{path}: no op produces the output "
                          f"'{graph['output']}'")
     return np.asarray(env[graph["output"]]).astype(np.float32)
+
+
+
+# The kinds the file forward runs, and how many values each reads.
+_FILE_FORWARD_ARITY = {OP_EMBEDDING: 2, OP_MATMUL: 2, OP_ADDBIAS: 2, OP_ADD: 2,
+                       OP_SILU: 1, OP_MUL: 2, OP_RMSNORM: 2, OP_ROPE: 1,
+                       OP_ATTENTION: 3}
+
+
+def _file_forward_op(np, op, x, B, S, mask, rotation, f32_of):
+    """One op of smf_decoder_logits in reference_decoder_logits' arithmetic.
+    Its kind, its operand count and its heads are checked by then."""
+    kind = op["kind"]
+    if kind == OP_EMBEDDING:  # {tokens, table}
+        y = np.asarray(x[1], np.float32)[x[0]]
+    elif kind == OP_MATMUL:
+        y = x[0] @ x[1]
+    elif kind in (OP_ADDBIAS, OP_ADD):
+        y = x[0] + x[1]
+    elif kind == OP_SILU:
+        y = x[0] / (1.0 + np.exp(-x[0]))
+    elif kind == OP_MUL:
+        y = x[0] * x[1]
+    elif kind == OP_RMSNORM:  # {x, gain}
+        eps = f32_of(op["attr2"], DEFAULT_NORM_EPS)
+        rs = 1.0 / np.sqrt(np.mean(x[0].astype(np.float32) ** 2, axis=-1,
+                                   keepdims=True) + np.float32(eps))
+        y = (x[0] * rs * x[1]).astype(np.float32)
+    elif kind == OP_ROPE:
+        H = op["attr0"]
+        d = x[0].shape[-1] // H
+        cs, sn = rotation(d, f32_of(op["attr1"], DEFAULT_ROPE_BASE))
+        v = x[0].reshape(B, S, H, d)
+        a, b = v[..., 0::2], v[..., 1::2]
+        c_, s_ = cs[None, :, None, :], sn[None, :, None, :]
+        y = np.empty_like(v)
+        y[..., 0::2] = a * c_ - b * s_
+        y[..., 1::2] = a * s_ + b * c_
+        y = y.reshape(B, S, H * d)
+    elif kind == OP_ATTENTION:  # {q, k, v}, causal
+        H = op["attr0"]
+        d = x[0].shape[-1] // H
+        qh, kh, vh = (z.reshape(B, S, H, d).transpose(0, 2, 1, 3)
+                      for z in x)
+        scores = (qh @ kh.transpose(0, 1, 3, 2)) / np.float32(np.sqrt(d))
+        scores = np.where(mask, np.float32(-np.inf), scores)
+        scores = scores - scores.max(axis=-1, keepdims=True)
+        p = np.exp(scores)
+        p = p / p.sum(axis=-1, keepdims=True)
+        y = (p @ vh).transpose(0, 2, 1, 3).reshape(B, S, H * d)
+    return y
 
 
 # What --hf-parity accepts: max |Δ logits| within this fraction of
@@ -1346,7 +1383,8 @@ def hf_parity_problem(delta: float, scale: float):
             f"({HF_PARITY_RTOL:g} × (1 + max |logits| {scale:.3g}))")
 
 
-def hf_parity(model_dir: str, smf_path: str, batch: int = 2, seed: int = 0):
+def hf_parity(model_dir: str, smf_path: str, batch: int = 2, seed: int = 0,
+              seq_len=None):
     """(max |Δ logits|, max |logits|) between the forward of the SMF file
     the export wrote — its own op list, read back from its bytes
     (smf_decoder_logits) — and `transformers`' forward of the checkpoint,
@@ -1368,9 +1406,10 @@ def hf_parity(model_dir: str, smf_path: str, batch: int = 2, seed: int = 0):
         raise ValueError(f"{smf_path} is not a token decoder: --hf-parity "
                          "feeds token ids to one embedding, sequence by "
                          "sequence")
-    vocab = graph["tensors"][embed[0]["inputs"][1]].shape[0]
-    rng = np.random.default_rng(seed)
-    tokens = rng.integers(0, vocab, (batch, graph["seq_len"]), dtype=np.int64)
+    if len(embed[0]["inputs"]) != _FILE_FORWARD_ARITY[OP_EMBEDDING]:
+        raise ValueError(f"{smf_path}: embedding '{embed[0]['name']}' reads "
+                         f"{len(embed[0]['inputs'])} values where its kind "
+                         f"reads {_FILE_FORWARD_ARITY[OP_EMBEDDING]}")
     try:  # transformers >= 5 spells the keyword `dtype`; older, `torch_dtype`
         model = AutoModelForCausalLM.from_pretrained(model_dir,
                                                      dtype=torch.float32)
@@ -1378,10 +1417,48 @@ def hf_parity(model_dir: str, smf_path: str, batch: int = 2, seed: int = 0):
         model = AutoModelForCausalLM.from_pretrained(model_dir,
                                                      torch_dtype=torch.float32)
     model.eval()
+    # The conditions come from the checkpoint and the export's request, not
+    # from the file being certified: drawn from the file's own table and
+    # header, a table written short or a sequence length written wrong was
+    # never fed what it could not hold (review 2026-12-23).
+    vocab = int(model.config.vocab_size)
+    table = graph["tensors"].get(embed[0]["inputs"][1])
+    if table is None or table.shape[0] != vocab:
+        rows = "no constant table" if table is None else f"{table.shape[0]} rows"
+        raise ValueError(f"{smf_path}: its embedding has {rows}; the "
+                         f"checkpoint's vocabulary is {vocab}")
+    if seq_len is not None and graph["seq_len"] != seq_len:
+        raise ValueError(f"{smf_path} declares sequences of "
+                         f"{graph['seq_len']}; the export asked for {seq_len}")
+    rng = np.random.default_rng(seed)
+    tokens = rng.integers(0, vocab, (batch, seq_len or graph["seq_len"]),
+                          dtype=np.int64)
     with torch.no_grad():
         want = model(torch.from_numpy(tokens)).logits.float().numpy()
     got = smf_decoder_logits(smf_path, tokens)
     return float(np.max(np.abs(got - want))), float(np.max(np.abs(want)))
+
+
+def hf_parity_or_withdraw(model_dir: str, smf_path: str, seq_len=None):
+    """--hf-parity as an export applies it to the file it wrote: hf_parity's
+    (max |Δ logits|, max |logits|) when that is parity. Otherwise the export
+    is withdrawn and ValueError raised, both when the delta is past the
+    bound and when the file cannot be run or disagrees with the checkpoint
+    or the export's sequence length (hf_parity's ValueError). Until
+    2026-12-24 the second case exited 2, or raised a traceback, and left the
+    file and the export's preliminary report (no parity checked) standing.
+    A missing torch or transformers (RuntimeError) withdraws nothing: no
+    proof was attempted, as with --tokenizer-parity's missing tool."""
+    try:
+        delta, scale = hf_parity(model_dir, smf_path, seq_len=seq_len)
+    except ValueError as e:
+        withdraw_export(smf_path)
+        raise ValueError(f"{e}; the export is withdrawn") from e
+    why = hf_parity_problem(delta, scale)
+    if why:
+        withdraw_export(smf_path)
+        raise ValueError(f"{why}; the export is withdrawn")
+    return delta, scale
 
 
 def export_text_corpus(model_dir: str, text_path: str, out_path: str,
@@ -1984,11 +2061,8 @@ if __name__ == "__main__":
                                    conv["vocab"],
                                    tokenizer_section=conv["tokenizer_section"])
             if args.hf_parity:
-                delta, scale = hf_parity(args.hf[0], args.hf[1])
-                why = hf_parity_problem(delta, scale)
-                if why:
-                    withdraw_export(args.hf[1])
-                    raise ValueError(f"{why}; the export is withdrawn")
+                delta, scale = hf_parity_or_withdraw(args.hf[0], args.hf[1],
+                                                     seq_len=args.seq_len)
                 logits_delta = delta
                 print(f"hf parity: max |Δ logits| = {delta:.3g} "
                       f"(max |logits| {scale:.3g}), the written file's "

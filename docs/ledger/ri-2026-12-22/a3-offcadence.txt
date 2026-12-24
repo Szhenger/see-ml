@@ -1,0 +1,11 @@
+eval 4 ckpt 3 cut  6 (off cadence): whole best  8 0.827674508 | leg 1 best  6 0.826422691 | leg 2 best  8 0.827674508 | two legs commit the whole run; leg 2 commits WORSE than leg 1
+eval 4 ckpt 3 cut  9 (off cadence): whole best  8 0.827674508 | leg 1 best  8 0.827674508 | leg 2 best  8 0.827674508 | two legs commit the whole run; leg 2 commits no worse than leg 1
+eval 4 ckpt 2 cut  6 (off cadence): whole best  8 0.827674508 | leg 1 best  6 0.826422691 | leg 2 best  8 0.827674508 | two legs commit the whole run; leg 2 commits WORSE than leg 1
+eval 4 ckpt 2 cut 10 (off cadence): whole best  8 0.827674508 | leg 1 best  8 0.827674508 | leg 2 best  8 0.827674508 | two legs commit the whole run; leg 2 commits no worse than leg 1
+eval 5 ckpt 2 cut  6 (off cadence): whole best  5 0.835132182 | leg 1 best  6 0.826422691 | leg 2 best  5 0.835132182 | two legs commit the whole run; leg 2 commits WORSE than leg 1
+eval 5 ckpt 2 cut  8 (off cadence): whole best  5 0.835132182 | leg 1 best  8 0.827674508 | leg 2 best  5 0.835132182 | two legs commit the whole run; leg 2 commits WORSE than leg 1
+eval 3 ckpt 2 cut  4 (off cadence): whole best  6 0.826422691 | leg 1 best  4 0.849565864 | leg 2 best  6 0.826422691 | two legs commit the whole run; leg 2 commits no worse than leg 1
+eval 3 ckpt 2 cut  8 (off cadence): whole best  6 0.826422691 | leg 1 best  6 0.826422691 | leg 2 best  6 0.826422691 | two legs commit the whole run; leg 2 commits no worse than leg 1
+eval 3 ckpt 2 cut 10 (off cadence): whole best  6 0.826422691 | leg 1 best  6 0.826422691 | leg 2 best  6 0.826422691 | two legs commit the whole run; leg 2 commits no worse than leg 1
+eval 2 ckpt 2 cut  6 (on  cadence): whole best  6 0.826422691 | leg 1 best  6 0.826422691 | leg 2 best  6 0.826422691 | two legs commit the whole run; leg 2 commits no worse than leg 1
+off-cadence cuts where the two legs match the whole run AND commit worse than leg 1: 4

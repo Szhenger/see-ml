@@ -1,0 +1,8 @@
+  FAILURE at test/runtime/dispatcher/update_engine_test.cc:3026
+    expected: rest.steps == 0u
+      lhs = 1
+      rhs = 0
+  FAILURE at test/runtime/dispatcher/update_engine_test.cc:3028
+    expected: resumed.step() == whole.steps
+      lhs = 11
+      rhs = 10

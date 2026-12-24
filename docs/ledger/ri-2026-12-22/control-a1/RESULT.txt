@@ -1,0 +1,7 @@
+started 13:04:11
+R: the plan is the recorded plan, byte for byte
+R: reproduction holds: kept files equal 12, different 0
+S: 18 arm reports
+D: the second run of t1 wrote the same files: kept files equal 12, different 0
+A: analyze.py exit 0
+finished 13:42:54

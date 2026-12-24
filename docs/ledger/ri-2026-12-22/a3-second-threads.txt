@@ -1,0 +1,5 @@
+# PR #288's engine suite at its second commit (ae6dd0e; ri-exec build of 2026-12-22 15:20), at 1, 3 and 8
+# threads, 2026-12-24. The patience test is ALegEndingOnTheEvaluationThatSpendsThePatienceLeavesItSpent.
+threads 1: rc=0 [  PASSED  ] 86 test(s) | patience test: OK
+threads 3: rc=0 [  PASSED  ] 86 test(s) | patience test: OK
+threads 8: rc=0 [  PASSED  ] 86 test(s) | patience test: OK

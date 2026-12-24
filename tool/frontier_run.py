@@ -326,14 +326,44 @@ def seeml_stream_key(seed, index, streams="sum"):
 def package_streams(package):
     """The stream rule a compiled package names: its report's
     screens.analysis.lora_streams, written only when the plan was compiled
-    with --lora-streams independent; `sum` otherwise (every earlier plan)."""
+    with --lora-streams independent; `sum` when the report names none (every
+    earlier plan). None when the package cannot say: it has no report.json
+    (compiled without --report; the plan carries the rule only inside its
+    recipe hash), or one that does not parse, or names a rule this tool does
+    not know. Until 2026-12-24 all three answered `sum`, and a twin then drew
+    an independent package's start values under the other rule."""
     try:
         with open(os.path.join(package, "report.json"), encoding="utf-8") as f:
             named = json.load(f).get("screens", {}).get("analysis", {}).get(
-                "lora_streams")
+                "lora_streams", "sum")
     except (OSError, ValueError, AttributeError):
+        return None
+    return named if named in ("sum", "independent") else None
+
+
+def twin_streams(package, streams, draws_seeml):
+    """The rule a run of this tool keys SeeML's adapter start values by: the
+    --lora-streams given; else the one the package's report names; else,
+    with no package, the compiler's default (sum). A package that cannot
+    name its rule (package_streams is None) is refused when the run draws
+    SeeML's start values (`draws_seeml`: --lora-init seeml, a SeeML
+    checkpoint): a guess would draw every start value of the other rule's
+    package wrong. A run that draws none is keyed by sum, which it never
+    uses."""
+    if streams is not None:
+        return streams
+    if not package:
         return "sum"
-    return named if named in ("sum", "independent") else "sum"
+    named = package_streams(package)
+    if named is not None:
+        return named
+    if draws_seeml:
+        raise SystemExit(
+            f"frontier_run: {package} cannot name the --lora-streams rule its "
+            "start values were drawn by (no readable report.json naming it: "
+            f"compile with --report {os.path.join(package, 'report.json')}); "
+            "pass --lora-streams sum or independent")
+    return "sum"
 
 
 def seeml_lora_a(np, seed, index, k, r, streams="sum"):
@@ -383,8 +413,6 @@ def read_seeml_adapters(np, package, checkpoint, lora_seed, lora_streams=None):
         sys.path.insert(0, here)
     import frontier_exec as fe
     from seeml import formats
-    if lora_streams is None:
-        lora_streams = package_streams(package)
 
     def refuse(why):
         raise SystemExit(f"frontier_run: {checkpoint}: {why}")
@@ -396,6 +424,7 @@ def read_seeml_adapters(np, package, checkpoint, lora_seed, lora_streams=None):
                          f"{report}")
     with open(report, encoding="utf-8") as f:
         adapters = json.load(f)["adapters"]
+    lora_streams = twin_streams(package, lora_streams, True)
     with open(os.path.join(package, "update_plan.seeu"), "rb") as f:
         plan = fe.Plan(f.read(), os.path.join(package, "update_plan.seeu"))
     start = plan.blob[plan.persist_init_offset:
@@ -912,9 +941,9 @@ def cmd_torch(args):
     import torch.nn.functional as F
     from transformers import AutoModelForCausalLM
 
-    if args.lora_streams is None:  # the package's own rule, when there is one
-        args.lora_streams = (package_streams(args.seeml_package)
-                             if args.seeml_package else "sum")
+    args.lora_streams = twin_streams(
+        args.seeml_package, args.lora_streams,
+        args.lora_init == "seeml" or bool(args.seeml_checkpoint))
 
     class LoRALinear(nn.Module):
         def __init__(self, base, r, scale, gen, index=None, name="", head_dim=0):
@@ -1715,15 +1744,16 @@ def build_parser():
                    help="steps left out of the median step time")
     t.add_argument("--threads", type=int, default=None,
                    help="default: $SEEML_THREADS, else every core")
-    t.add_argument("--lora-seed", type=int, default=42)
+    t.add_argument("--lora-seed", type=int, default=42,
+                   help="the compiler's --lora-seed, for --lora-init seeml and "
+                        "--seeml-checkpoint")
     t.add_argument("--lora-streams", default=None, choices=("sum", "independent"),
                    help="the package's seeml-update-compile --lora-streams: how "
                         "--lora-init seeml and --seeml-checkpoint key each "
                         "adapter's start values (default: the rule "
-                        "--seeml-package's report names, else sum)")
-    t.add_argument("--lora-seed", type=int, default=42,
-                   help="the compiler's --lora-seed, for --lora-init seeml and "
-                        "--seeml-checkpoint")
+                        "--seeml-package's report names; with no package, sum; "
+                        "a package with no report naming it is refused "
+                        "when this run draws SeeML's start values)")
     t.add_argument("--expand-kv-heads", action="store_true",
                    help="repeat grouped key/value heads to full multi-head "
                         "before the adapters attach, as SeeML's importer does: "
@@ -1853,10 +1883,6 @@ def build_parser():
     g.add_argument("--lora-streams", default=None, choices=("sum", "independent"),
                    help="the package's seeml-update-compile --lora-streams "
                         "(default: the rule the package's report names)")
-    g.add_argument("--prompt", required=True)
-    g.add_argument("--max-new-tokens", type=int, default=32)
-    g.add_argument("--device", default="cpu", choices=["cpu", "mps"])
-    g.add_argument("--dtype", default="f32", choices=["f32", "f64"])
     g.add_argument("--prompt", required=True, help="the text to continue")
     g.add_argument("--max-new-tokens", type=int, default=32,
                    help="the most tokens to add; fewer at an end token")

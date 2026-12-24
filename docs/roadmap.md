@@ -40,6 +40,15 @@ change that breaks one is a bug even if every test passes.
   device binary runs only the relaxed plan it was built for. Nothing is
   keyed: this guards against accident, not an adversary
   ([formats.md](formats.md)).
+- **A fix starts from its witness.** A test that is red on main because of
+  the defect, green with the change, and red again when the change is
+  reverted; for a guard rule, a mutant that only the new test kills. A check
+  main also passes is a regression gate, not evidence. The loop that applies
+  this rule, its gates and its record are in
+  [ledger/ri-2026-12-22](ledger/ri-2026-12-22/README.md).
+- **A merge waits for its own run.** A pull request merges after CI has
+  finished green on its last commit, a commit that merges main into the
+  branch included: a conflict's resolution is new code.
 
 ## Where the time goes
 
@@ -154,6 +163,50 @@ form; one conversation per window is the first.
   number was taken on battery in Low Power Mode: re-take the rows on AC
   power. Give `seeml-plan-probe` a fused mode, so its profile describes the
   package that ships.
+
+### The 2026-12-21 review's open items
+
+The review's subproject
+([ledger/ri-2026-12-22/SUBPROJECT.md](ledger/ri-2026-12-22/SUBPROJECT.md))
+gives each item a close condition. Six went through its loop and merged: C1,
+A7, B1 with half of B2, A1 as an opt-in rule, A3 on the evaluation cadence,
+and A4. None is closed yet: what each still lacks against its close condition
+is in the ledger entry's table
+([ledger/ri-2026-12-22](ledger/ri-2026-12-22/README.md)). Next, in its
+order:
+
+- **The stream-rule default (E1).** `--lora-streams independent` gives each
+  (seed, adapter) pair its own stream, and the 2026-12-18 leads hold under
+  it (n = 3 starts). A flip also has to move:
+  - the tools' default with no package (`twin_streams`);
+  - the `streams="sum"` defaults of `seeml_stream_key` and `seeml_lora_a`;
+  - the recipe comment that calls the line "off the default".
+
+  And a recipe file without a `lora_streams` line must still read as `sum`,
+  or every stored recipe compiles to another plan.
+- **Four more decisions:**
+  - E2: accumulation under a mask, either the exact effective-batch mean or
+    the mean of means with the claim narrowed;
+  - E3: the certificate's any-order bound enters the verdict, or the
+    schedule-independence claim is withdrawn;
+  - E4: a durable replace keeps the destination's mode, or 0644 is
+    documented;
+  - E6: a call that ends between evaluations either keeps "a continued run
+    commits what the uninterrupted run commits", or carries the first call's
+    closing score.
+- **The file forward's memory.** `--hf-parity`'s forward of the written file
+  keeps every activation live, so its memory grows with depth. A counter
+  first, then the fix.
+- **A5, one state per row.** In `tool/lora_arms.py`, a row's numbers describe
+  one state, and a pre-registered line holds only on finite numbers.
+- **A6, the harness checks what its rules say.** A reused row is this job's
+  and says so; the expected adapter count follows the row's own k/v shape;
+  rows that differ in learning rate, weight decay or step count are flagged
+  (the frontier-parity loose end below).
+- **B2's two missing load rules,** after a check against plans of older
+  versions; then B3 to B8, C2 to C4 and D1 to D5 as the subproject lists them.
+- **The controls of A3 and A4.** Also the roughly ninety LOW findings, which
+  are on the review's branch.
 
 ### Loose ends from the review's fixes
 

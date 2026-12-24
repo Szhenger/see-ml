@@ -358,7 +358,12 @@ synthesized `dec_wide`. It is hosted because the repository is public, and
 a self-hosted runner would run whatever a fork's pull request brings. It
 runs on a dispatch with the `frontier` input, and nightly while the
 repository variable `SEEML_FRONTIER_NIGHTLY` is `true` — a trend, never a
-gate, since a VM's absolute numbers are not a developer machine's.
+gate, since a VM's absolute numbers are not a developer machine's. With the
+variable unset nothing in the nightly runs `tool/frontier_run.py`: its
+command line is held by `ci.yml`'s Python suites (`frontier_run_test.py`),
+on each pull request and on main after each merge, so a merge that lands
+before its pull request's run finishes shows a break only in main's own
+run, after the fact.
 
 A nightly failure has no pull request attached: **main itself** regressed.
 Treat it with red-PR severity.
@@ -394,6 +399,11 @@ hypothetical ones. You want both.
    deterministic, so a rerun that changes their verdict is a determinism
    bug; file it. The fuzzer is the exception: libFuzzer runs unseeded, so
    a red fuzz job that a rerun turns green still found a real input.
+5. **A job that ran no step has no verdict.** On the hosted macOS
+   runners a job sometimes ends `cancelled` after about fifteen minutes
+   with no step run. Its log shows no step, so re-running it alone is not
+   a retry. A job that ran even one step is read before anything is
+   re-run.
 
 ---
 

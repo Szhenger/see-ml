@@ -1,0 +1,5 @@
+# The two real models of #289's gate, through #291's exporter (5a3a8d4) with #289's settings, 2026-12-24 (battery;
+# the seconds are wall clock, not a measurement). The model files were removed after; logs and reports kept here.
+SmolLM-135M --seq-len 128 --hf-parity (tokenizer section): exit 0; hf parity: max |Δ logits| = 6.39e-05 (max |logits| 23.3), the written file's graph vs transformers; report: {"schema":1,"smf_hash":"4448e52d513b5011","tokenizer_hash":"bc20bbcbeb260e1f","tokenizer_parity_checked":false,"tokenizer_parity_ids":0,"logits_parity_checked":true,"logits_parity_max_delta":6.3896179
+Qwen2.5-0.5B --seq-len 64 --hf-parity --no-tokenizer: exit 0; hf parity: max |Δ logits| = 0.000217 (max |logits| 22.1), the written file's graph vs transformers; report: {"schema":1,"smf_hash":"9f5954fcc6849c18","tokenizer_hash":"0000000000000000","tokenizer_parity_checked":false,"tokenizer_parity_ids":0,"logits_parity_checked":true,"logits_parity_max_delta":0.0002169
+#289's gate gave 6.39e-05 (max 23.3) and 2.17e-04 (max 22.1): the same.

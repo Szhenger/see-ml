@@ -143,6 +143,15 @@ class Run:
         if not self.sites:
             raise DynamicsError(f"{package}: no adapted weight's name "
                                 f"contains any of {', '.join(targets)}")
+        # The rule the compiler drew the start values by, as the package's
+        # report names it (`sum` when it names none). Step 0 used to be
+        # drawn under `sum` whatever the package said, so an independent-
+        # stream run's start, and every number measured from it, was
+        # another run's (review of the RI record, 2026-12-22).
+        self.streams = frontier_run.package_streams(package)
+        if self.streams is None:
+            raise DynamicsError(f"{package}: its report names a stream rule "
+                                "this tool does not know")
         self.files = kept_steps(checkpoint)
         self.steps = list(self.files)
         # The runner refuses to keep a fresh run's checkpoints among an
@@ -160,12 +169,13 @@ class Run:
         draw for every A, and B zero."""
         np = self.np
         if step == 0:
-            return [(frontier_run.seeml_lora_a(np, self.lora_seed, i, s["k"],
-                                               s["rank"]).astype(np.float64),
+            return [(frontier_run.seeml_lora_a(
+                        np, self.lora_seed, i, s["k"], s["rank"],
+                        self.streams).astype(np.float64),
                      np.zeros((s["rank"], s["m"])))
                     for i, s in self.sites.items()]
         at, pairs = frontier_run.read_seeml_adapters(
-            np, self.package, self.files[step], self.lora_seed)
+            np, self.package, self.files[step], self.lora_seed, self.streams)
         if at != step:
             raise DynamicsError(f"{self.files[step]} holds step {at}")
         verify_payload(np, self.files[step])

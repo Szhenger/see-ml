@@ -659,6 +659,37 @@ and 98 % of their gains. A norm or a cosine over every adapter is mostly about
 that tail: read the layers and the head apart (`lora_dynamics.py --targets
 .w`).
 
+## LoRA dynamics: the leads under independent starts (2026-12-22)
+
+Raw records: [`docs/ledger/ri-2026-12-22/control-a1/`](ledger/ri-2026-12-22/control-a1/RESULTS.md).
+The 2026-12-18 round ([its protocol and leads](ledger/lora-dynamics-2026-12-18/README.md)) drew its
+three starts under the default `--lora-streams sum`, where seed 43's start matrices are seed 42's moved
+one adapter along. Its 18 arms ran again with `--lora-streams independent` and nothing else changed;
+the protocol was written before the first run.
+
+| Lead | Quantity (its line) | `sum` (12-18) | `independent` |
+|---|---|---|---|
+| L1 | layers' cosine across starts (at most 0.5) | 0.1247 [0.1235, 0.1257] | 0.1254 [0.1232, 0.1267] |
+| L1 | layers' cosine, two record orders (at least 0.8) | 0.9179 [0.9163, 0.9201] | 0.9172 [0.9168, 0.9179] |
+| L2 | gap, layers minus the head's named columns (at least 0.3) | 0.6335 [0.6228, 0.6406] | 0.6213 [0.6175, 0.6263] |
+| L3 | never-named share under cross-entropy (at least 0.5) | 0.7854 [0.7472, 0.8146] | 0.8024 [0.8002, 0.8051] |
+
+**The leads hold.** No mean moved by more than 0.017, and none came near its line. That is n = 3
+starts, one run an arm, on one model (SmolLM-135M) and one corpus; it says the 12-18 leads do not
+depend on the stream rule there, and nothing about another model or objective.
+
+**What moved is the head's part, not the layers'.** The layers' energy, a part's squared norm, is the
+same under both rules in every start and objective. The head's falls from start 42 to 43 to 44 under
+all five recorded objectives, by a factor of 1.11 to 1.91; under independent starts it keeps no common
+order and spreads by 2 % under cross-entropy, 3 % at T = 1 and 25 % at T = 2. A start's five objectives
+begin from the same start matrices, byte for byte, so its five rows are one draw seen five times:
+three draws against three, and no cause is claimed for either pattern.
+
+**Before it was believed.** Under the default rule today's binary gave the recorded plan byte for byte
+and 12 of the arm's 12 kept files; a second run of one arm wrote the same files; and every arm, old and
+new, committed its last kept step. The control also found that `tool/lora_dynamics.py` drew step 0's
+start under the default rule whatever the package said; it now reads the package's rule.
+
 ## History
 
 Every earlier measurement — the first GEMM and GPU rows, the frontier rows

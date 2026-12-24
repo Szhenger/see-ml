@@ -1,0 +1,14 @@
+# The start matrices of each start's five objective plans, both A1 sweeps (2026-12-24). For each plan the
+# first bytes of the persistent start image that hold the 211 adapters (A then B each, grafting order;
+# tool/frontier_run.py read_seeml_adapters' layout) are hashed; the adapter list (weight, k, m, rank) is
+# compared too. Groups: start 42 = p_ce p_t0.1 p_t0.5 p_t1 p_t2; start 43 = p_s43_ce p_s43_t0.1
+# p_s43_t0.5 p_t1_init43 p_s43_t2; start 44 = p_s44_ce p_s44_t0.1 p_s44_t0.5 p_s44_t1 p_s44_t2.
+control (independent)  seed 42: 211 adapters; the five plans' A and B bytes IDENTICAL (e16b220d0209bfdb)
+control (independent)  seed 43: 211 adapters; the five plans' A and B bytes IDENTICAL (6092f3bbb6a42773)
+control (independent)  seed 44: 211 adapters; the five plans' A and B bytes IDENTICAL (2eae7ffabd94a76b)
+recorded (sum)         seed 42: 211 adapters; the five plans' A and B bytes IDENTICAL (c7edfdcdd534e27d)
+recorded (sum)         seed 43: 211 adapters; the five plans' A and B bytes IDENTICAL (dec157c1ab6f3213)
+recorded (sum)         seed 44: 211 adapters; the five plans' A and B bytes IDENTICAL (a5332da17e984fd8)
+seed 42, 43, 44: the control's start differs from the recorded start
+three starts distinct within each sweep: True
+# So a start's five objective rows are one draw seen five times: three draws against three.

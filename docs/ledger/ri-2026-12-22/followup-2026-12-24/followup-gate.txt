@@ -1,0 +1,45 @@
+# The follow-up branch's gate (claude/ri-followups at 547e0f9, on #290's 056d7a2), 2026-12-24.
+full build: exit=0
+seeml_architecture_test rc=0 passed=11
+seeml_batch_pipeline_test rc=0 passed=6
+seeml_bpe_test rc=0 passed=5
+seeml_dataset_test rc=0 passed=30
+seeml_diagnostics_test rc=0 passed=10
+seeml_driver_test rc=0 passed=9
+seeml_engine_test rc=0 passed=40
+seeml_fuzz_replay_test rc=0 passed=12
+seeml_golden_fixture_test rc=0 passed=4
+seeml_hash_test rc=0 passed=6
+seeml_ingest_test rc=0 passed=7
+seeml_kernels_test rc=0 passed=103
+seeml_lowering_test rc=0 passed=9
+seeml_metal_backend_test rc=0 passed=38
+seeml_metal_gemm_test rc=0 passed=2
+seeml_model_io_test rc=0 passed=30
+seeml_native_emitter_test rc=0 passed=11
+seeml_operator_test rc=0 passed=6
+seeml_parallel_for_test rc=0 passed=10
+seeml_parser_test rc=0 passed=36
+seeml_pass_manager_test rc=0 passed=9
+seeml_recipe_test rc=0 passed=10
+seeml_resource_analyzer_test rc=0 passed=15
+seeml_screen_test rc=0 passed=10
+seeml_screens_test rc=0 passed=10
+seeml_sir_test rc=0 passed=26
+seeml_split_test rc=0 passed=3
+seeml_statistics_test rc=0 passed=8
+seeml_storage_test rc=0 passed=29
+seeml_update_compiler_test rc=0 passed=57
+seeml_update_engine_test rc=0 passed=87
+seeml_update_passes_test rc=0 passed=27
+seeml_update_system_test rc=0 passed=39
+seeml_verifier_test rc=0 passed=46
+TOTAL suites=34 failing=0 passed=761
+fixture digests: 60 lines, equal to baseline-digests-46fd26c.txt
+Python tool suite: Ran 476 tests in 345.498s | OK
+ruff check tool test: All checks passed! | mypy: no issues found in 7 source files | clang-format 19: clean
+
+# At #291's last commit (5a3a8d4, the embedding check):
+Python tool suite: Ran 476 tests in 351.582s | OK
+CI run 51638379549 (pull_request, head 5a3a8d4): success, 15 of 15 checks
+#290's CI run 51632449883: 15 of 15 after its macOS test job, cancelled with 0 steps, was re-run alone

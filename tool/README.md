@@ -48,8 +48,11 @@ tool/
 stack (`export_decoder_smf`; token-native, `export_token_decoder_smf` +
 `export_token_sds`) becomes an SMF model, NumPy arrays an SDS corpus
 (`--corpus`). `--hf` imports a Llama-class Hugging Face
-checkpoint with NumPy alone; `--hf-parity` and `--text-corpus` are tier-2
-extras. `--text-corpus` never truncates or pads: a `tokenizer.json` storing
+checkpoint with NumPy alone; `--hf-parity` (the written file's own graph
+against `transformers`, on the checkpoint's vocabulary and the export's
+`--seq-len`: an export whose file cannot be run, disagrees with either or
+misses the bound is withdrawn) and `--text-corpus` are tier-2 extras.
+`--text-corpus` never truncates or pads: a `tokenizer.json` storing
 either is refused when its tokenizer section is built, and under
 `--no-tokenizer` both are switched off. The demo generators take `--width`,
 `--depth`, `--vocab`, `--seq-len`, `--blocks`, `--seed`, `--samples` and
@@ -168,7 +171,10 @@ compiled, CPU or MPS, f32 or bf16) and MLX-LM LoRA (bf16 or true f32) on the
 host, model, records, split, adapted set and tokens per step of a SeeML
 package. Each row is a JSON in `seeml-bench`'s units, with validation loss
 and accuracy before and after, peak memory, warm-up and `energy` (joules per
-step and token, or `unavailable` with the reason). A SeeML row's `step_ms`
+step and token, or `unavailable` with the reason). A Metal row carries the
+GPU's clock state while it ran (`seeml/gpu_state.py`), or `unavailable`
+with the reason: a probe that fails, or prints bytes that are not UTF-8,
+never fails the row. A SeeML row's `step_ms`
 is the median of the runner's own step clocks, the steps-regression slope
 beside it (`step_ms_slope`). The torch and SeeML rows take `--threads`,
 else `$SEEML_THREADS`, else every core. `matrix` runs rows serially, then
@@ -184,8 +190,10 @@ fixture (`--kv-heads N` groups its key/value heads, for tests).
 HF_DIR --seeml-package PKG --seeml-checkpoint FILE --lora-seed N --prompt
 TEXT [--max-new-tokens 32] [--save DIR]` merges the checkpoint's adapters
 into the Hugging Face checkpoint the package was imported from (each at the
-place and scale the package's `report.json` gives it — compile with
-`--report PKG/report.json`), decodes greedily (the argmax at every step,
+place and scale the package's `report.json` gives it, checked against the
+plan's start values for `--lora-seed` under the stream rule the report
+names — compile with `--report PKG/report.json`), decodes greedily (the
+argmax at every step,
 whatever the checkpoint's `generation_config` asks of sampling) and prints
 the prompt with its continuation; `--save` writes the merged model as a
 Hugging Face checkpoint any stack loads, never over the base itself. The
@@ -203,7 +211,11 @@ A `torch` row can be a **twin** of a SeeML run, its per-step loss laid
 beside the runner's `--loss-log` until arithmetic, not setup, parts them
 (options all off by default): `--expand-kv-heads` (multi-head k/v, as `--hf`
 makes them), `--order seeml` (SeeML's batch order for `--seed`),
-`--lora-init seeml` (the `--lora-seed` starts, bit for bit), `--eval-at
+`--lora-init seeml` (the `--lora-seed` starts, bit for bit, under
+`--lora-streams` if given, else the rule `--seeml-package`'s report names,
+else `sum`; a report that names none means `sum`, and a package whose
+report is missing, unreadable or names a rule this tool does not know is
+refused, not guessed), `--eval-at
 100,200` (`val_curve` in one run). `--seeml-checkpoint FILE --seeml-package
 DIR` starts from a SeeML checkpoint's adapters, checked against the plan's
 start image (`seeml_b_columns`: q and k change column order); `--dtype f64
@@ -222,14 +234,19 @@ corpus by hash, the runner's tail split, the shuffle of the arm's `--seed`
 — and a spec naming another corpus or seed is refused. Runs from different
 `--lora-seed` starts are nearly orthogonal, so compare objectives within one
 start and report the spread over starts
-(docs/ledger/lora-dynamics-2026-12-18).
+(docs/ledger/lora-dynamics-2026-12-18). Under the default `--lora-streams
+sum`, consecutive seeds share start matrices one adapter along;
+`independent` gives each start its own, and the 12-18 leads hold under both
+at n = 3 starts on one model (docs/ledger/ri-2026-12-22).
 
 **`lora_dynamics.py`** reads the trajectory of a run's adapters from the
 checkpoints `model_update --keep-checkpoints` left behind. A and B are only
 defined up to a change of basis between them, so it measures the update
 itself, `D = scale·A·B`, per adapter and kept step: its norm, its singular
 values and effective rank, how far it moved since the step before, how
-straight its path was, and how far A has left its random start. `--against
+straight its path was, and how far A has left its random start. Step 0 is
+the plan's start, drawn under the stream rule the package's report names.
+`--against
 PACKAGE CHECKPOINT` lays a second run beside the first — another objective,
 temperature, seed or learning rate over the same weights — with the cosine
 of the two updates and the overlap of their input and output subspaces,

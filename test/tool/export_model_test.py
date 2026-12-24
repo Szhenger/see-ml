@@ -892,6 +892,88 @@ class HfParityTest(unittest.TestCase):
         self.assertIsNotNone(why, (delta, scale))
         self.assertIn("does not reproduce transformers", why)
 
+    def test_an_export_its_parity_cannot_hold_is_withdrawn(self):
+        # Reviews of 2026-12-23: a written file the reader refused exited 2,
+        # and one it crashed on raised a traceback; either way the file stood
+        # beside the export's preliminary report, where a delta past the
+        # bound withdraws it. And the parity took its vocabulary and
+        # sequence length from the file it certified, so a table written
+        # short or a header written wrong passed. Each defect is planted as
+        # the reader would see it in such a file.
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        cfg = hf_tiny_config(D=32, H=4, Hkv=2, F=48, L=2, V=40)
+        write_hf_dir(d, cfg, hf_tiny_tensors(cfg, 9))
+        out = os.path.join(d, "m.smf")
+        report = out + em.EXPORT_REPORT_SUFFIX
+        real = em.read_smf_graph
+
+        def export():
+            with contextlib.redirect_stdout(io.StringIO()), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                em.export_hf_decoder(d, out, seq_len=16)
+            self.assertTrue(os.path.exists(out) and os.path.exists(report))
+
+        def planted(change):
+            def read(path):
+                graph = real(path)
+                change(graph)
+                return graph
+            return read
+
+        def first(graph, kind):
+            return next(op for op in graph["ops"] if op["kind"] == kind)
+
+        def unproduced(g):
+            g["ops"][-1]["inputs"][0] = "written_by_nothing"
+
+        def no_heads(g):
+            first(g, em.OP_ROPE)["attr0"] = 0
+
+        def swapped(g):
+            first(g, em.OP_EMBEDDING)["inputs"].reverse()
+
+        def one_operand(g):
+            first(g, em.OP_MATMUL)["inputs"].pop()
+
+        def short_table(g):
+            name = first(g, em.OP_EMBEDDING)["inputs"][1]
+            g["tensors"][name] = g["tensors"][name][:32]
+
+        def short_header(g):
+            g["seq_len"] = 8
+
+        def embedding_one_operand(g):
+            first(g, em.OP_EMBEDDING)["inputs"].pop()
+
+        for change, says in (
+                (unproduced, "nothing before it produced"),
+                (no_heads, "into 0 heads"),
+                (swapped, "no constant table"),
+                (one_operand, "reads 1 values"),
+                (short_table, "32 rows; the checkpoint's vocabulary is 40"),
+                (short_header, "sequences of 8; the export asked for 16"),
+                (embedding_one_operand, "reads 1 values where its kind reads 2")):
+            export()
+            with mock.patch.object(em, "read_smf_graph", planted(change)), \
+                    self.assertRaises(ValueError) as refused:
+                em.hf_parity_or_withdraw(d, out, seq_len=16)
+            self.assertFalse(os.path.exists(out),
+                             f"{change.__name__}: the export stood")
+            self.assertFalse(os.path.exists(report), change.__name__)
+            self.assertIn(says, str(refused.exception), change.__name__)
+            self.assertIn("the export is withdrawn", str(refused.exception))
+        # No torch: no proof was attempted, and nothing is withdrawn.
+        export()
+        with mock.patch.dict(sys.modules, {"torch": None}), \
+                self.assertRaises(RuntimeError):
+            em.hf_parity_or_withdraw(d, out, seq_len=16)
+        self.assertTrue(os.path.exists(out) and os.path.exists(report))
+        # Written right, it is parity and stands.
+        delta, scale = em.hf_parity_or_withdraw(d, out, seq_len=16)
+        self.assertIsNone(em.hf_parity_problem(delta, scale))
+        self.assertTrue(os.path.exists(out) and os.path.exists(report))
+
 
 @unittest.skipIf(np is None or not have_torch(), "PyTorch not installed")
 class TorchExportTest(unittest.TestCase):

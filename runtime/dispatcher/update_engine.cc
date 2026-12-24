@@ -959,8 +959,12 @@ std::expected<void, std::string> UpdateEngine::RunSteps(
       // starts from, could not hold a later state to it, and committed a
       // worse one over it (review 2026-12-21). The bracket takes this score
       // (CloseValidation). The last step is still not counted in
-      // `evaluations`, logs no periodic line and ends no call by patience:
-      // a call's report is what it was.
+      // `evaluations`, logs no periodic line and ends no call by patience.
+      // Two fields of a call's report do move: `val_last_*` holds the last
+      // periodic score of a call a stop signal ends, where it held 0 (such
+      // a call skips the bracket; the runner writes NaN there), and where
+      // the last step is the best, its checkpoint now carries one payload,
+      // not two (the runner's mean `checkpoint_bytes` falls).
       bool out_of_patience = false;
       const bool last_step = s + 1 == start + steps;
       // Keyed on the GLOBAL step: a resume re-enters mid-run, and keying
