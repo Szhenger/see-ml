@@ -142,6 +142,34 @@ class RecipeCliTest(unittest.TestCase):
                 fr.read_seeml_adapters(np, out43, ckpt43, 43, other)
             self.assertIn(f"--lora-streams {other}", str(e.exception))
 
+    def test_a_package_that_cannot_name_its_rule_is_not_guessed(self):
+        # Code review of the record, 2026-12-23: a package compiled without
+        # --report has no report.json, and the plan carries the stream rule
+        # only inside its recipe hash. package_streams answered `sum` for it,
+        # so frontier_run.py torch --lora-init seeml drew an independent
+        # package's start values under the other rule, every one of them
+        # wrong. It answers None now, and a run that draws SeeML's start
+        # values refuses to guess: --lora-streams names the rule, or the
+        # package's report does.
+        import frontier_run as fr
+
+        done, out = self.compile("independent_unreported", "--data-batch", "12",
+                                 "--lora-seed", "43", "--lora-streams",
+                                 "independent")
+        self.assertEqual(done.returncode, 0, done.stderr[-1500:])
+        self.assertFalse(os.path.exists(os.path.join(out, "report.json")))
+        self.assertIsNone(fr.package_streams(out))
+        with self.assertRaises(SystemExit) as e:
+            fr.twin_streams(out, None, True)
+        self.assertIn("--lora-streams", str(e.exception))
+        self.assertEqual(fr.twin_streams(out, "independent", True), "independent")
+        self.assertEqual(fr.twin_streams(out, None, False), "sum")
+        self.assertEqual(fr.twin_streams("", None, True), "sum")
+        # With the report beside the plan the package names its rule again.
+        shutil.copy(os.path.join(self.dir, "independent_unreported.json"),
+                    os.path.join(out, "report.json"))
+        self.assertEqual(fr.twin_streams(out, None, True), "independent")
+
     def test_a_recipe_file_is_its_flags_byte_for_byte(self):
         recipe = {"data_batch": 12, "loss": "xent", "lora_rank": 4,
                   "lora_alpha": 8, "targets": ["wq", "wv"], "lr": 1e-4,
