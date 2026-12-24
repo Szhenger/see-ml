@@ -3,7 +3,8 @@
 State on 2026-12-24. The from-scratch review of main 46fd26c is complete, the subproject is designed,
 and six of its items have been taken through the loop as pull requests #284–#289. One of them (A1) has
 had its control run. The owner merged all six on 2026-12-23, with #282 and #283; main is b9db6a4. No
-item is closed: step 6's ledger entry is unwritten. After the merge, main's CI was red from a merge
+item is closed: step 6's ledger entry and documentation rows are in draft pull request #292, not yet
+merged. After the merge, main's CI was red from a merge
 resolution, fixed by draft pull request #290, and a second code review of this folder found defects in
 the merged code of A1, A3 and A4, taken through the loop as draft pull request #291 (section 3,
 "After the merge").
@@ -96,7 +97,8 @@ the build is the shell driver with `-Werror`. What each step of the loop returne
 
 Step 6 was done in part for every item: the commands and their outputs are in each pull request's
 description and in `ri-2026-12-22/`. The design also asks for an entry under `docs/ledger/` and the
-roadmap line struck; neither is written for any item.
+roadmap line struck; both are in draft pull request #292 (2026-12-24): the ledger entry
+`docs/ledger/ri-2026-12-22/`, the reference documents brought in line, and the roadmap's open items.
 
 ### C1: a probe cannot fail its run (findings B-1, S08b-8)
 
@@ -403,7 +405,7 @@ sides, is what broke main on 2026-12-23 (section 3, "After the merge").
 ## 7. Not done
 
 - No item is closed: on 2026-12-22 all six were draft pull requests and nothing was merged (all six
-  merged on 2026-12-23), and step 6 lacks its ledger entry and roadmap line.
+  merged on 2026-12-23), and step 6's ledger entry and roadmap lines are in #292, not merged.
 - Of the six pull requests' diffs, the second code review read the product code the patch scripts in
   this folder carry (#286's tests, #288's engine change, #289's exporter, #287's first commit) and,
   where a finding led it, #287's second commit; #284's and #285's diffs had no review beyond the gate
@@ -482,7 +484,7 @@ sides, is what broke main on 2026-12-23 (section 3, "After the merge").
 
 ## 9. Next
 
-After #290 and #291: the file forward's memory as its own item with a counter, then, in the design's
+After #290, #291 and #292: the file forward's memory as its own item with a counter, then, in the design's
 order, A5 and A6 (now on main with #282), B4 (the differential oracle's tolerance on optimizer writes),
 B2's two rules, and D1 (a sweep manifest with job identity, which the control's hand-written driver
 stood in for). C2 and every timing wait for AC power.
