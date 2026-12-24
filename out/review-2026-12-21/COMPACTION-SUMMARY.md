@@ -452,8 +452,9 @@ sides, is what broke main on 2026-12-23 (section 3, "After the merge").
   `a3-with-pr282-check.sh` was never run (main's baseline replaces what it checked); the A3 and A4
   controls.
 - Main's nightly could not see the merge break: its frontier job, the only one that runs
-  `tool/frontier_run.py`, is opt-in and was skipped at b9db6a4. Only the per-PR CI's Python suites
-  reach the parser, and the merges landed without waiting for theirs.
+  `tool/frontier_run.py`, is opt-in and was skipped at b9db6a4. `ci.yml`'s Python suites reach the
+  parser, on pull requests and on main after each merge; #287 merged five seconds after its last
+  commit's run began, so the break showed only in main's own run, after the fact.
 - The roughly ninety LOW findings are untouched.
 
 ## 8. Decisions that are the owner's
