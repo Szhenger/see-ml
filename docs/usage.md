@@ -351,7 +351,7 @@ model_update --model model.smf --data soft.sds --out tuned.smf \
 python3 tool/lora_dynamics.py pkg/ run/state --against other_pkg/ other/state
 ```
 
-The tool reads the compile's report (`--report pkg/report.json`) beside the plan for the adapters' names. A kept file is the size of the adapters and their optimizer moments — 36 MB for SmolLM-135M at rank 8 — and twice that when it carries a best state other than its own.
+The tool reads the compile's report (`--report pkg/report.json`) beside the plan for the adapters' names. A kept file is the size of the adapters and their optimizer moments — 36 MB for SmolLM-135M at rank 8 — and twice that when it carries a best state other than its own. Binaries built before #288 (2026-12-23) wrote a call's last-step checkpoint before scoring that step, so where the step was the best their file carries a second payload: a run's last kept file then differs from the one a later binary writes for the same run, while its adapters do not.
 
 After the gate, the device prints the runtime screen: the plan's own rows beside what this run measured. The `--demo` package, compiled and run with every default on the CPU of an Apple M5:
 
