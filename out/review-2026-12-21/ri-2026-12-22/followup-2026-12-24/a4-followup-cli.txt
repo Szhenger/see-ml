@@ -1,0 +1,19 @@
+# Each planted defect through the command line (--hf DIR out --seq-len 16 --hf-parity --no-tokenizer) of main's
+# exporter (b9db6a4) and of the follow-up's; plant_all.py wraps read_smf_graph as the reader would see each
+# defect in a written file. Tiny Llama (D 32, H 4, Hkv 2, F 48, L 2, V 40), 2026-12-24.
+== main
+none          exit 0 | smf left yes | report left yes | parity checked True  | hf parity: max |Δ logits| = 2.67e-06 (max |logits| 3.94), the written file's graph vs transformers
+unproduced    exit 2 | smf left yes | report left yes | parity checked False | export_model.py: --hf: cli2_main_unproduced.smf: op 'mm_head' reads 'written_by_nothing', which nothing before it produced
+no_heads      exit 1 | smf left yes | report left yes | parity checked False | ZeroDivisionError: division by zero
+swapped       exit 1 | smf left yes | report left yes | parity checked False | KeyError: 'x'
+one_operand   exit 1 | smf left yes | report left yes | parity checked False | IndexError: list index out of range
+short_table   exit 0 | smf left yes | report left yes | parity checked True  | hf parity: max |Δ logits| = 2.98e-06 (max |logits| 3.93), the written file's graph vs transformers
+short_header  exit 0 | smf left yes | report left yes | parity checked True  | hf parity: max |Δ logits| = 2.15e-06 (max |logits| 3.47), the written file's graph vs transformers
+== fixed
+none          exit 0 | smf left yes | report left yes | parity checked True  | hf parity: max |Δ logits| = 2.67e-06 (max |logits| 3.94), the written file's graph vs transformers
+unproduced    exit 2 | smf left no  | report left no  | parity checked       | export_model.py: --hf: cli2_fixed_unproduced.smf: op 'mm_head' reads 'written_by_nothing', which nothing before it produced; the export is withdrawn
+no_heads      exit 2 | smf left no  | report left no  | parity checked       | export_model.py: --hf: cli2_fixed_no_heads.smf: op 'l0.rope_q' splits a width of 32 into 0 heads; the export is withdrawn
+swapped       exit 2 | smf left no  | report left no  | parity checked       | export_model.py: --hf: cli2_fixed_swapped.smf: its embedding has no constant table; the checkpoint's vocabulary is 40; the export is withdrawn
+one_operand   exit 2 | smf left no  | report left no  | parity checked       | export_model.py: --hf: cli2_fixed_one_operand.smf: op 'l0.mm_wq' reads 1 values where its kind reads 2; the export is withdrawn
+short_table   exit 2 | smf left no  | report left no  | parity checked       | export_model.py: --hf: cli2_fixed_short_table.smf: its embedding has 32 rows; the checkpoint's vocabulary is 40; the export is withdrawn
+short_header  exit 2 | smf left no  | report left no  | parity checked       | export_model.py: --hf: cli2_fixed_short_header.smf declares sequences of 8; the export asked for 16; the export is withdrawn

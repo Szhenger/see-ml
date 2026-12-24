@@ -3,8 +3,10 @@
 State on 2026-12-24. The from-scratch review of main 46fd26c is complete, the subproject is designed,
 and six of its items have been taken through the loop as pull requests #284–#289. One of them (A1) has
 had its control run. The owner merged all six on 2026-12-23, with #282 and #283; main is b9db6a4. No
-item is closed: step 6's ledger entry is unwritten, and a second code review of this folder found
-defects in the merged code of A1, A3 and A4 (section 7), which a follow-up takes through the loop.
+item is closed: step 6's ledger entry is unwritten. After the merge, main's CI was red from a merge
+resolution, fixed by draft pull request #290, and a second code review of this folder found defects in
+the merged code of A1, A3 and A4, taken through the loop as draft pull request #291 (section 3,
+"After the merge").
 
 For an uninterrupted run, no accepted model's plan or committed bits move. What does move:
 
@@ -216,6 +218,41 @@ roadmap line struck; neither is written for any item.
   Four imported shapes reproduce `transformers` through their files. The file forward took about 9 s
   and 30 s of wall clock on battery, which is not a measurement.
 
+### After the merge, 2026-12-24
+
+All on main b9db6a4, in the fix worktree; evidence in `ri-2026-12-22/followup-2026-12-24/`.
+
+- **Main's baseline.** 34 suites, 761 tests, 0 failing; the engine suite's 87 tests at 1, 3 and 8
+  threads, which is #282 and both #288 commits together, the merge this record still owed; the 60
+  fixture digest lines equal the 46fd26c baseline; main's runner writes the kept step-6 checkpoint of the
+  merge check's run with best step 6 and one payload (`main-b9db6a4-baseline.txt`).
+- **Main was red, and not from runners** (`main-ci-red.txt`). From #287's merge on, the two Python-tools
+  jobs (461 tests, 13 errors) and e2e's tool suites (443 tests, 19 errors) failed on one exception,
+  `argparse.ArgumentError: argument --lora-seed: conflicting option string`. The merge of main into
+  #287's branch (efadf22) kept both sides of its two conflict hunks in `tool/frontier_run.py`, so five
+  options were defined twice; `git merge-tree` on its parents reproduces the hunks, and outside them the
+  file is git's own merge. The merge of main into #283's branch (55e013f) did the same to one hunk of
+  `docs/usage.md`: two `--report` paragraphs. The fix keeps each hunk's two meanings once: draft pull
+  request #290, which runs the parser's 52 tests, and the Python suite's 473, green.
+- **Follow-up A4 (#289's code).** Six defects planted as the reader would see them in a written file
+  and run through the command line (`a4-followup-cli.txt`, `plant_all.py`). On main, two of them exit 2
+  and three raise, all five leaving the file, and the other two (a table 8 rows short, a header's
+  `seq_len` wrong) exit 0 certified. With the change all six exit 2 and withdraw the export; the
+  unplanted control is parity at 2.67e-06 on both. The file forward checks each op before running it and
+  turns any other arithmetic failure into a refusal; the parity takes its vocabulary from the checkpoint
+  and its length from `--seq-len`. Its test is red with each of three parts reverted.
+- **Follow-up A1 (#287's and #282's code).** `package_streams` answered `sum` for a package with no
+  report, and `lora_dynamics` drew step 0 under `sum` whatever the package said. Witnesses, red on main's
+  tools: `'sum' is not None`; an independent run's step-0 A differs from its plan's start image in every
+  element of `l0.wq`. Now a tool that draws SeeML's start values never guesses the rule. This includes
+  the one-line `lora_dynamics` fix the A1 control found, which no pull request held when #282 merged.
+- **Follow-up A3 (#288's code).** Its comment said a call's report is unchanged; it now names the two
+  fields that move, and `docs/usage.md` says a run's last kept file differs across #288 while its
+  adapters do not.
+- **Gate of the follow-up.** Full build; 34 suites, 761 tests, 0 failing (the C++ change is a
+  comment); 60 digest lines equal the baseline; the Python suite 476 tests, no skip (main's 473 and
+  the three witnesses); ruff, mypy, clang-format clean (`followup-gate.txt`).
+
 ## 4. The control for A1 (loop step 7)
 
 The 2026-12-18 sweep's three starts again, with `--lora-streams independent`, in a local merge of #282
@@ -334,7 +371,7 @@ change; the run above shows it survived at 46fd26c like the other three.
 
 | Stage | Closed | Merged 2026-12-23, open on a decision, a defect or step 6 | Not started |
 |---|---|---|---|
-| A validity | none | A7 (#285); A1 opt-in, control run (#287; default = E1; the report-less package, section 7); A3 on the cadence (#288; off it = E6); A4 (#289; three defects, section 7) | A2 (E2), A5, A6, A8 |
+| A validity | none | A7 (#285); A1 opt-in, control run (#287; default = E1; its tools' guessed rule fixed in #291); A3 on the cadence (#288; off it = E6; comment in #291); A4 (#289; two defects fixed in #291, its memory growth open) | A2 (E2), A5, A6, A8 |
 | B guards | none | B1 and half of B2 (#286) | B2's two missing rules, B3, B4, B5, B6, B7 (E3), B8 |
 | C measurement | none | C1 (#284) | C2, C3, C4 |
 | D scale | none | none | D1 to D5 |
@@ -350,7 +387,8 @@ other and with PR #282. All but #287 merge cleanly with PR #283; #287 conflicts 
 - The six pull requests' diffs have had no independent code review. The advisor checked the plan and
   this record; the owner's code review covered this folder.
 - A second code review of this folder (2026-12-23, `/code-review max`, after all six pull requests had
-  merged) read the merged pull requests' code and found these defects. None is fixed:
+  merged) read the merged pull requests' code and found these defects. All but the third are fixed in
+  draft pull request #291 (section 3, "After the merge"), not yet merged:
   - #289: `--hf-parity` withdraws an export only for a delta over the bound. A file its reader refuses
     (an op it cannot run, an input nothing produced) or crashes on (a head count of 0, swapped
     embedding operands) stays on disk beside its "not run" report.
@@ -368,10 +406,9 @@ other and with PR #282. All but #287 merge cleanly with PR #283; #287 conflicts 
   report says nothing of the spent patience.
 - The control stands on three starts, one model and one corpus. It says the 2026-12-18 leads do not
   depend on the stream rule there; it says nothing about another model or objective.
-- Two fixes for PR #282's tools are known and unwritten as a pull request: the step-0 draw under the
-  package's rule (one line, committed only on the local branch `local/ri-control`), and A5 (a row's
-  numbers describe one state; a pre-registered line holds only on finite numbers). Both edit files that
-  exist only on #282.
+- A5 for #282's tools is unwritten (a row's numbers describe one state; a pre-registered line holds
+  only on finite numbers). The other known fix to them, the step-0 draw under the package's rule, is in
+  #291.
 - A3 leaves the off-cadence case (E6) and the runner's other LOWs alone: loss windows sized by the
   horizon, patience at one width, `--steps` bounded before the reserve, the late stop signal.
 - A4 measures the file the compiler reads, not the plan it writes.
@@ -389,6 +426,9 @@ other and with PR #282. All but #287 merge cleanly with PR #283; #287 conflicts 
   named, so every recorded run regenerates: 60 digest lines, and the recorded arm byte for byte with
   #287 alone (#288 then changes that arm's last kept file, as section 5 says). The 2026-12-18 leads
   hold under the new rule. The limit of that evidence is n = 3 starts on one model and one corpus.
+  A flip keeps new packages distinguishable from old `sum` ones: the recipe line and the report row are
+  written when the rule is `independent`, not when it is off the default; only the recipe comment that
+  calls the line "off the default" would need rewording.
 - **E2, accumulation under a mask.** The exact effective-batch mean, or the mean of means with the claim
   narrowed.
 - **E3, the certificate.** The any-order bound enters the verdict, or the schedule-independence claim is
@@ -402,7 +442,7 @@ other and with PR #282. All but #287 merge cleanly with PR #283; #287 conflicts 
 
 ## 9. Next
 
-In the design's order: A6 (the comparison harness's rules) and A5 with the one-line fix once PR #282
-has merged or as a branch on top of it; then B4 (the differential oracle's tolerance on optimizer
-writes), B2's two rules, and D1 (a sweep manifest with job identity, which the control's hand-written
-driver stood in for). C2 and every timing wait for AC power.
+After #290 and #291: the file forward's memory as its own item with a counter, then, in the design's
+order, A5 and A6 (now on main with #282), B4 (the differential oracle's tolerance on optimizer writes),
+B2's two rules, and D1 (a sweep manifest with job identity, which the control's hand-written driver
+stood in for). C2 and every timing wait for AC power.
