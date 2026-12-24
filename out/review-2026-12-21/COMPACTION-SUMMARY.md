@@ -18,8 +18,8 @@ For an uninterrupted run, no accepted model's plan or committed bits move. What 
 - #291, not merged: `--hf-parity` withdraws exports it used to leave on disk or certify, and the tools
   refuse a package that cannot name its stream rule where they used to assume `sum`.
 
-The review's own files (`REPORT.md`, `SUBPROJECT.md`, `findings/`, this file) are committed locally on
-`worktree-review-2026-12-21` and were not pushed.
+The review's own files (`REPORT.md`, `SUBPROJECT.md`, `findings/`, this file) are committed on
+`worktree-review-2026-12-21`, pushed to the repository on 2026-12-24 at the owner's word (E5).
 
 ## 1. The procedure that produced the design
 
@@ -73,7 +73,7 @@ Three things were put right before the first change, on the advisor's check of t
 
 - **The reconciliation was redone** (step 7 above).
 - **Fix work is cut from `origin/main`** in its own worktree, `ri-exec`. The review branch, which carries
-  the findings, stays local.
+  the findings, stayed local until the owner had it pushed on 2026-12-24 (E5).
 - **Gate 5c got its baseline first.** `ri-2026-12-22/gate.sh` exports the two demo models, compiles 14 plan
   variants (8 MLP, 6 decoder) and runs each at 1, 3 and 8 threads: 60 digest lines
   (`baseline-digests-46fd26c.txt`). A second run printed the same 60 lines. Four decoder variants
@@ -473,8 +473,9 @@ sides, is what broke main on 2026-12-23 (section 3, "After the merge").
 - **E3, the certificate.** The any-order bound enters the verdict, or the schedule-independence claim is
   withdrawn.
 - **E4, file modes.** A durable replace keeps the destination's mode, or 0644 is documented.
-- **E5, the review's artifacts.** They are local; pushing them was blocked as a possible leak of unfixed
-  findings.
+- **E5, the review's artifacts.** Decided on 2026-12-24: pushed at the owner's word, as the branch
+  `worktree-review-2026-12-21` of the public repository. An automated check had blocked the first push,
+  on 2026-12-21, as a possible leak of unfixed findings.
 - **E6, a call that ends off the evaluation cadence.** Keep "a continued run commits what the
   uninterrupted run commits" (today's behaviour), or carry the first leg's closing score so that a
   continued run never commits worse than its first leg, at the price of depending on where calls ended.

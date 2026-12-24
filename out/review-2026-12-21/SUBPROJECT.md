@@ -135,8 +135,9 @@ B8 is what makes Stage B algorithmic: an item closes when a script prints 0, not
 - **E3 — the certificate.** Bound in the verdict, or the claim withdrawn. This is the same decision as
   the roadmap's "can the CPU relaxed path be certified at all".
 - **E4 — file modes.** A durable replace keeps the destination's mode, or 0644 is documented (S11-2).
-- **E5 — the review's artifacts.** They are committed locally only; pushing them was blocked as a
-  possible leak of unfixed findings.
+- **E5 — the review's artifacts.** Decided on 2026-12-24: pushed at the owner's word, as the branch
+  `worktree-review-2026-12-21` of the public repository. An automated check had blocked the first push,
+  on 2026-12-21, as a possible leak of unfixed findings.
 - **E6 — a call that ends off the evaluation cadence** (found while executing A3). Its closing
   evaluation scores a state the uninterrupted run never scores, so A3's invariant parts in two: keep "a
   continued run commits what the uninterrupted run commits" (today's behaviour), or carry the first
