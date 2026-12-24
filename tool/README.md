@@ -213,7 +213,8 @@ beside the runner's `--loss-log` until arithmetic, not setup, parts them
 makes them), `--order seeml` (SeeML's batch order for `--seed`),
 `--lora-init seeml` (the `--lora-seed` starts, bit for bit, under
 `--lora-streams` if given, else the rule `--seeml-package`'s report names,
-else `sum`; a package without a readable report naming its rule is
+else `sum`; a report that names none means `sum`, and a package whose
+report is missing, unreadable or names a rule this tool does not know is
 refused, not guessed), `--eval-at
 100,200` (`val_curve` in one run). `--seeml-checkpoint FILE --seeml-package
 DIR` starts from a SeeML checkpoint's adapters, checked against the plan's
@@ -236,7 +237,7 @@ start and report the spread over starts
 (docs/ledger/lora-dynamics-2026-12-18). Under the default `--lora-streams
 sum`, consecutive seeds share start matrices one adapter along;
 `independent` gives each start its own, and the 12-18 leads hold under both
-(docs/ledger/ri-2026-12-22).
+at n = 3 starts on one model (docs/ledger/ri-2026-12-22).
 
 **`lora_dynamics.py`** reads the trajectory of a run's adapters from the
 checkpoints `model_update --keep-checkpoints` left behind. A and B are only

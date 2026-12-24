@@ -5,14 +5,26 @@ The record of the development loop that took six findings of the from-scratch re
 follow-ups after the merge, #290 and #291. For each item it keeps what the loop's step 6 asks for:
 the witness, the commands and their outputs. The review itself (its slices, findings, coverage table
 and report) is on the branch `worktree-review-2026-12-21`, under `out/review-2026-12-21/` (pushed
-2026-12-24, head b0c186a).
+2026-12-24).
 
 The loop's design, with every item's close condition and the decisions left to the owner, is
 [`SUBPROJECT.md`](SUBPROJECT.md), as the review wrote it.
 
-The scripts are the ones that ran. They name the paths of the machine they ran on, with the home
-directory written `~`. Their Python is laid out for the tree's `ruff check .` (statements one to a
-line), with the logic unchanged, and `offcadence.cc` is in `.clang-format-ignore` as evidence.
+The scripts are the loop's, as the two code reviews of 2026-12-22 and 2026-12-23 left them. Those
+reviews fixed how the gates capture an exit code, check that they start from fresh folders, and run a
+control before counting kills. Their Python is then laid out for the tree's `ruff check .`, statements
+one to a line, with the logic unchanged, and `offcadence.cc` is in `.clang-format-ignore` as evidence.
+Three caveats follow:
+
+- **Some kept outputs predate those fixes.** The `rc` column of `a1-stream-digests.txt` is the hash
+  step's status, not the runner's; `a1-stream-digests-rc.txt` is the run with the fix. `RESULT.txt`
+  has no line for the control's step B; `b-one-state.txt` holds that check. And `b-mutation-gate.log`
+  was made before the gate ran a control; `b-mutation-gate-control-46fd26c.log` shows the control
+  passing, on the base.
+- **`control-a1/run_control.sh` pins a local branch.** It runs only on `local/ri-control` at bdd1840,
+  a merge of #282 and #287 that was never pushed.
+- **Paths.** The scripts name the paths of the machine they ran on, with the home directory written
+  `~`.
 
 ## The loop
 
@@ -51,9 +63,10 @@ Around each pull request:
 
 - **CI.** One pull request's run at a time. A macOS job cancelled with no step run has no verdict and
   was re-run alone; a job that ran a step was read before anything was re-run.
-- **Reviews.** Before each pass and before each report, the advisor checked the plan and the record.
-  The owner's `/code-review` read the record at high effort on 2026-12-22 and at max effort on
-  2026-12-23, and the latter's findings in merged code became #291.
+- **Reviews.** Before each pass and before each report, a second model, consulted as an adviser by
+  the session that did the work, checked the plan and the record. The owner's `/code-review` read the
+  record at high effort on 2026-12-22 and at max effort on 2026-12-23, and the latter's findings in
+  merged code became #291.
 - **Merges.** `git merge-tree --write-tree` on a merge's two parents reproduces its conflict hunks.
   #287 was merged five seconds after CI began on its last commit, efadf22, which merged main into the
   branch. That merge kept both sides of two hunks in `tool/frontier_run.py` and defined five options
@@ -63,14 +76,29 @@ Around each pull request:
 
 | Item | Finding | Class | Witness, red on 46fd26c | Gate | Pull request |
 |---|---|---|---|---|---|
-| C1 | B-1, S08b-8: a probe could fail the run it measures | P | `c1-witness-red.log`: `UnicodeDecodeError` from a real child process, `TypeError` in `describe` | Python 431 tests, no skip | #284 |
-| A7 | S01-1, S03-1: inputs and constants not held to their declared shapes | B0 | `a7-witness-red.log`: two tests, six cases accepted | 749 C++ tests; 60 digest lines equal | #285 |
-| B1, half of B2 | S07-2 to S07-4: guard rules no test could fail on | T | `b-mutation-gate-before-46fd26c.log`: 28 mutants survive | `b-mutation-gate.log`: 4 survive (kFill, kClipNorm, kRopeTable, kNop, whose one operand has nothing to overlap); 750 tests | #286 |
-| A1 | S02-2: seed S + 1's start matrices were seed S's, one adapter along | B1 | the compiler at seeds 42 and 43 | `a1-stream-digests.txt`, `a1-stream-digests-rc.txt`; 751 tests, Python 429 | #287 |
+| C1 | B-1, S08b-8: a probe could fail the run it measures | P | `c1-witness-red.log`: `UnicodeDecodeError` from a real child process, `TypeError` in `describe` | Python 431 tests, no skip (from #284's description; no kept file) | #284 |
+| A7 | S01-1, S03-1: inputs and constants not held to their declared shapes | B0 | `a7-witness-red.log`: two tests, six cases accepted | 749 C++ tests (from #285's description); 60 digest lines equal | #285 |
+| B1, half of B2 | S07-2 to S07-4: guard rules no test could fail on | T | `b-mutation-gate-before-46fd26c.log`: 28 mutants survive | `b-mutation-gate.log`: 4 survive (kFill, kClipNorm, kRopeTable, kNop, whose one operand has nothing to overlap); 750 tests (from #286's description) | #286 |
+| A1 | S02-2: seed S + 1's start matrices were seed S's, one adapter along | B1 | the compiler at seeds 42 and 43 | `a1-stream-digests.txt`, `a1-stream-digests-rc.txt`; 751 tests and Python 429 (from #287's description) | #287 |
 | A3 | S08a-1: a continued run did not know its last step's score | B0 | `a3-witness-red.log`, `a3-patience-red.log` | `a3-suites.txt` (749), `a3-second-suites.txt` (750), `a3-second-threads.txt` (86 engine tests at 1, 3, 8 threads), `a3-report-fields-all.txt`, `a3-checkpoint-bytes.txt`, `a3-kept-header.txt` | #288 |
 | A4 | S12a-1: `--hf-parity` measured the arrays, not the written file | P | `a4-witness-red.log` (`a4_red_on_main.py`): a file with its RoPE base ×64 certified at 2.67e-06 | `a4-suites.txt` (747 C++ tests); `a4-real-models.txt` (SmolLM-135M 6.39e-05, Qwen2.5-0.5B 2.17e-04) | #289 |
 
 All six were 15 of 15 on CI at the commit their author last pushed.
+
+None is closed. The loop closes an item when 5a–5d hold, its record is written and, for a validity or
+measurement item, its control has run. Here an item with no cost counter is counted as passing 5d,
+and a control is not owed where no seed or record order enters the rule. Against the design's close
+conditions (`SUBPROJECT.md`), each item still lacks the following:
+
+| Item | What keeps it open |
+|---|---|
+| C1 | Its record only: this entry, until it merges |
+| A7 | Its record only |
+| B1 | Its record only. The four survivors are the equivalent mutants its close condition names |
+| B2 | Its two missing load rules: no eval or merge write into the persistent segment, and an unknown `label_kind` refused. The first needs a check against plans of older versions |
+| A1 | Its close condition names the rule in the plan's metadata, but #287 names it in the compile report and the recipe hash only. So a package without its report cannot say its rule, which #291 refuses rather than guesses. The default is decision E1 |
+| A3 | Its gate's four companions: loss windows sized by the horizon, patience at one width, `--steps` bounded before the reserve, and the late stop signal. Also the off-cadence case (E6) and its control |
+| A4 | #291's fixes, until #291 merges. Also the export report naming what was measured (it has no such field), the file forward's memory, and its control |
 
 `a3-offcadence.txt` (from `offcadence.cc`) records A3's off-cadence case. It lists ten cuts, which are
 nine distinct cases. In all nine the two legs commit the uninterrupted run's state, and in three of

@@ -170,8 +170,10 @@ The review's subproject
 ([ledger/ri-2026-12-22/SUBPROJECT.md](ledger/ri-2026-12-22/SUBPROJECT.md))
 gives each item a close condition. Six went through its loop and merged: C1,
 A7, B1 with half of B2, A1 as an opt-in rule, A3 on the evaluation cadence,
-and A4. None is closed until its ledger entry and these lines say so. Next,
-in its order:
+and A4. None is closed yet: what each still lacks against its close condition
+is in the ledger entry's table
+([ledger/ri-2026-12-22](ledger/ri-2026-12-22/README.md)). Next, in its
+order:
 
 - **The stream-rule default (E1).** `--lora-streams independent` gives each
   (seed, adapter) pair its own stream, and the 2026-12-18 leads hold under

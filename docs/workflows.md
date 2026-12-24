@@ -359,10 +359,11 @@ a self-hosted runner would run whatever a fork's pull request brings. It
 runs on a dispatch with the `frontier` input, and nightly while the
 repository variable `SEEML_FRONTIER_NIGHTLY` is `true` — a trend, never a
 gate, since a VM's absolute numbers are not a developer machine's. With the
-variable unset nothing in the nightly runs `tool/frontier_run.py`, so its
-command line is held only by the per-PR Python suites
-(`frontier_run_test.py`): a merge that lands before its pull request's
-run finishes can break it unseen until the next pull request.
+variable unset nothing in the nightly runs `tool/frontier_run.py`: its
+command line is held by `ci.yml`'s Python suites (`frontier_run_test.py`),
+on each pull request and on main after each merge, so a merge that lands
+before its pull request's run finishes shows a break only in main's own
+run, after the fact.
 
 A nightly failure has no pull request attached: **main itself** regressed.
 Treat it with red-PR severity.
@@ -400,9 +401,9 @@ hypothetical ones. You want both.
    a red fuzz job that a rerun turns green still found a real input.
 5. **A job that ran no step has no verdict.** On the hosted macOS
    runners a job sometimes ends `cancelled` after about fifteen minutes
-   with no step run, most often while two pull requests' macOS jobs wait
-   together. Its log shows no step; re-running it alone is not a retry.
-   A job that ran even one step is read before anything is re-run.
+   with no step run. Its log shows no step, so re-running it alone is not
+   a retry. A job that ran even one step is read before anything is
+   re-run.
 
 ---
 
