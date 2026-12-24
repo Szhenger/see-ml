@@ -1,0 +1,13 @@
+# A3 in the merge with PR #282: what the kept step-6 checkpoint says, against what the reviewed commit writes
+# for the same run (2026-12-24). Plan: the merge check's (seeml-update-compile on the demo decoder, --lora-rank 4
+# --lr 2e-2 const --steps 12), byte for byte in both trees; runner --seed 7 --val-frac 0.2 --eval-every 2,
+# leg 1 = --steps 6 --checkpoint-every 2. Header offsets from runtime/storage/checkpoint_format.h (pack 1):
+# step at 16, best_step at 72, flags at 88 (kCkptHasBestPayload = 4).
+46fd26c (no A3, no #282), leg 1's step-6 checkpoint: version 6, step 6, best step 4, best payload yes, 112752 bytes
+merge tree 77cfb56 (#282 + #287 + A3's first commit), kept c.step-6: version 6, step 6, best step 6, best payload no, 56496 bytes
+#
+# The merge check's two-leg lines do NOT need A3: on 46fd26c's binaries the same configuration gives
+#   whole  best step 10 | committed ce2f564c8412ce78
+#   leg1   best step  6 | committed 4c34020c4b67a574
+#   leg2   best step 10 | committed ce2f564c8412ce78
+# (the run's best, step 10, lies inside leg 2, so leg 2 finds it either way).

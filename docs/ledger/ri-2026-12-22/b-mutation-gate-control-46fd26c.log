@@ -1,0 +1,49 @@
+# mutation_gate.py with the code review's control run, against 46fd26c (2026-12-24): both suites pass with no
+# mutant linked, and the verdicts equal b-mutation-gate-before-46fd26c.log line for line.
+39 Disjoint() sites (39 at 46fd26c)
+disjoint  line  518  ?                                             KILLED by seeml_verifier_test
+disjoint  line  532  kAddEW/kMulEW/kReluBwd/kGeluBwd/kSiluBwd      KILLED by seeml_verifier_test
+disjoint  line  538  kAddBias                                      SURVIVES
+disjoint  line  551  kReluFwd/kGeluFwd/kSiluFwd/kScale/kCopy       SURVIVES
+disjoint  line  556  kReduceRows                                   SURVIVES
+disjoint  line  562  kFill                                         SURVIVES
+disjoint  line  576  kFusedMap                                     KILLED by seeml_verifier_test
+disjoint  line  594  kLayerNormFwd                                 SURVIVES
+disjoint  line  603  kLayerNormBwd                                 SURVIVES
+disjoint  line  611  kRmsNormFwd                                   SURVIVES
+disjoint  line  620  kRmsNormBwd                                   SURVIVES
+disjoint  line  637  kSoftmaxXEntFwd/kSoftmaxXEntMaskedFwd         SURVIVES
+disjoint  line  644  kSoftmaxXEntBwd/kSoftmaxXEntMaskedBwd         SURVIVES
+disjoint  line  649  kMseFwd                                       SURVIVES
+disjoint  line  654  kMseBwd                                       SURVIVES
+disjoint  line  662  kKLDistillFwd                                 SURVIVES
+disjoint  line  669  kKLDistillBwd                                 SURVIVES
+disjoint  line  688  kCtxKlFwd/kCtxKlBwd                           KILLED by seeml_verifier_test
+disjoint  line  702  kClipNorm                                     SURVIVES
+disjoint  line  706  kSqNormAccum                                  KILLED by seeml_verifier_test
+disjoint  line  712  kClipGlobal                                   SURVIVES
+disjoint  line  717  kSgdStep                                      KILLED by seeml_verifier_test
+disjoint  line  721  kAccumulate                                   KILLED by seeml_verifier_test
+disjoint  line  727  kAdamWStep                                    KILLED by seeml_verifier_test
+disjoint  line  740  kAdamW8Step                                   KILLED by seeml_verifier_test
+disjoint  line  777  kRopeFwd/kRopeBwd                             SURVIVES
+disjoint  line  788  kRopeTable                                    SURVIVES
+disjoint  line  807  kEmbedFwd                                     KILLED by seeml_verifier_test
+disjoint  line  825  kAttnFwd                                      KILLED by seeml_verifier_test
+disjoint  line  835  kSegmentStarts                                KILLED by seeml_verifier_test
+disjoint  line  848  kAttnFwdSeg                                   SURVIVES
+disjoint  line  856  kAttnDP                                       KILLED by seeml_verifier_test
+disjoint  line  864  kAttnDV                                       SURVIVES
+disjoint  line  872  kSoftmaxRowsBwd                               SURVIVES
+disjoint  line  881  kAttnDQ/kAttnDK                               SURVIVES
+disjoint  line  903  kAttnFwdTiled                                 SURVIVES
+disjoint  line  920  kAttnFwdTiledSeg                              KILLED by seeml_verifier_test
+disjoint  line  940  kAttnDQTiled/kAttnDKTiled/kAttnDVTiled        KILLED by seeml_verifier_test
+disjoint  line  957  kNop                                          SURVIVES
+label bound ignores the backward softmax widths (M4)               SURVIVES
+label bound scans the train and eval programs only (M5)            SURVIVES
+emit entries are not held inside the arena (m2)                    SURVIVES
+emit entries are not held to float alignment                       SURVIVES
+
+28 mutant(s) survive: disjoint  line  538  kAddBias; disjoint  line  551  kReluFwd/kGeluFwd/kSiluFwd/kScale/kCopy; disjoint  line  556  kReduceRows; disjoint  line  562  kFill; disjoint  line  594  kLayerNormFwd; disjoint  line  603  kLayerNormBwd; disjoint  line  611  kRmsNormFwd; disjoint  line  620  kRmsNormBwd; disjoint  line  637  kSoftmaxXEntFwd/kSoftmaxXEntMaskedFwd; disjoint  line  644  kSoftmaxXEntBwd/kSoftmaxXEntMaskedBwd; disjoint  line  649  kMseFwd; disjoint  line  654  kMseBwd; disjoint  line  662  kKLDistillFwd; disjoint  line  669  kKLDistillBwd; disjoint  line  702  kClipNorm; disjoint  line  712  kClipGlobal; disjoint  line  777  kRopeFwd/kRopeBwd; disjoint  line  788  kRopeTable; disjoint  line  848  kAttnFwdSeg; disjoint  line  864  kAttnDV; disjoint  line  872  kSoftmaxRowsBwd; disjoint  line  881  kAttnDQ/kAttnDK; disjoint  line  903  kAttnFwdTiled; disjoint  line  957  kNop; label bound ignores the backward softmax widths (M4); label bound scans the train and eval programs only (M5); emit entries are not held inside the arena (m2); emit entries are not held to float alignment
+exit=0

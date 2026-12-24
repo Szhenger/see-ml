@@ -1,0 +1,43 @@
+# Step B of PROTOCOL.md (one state per row): best_state.step of each arm's run report.
+# Taken 2026-12-22 by the code review of this folder, after RESULT.txt was written: run_control.sh did
+# not run step B that day, and RESULTS.md's B row had no kept output until this file.
+# Read from ri-control/out/control/arms/*.json (the control) and, for the same 18 arm names,
+# lora-dyn/out/arms/<name>.json (the recorded 12-17 / 12-18 sweep).
+control  ce               best_state.step 120
+control  s43_ce           best_state.step 120
+control  s43_t0.1         best_state.step 120
+control  s43_t0.5         best_state.step 120
+control  s43_t1_order8    best_state.step 120
+control  s43_t2           best_state.step 120
+control  s44_ce           best_state.step 120
+control  s44_t0.1         best_state.step 120
+control  s44_t0.5         best_state.step 120
+control  s44_t1           best_state.step 120
+control  s44_t1_order8    best_state.step 120
+control  s44_t2           best_state.step 120
+control  t0.1             best_state.step 120
+control  t0.5             best_state.step 120
+control  t1               best_state.step 120
+control  t1_init43        best_state.step 120
+control  t1_order8        best_state.step 120
+control  t2               best_state.step 120
+control: 18 of 18 arms committed step 120
+recorded ce               best_state.step 120
+recorded s43_ce           best_state.step 120
+recorded s43_t0.1         best_state.step 120
+recorded s43_t0.5         best_state.step 120
+recorded s43_t1_order8    best_state.step 120
+recorded s43_t2           best_state.step 120
+recorded s44_ce           best_state.step 120
+recorded s44_t0.1         best_state.step 120
+recorded s44_t0.5         best_state.step 120
+recorded s44_t1           best_state.step 120
+recorded s44_t1_order8    best_state.step 120
+recorded s44_t2           best_state.step 120
+recorded t0.1             best_state.step 120
+recorded t0.5             best_state.step 120
+recorded t1               best_state.step 120
+recorded t1_init43        best_state.step 120
+recorded t1_order8        best_state.step 120
+recorded t2               best_state.step 120
+recorded: 18 of 18 arms committed step 120

@@ -295,7 +295,7 @@ runtime — planned by the compiler, measured by the device
   work per step            324,440,948,736 FLOP          GEMM + attention work of one optimizer step
 ```
 
-Those are a few rows of each screen. The frontend also names the model's shape, the identity hashes (model, tokenizer, recipe, exporter report) and the memory budget; the analysis screen the passes, each fusion's count, the attention family, rematerialization, the activations saved and the work per pass; the backend each program's length, the plan file, the GEMM and attention work, the target GPU, the kernel policy and the plan hash.
+Those are a few rows of each screen. The frontend also names the model's shape, the identity hashes (model, tokenizer, recipe, exporter report) and the memory budget; the analysis screen the passes, each fusion's count, the attention family, rematerialization, the activations saved, the work per pass and, under `--lora-streams independent`, the stream rule; the backend each program's length, the plan file, the GEMM and attention work, the target GPU, the kernel policy and the plan hash.
 
 Three rows reward a second look. **bound ÷ exact** is the accountant's honesty: the step-0 bound, proven to fit before any pass ran, was 85 % of what the device turned out to hold, and it is never above it (it counts only frozen weights some operator reads). **rodata** is 250 MiB against the file's 672 MiB because `--quantize-base` stored the adapted weights as int8. The **work** rows are model FLOPs (causal masking not discounted), the unit the runtime screen and `seeml-bench` share; `--peak-gflops 1000` would add a `target peak` row and a predicted step of 324.441 ms. The compiler never guesses a peak.
 

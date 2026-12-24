@@ -7,6 +7,7 @@
 source/tokenizer/unicode_tables.h
 # The ledger holds evidence as it was run, not product code.
 docs/ledger/f6-2026-11-03/ioreport_probe.mm
+docs/ledger/ri-2026-12-22/offcadence.cc
 # Fixtures are bytes under test, not code.
 test/fixtures/*
 test/fixtures/*/*

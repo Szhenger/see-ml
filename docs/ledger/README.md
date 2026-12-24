@@ -52,6 +52,7 @@ that date commits its summaries here in the same change.
 | Context distillation, the twin on two models (2026-12-15) — in `docs/benchmarks.md` | `ctx-distill-2026-12-15/` | `README.md` (the question, the first step on five arithmetic paths, the fix and its cost); `points/` (the first step's loss per path, both models), `twin/` (SeeML's runs before and after the compensated sums, the PyTorch twins), `blocks/` (the cost quads, `pair_alone.txt`), `protocol-amendment-4.md` + `-5.md`, `ladder.txt` (where each backend stores a zero probability), `tail.txt` (the denominator over a language model's tail), `teacher/qwen_distill.json` (Qwen's teacher pass) |
 | Context distillation on Qwen2.5-0.5B: does it distill? (2026-12-16) — the second table under "Does it distill?" | `ctx-distill-2026-12-16/` | `README.md`; `e2e/students.sh` (the procedure), `e2e/RESULTS.txt`, `e2e/RUN.txt` (build and battery), the four runner reports (`xent_pkg`, `ctx_pkg`, `kl_of_xent`, `ce_of_ctx`) |
 | LoRA dynamics, a first look (2026-12-17) — in `docs/benchmarks.md` | `lora-dynamics-2026-12-17/` | `README.md` (the arms, the pairs, the head); `table.txt` (norms, shapes and cosines by arm), `eval.json` (every arm on one yardstick), `head.txt` (whose columns moved), `ablate.json` (the head's update undone, and arms trained without it) |
+| LoRA dynamics: the leads under independent starts (2026-12-22) — in `docs/benchmarks.md` | `ri-2026-12-22/control-a1/` | `PROTOCOL.md` (written before the run), `RESULTS.md`, `RESULT.txt`, `results.json`, `analysis.txt`, `b-one-state.txt`; `run_control.sh` and `sweep_independent.sh` (the procedure) |
 
 `bench-epochs/` is not a section's evidence but the nightly gate's
 pinned reference: one `seeml-bench` report per runner host, named by
@@ -62,6 +63,13 @@ The nightly reads it and never writes it; replacing a file is starting
 a new epoch for that host, deliberately, in a commit. After a kernel
 policy or calibration kernel change the nightly sets a host's file aside
 with a notice until it is replaced.
+
+`ri-2026-12-22/` is also the record of the Research Instrument loop: the
+design that came out of the 2026-12-21 review (`SUBPROJECT.md`), the
+loop's gates as they ran (`gate.sh`, `mutation_gate.py` and the rest),
+and per item the witness, the commands and their outputs, merged as
+#284–#289 with the follow-ups #290 and #291
+([README.md](ri-2026-12-22/README.md)).
 
 The 2026-09-15 GPU baseline row, the E1 GEMM row and the E11 flash
 decision predate the ledger and are not in it; their `out/` directories

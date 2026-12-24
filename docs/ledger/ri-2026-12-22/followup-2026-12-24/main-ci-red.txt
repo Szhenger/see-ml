@@ -1,0 +1,7 @@
+# main's CI at b9db6a4 (run 51443885230) and the cause, 2026-12-24.
+python tools (3.14.7) and (3.9): 461 tests, 13 errors; e2e tool suites: 443 tests, 19 errors; the macOS jobs cancelled, 0 steps.
+every exception line (45): argparse.ArgumentError: argument --lora-seed: conflicting option string: --lora-seed
+cause: efadf22 (main merged into #287's branch) kept both sides of its two conflict hunks in tool/frontier_run.py
+  (git merge-tree on its parents reproduces them; outside them the file is git's merge): --lora-seed twice on torch,
+  --prompt --max-new-tokens --device --dtype twice on generate. 55e013f kept both sides of its docs/usage.md hunk:
+  two --report paragraphs. Fixed by PR #290 (claude/ri-fix-lora-seed, 056d7a2).

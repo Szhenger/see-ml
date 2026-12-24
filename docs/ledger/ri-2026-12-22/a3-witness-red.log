@@ -1,0 +1,17 @@
+# The two witness tests' lines from the run of update_engine_test against main's engine (46fd26c), 2026-12-22.
+# Trimmed: the full log was 220 KB, nearly all of it the pass manager's INFO lines.
+[ RUN      ] UpdateEngineTrain.ARestBucketF32CannotHoldTrainsAtAnyThreadCount
+  FAILURE at test/runtime/dispatcher/update_engine_test.cc:2653
+    expected: rest.best_step == whole.best_step
+  FAILURE at test/runtime/dispatcher/update_engine_test.cc:2654
+    expected: rest.val_final_loss == whole.val_final_loss
+  FAILURE at test/runtime/dispatcher/update_engine_test.cc:2655
+    expected true: Persistent(resumed) == want
+[  FAILED  ] UpdateEngineBest.ARunCutOnTheCadenceCommitsWhatTheUninterruptedRunCommits (137 ms)
+  FAILURE at test/runtime/dispatcher/update_engine_test.cc:2696
+    expected: rest.val_final_loss <= head.val_final_loss
+[  FAILED  ] UpdateEngineBest.ARunTrainedFurtherNeverCommitsWorseThanItsFirstLeg (59 ms)
+[  PASSED  ] 83 test(s)
+[  FAILED  ] 2 test(s), listed below:
+[  FAILED  ] UpdateEngineBest.ARunCutOnTheCadenceCommitsWhatTheUninterruptedRunCommits
+[  FAILED  ] UpdateEngineBest.ARunTrainedFurtherNeverCommitsWorseThanItsFirstLeg

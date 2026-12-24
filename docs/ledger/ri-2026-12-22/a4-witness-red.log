@@ -1,0 +1,2 @@
+Loading weights:   0%|          | 0/20 [00:00<?, ?it/s]Loading weights: 100%|██████████| 20/20 [00:00<00:00, 11941.08it/s]
+main: a file written with the RoPE base x 64 -> hf_parity delta 2.67e-06, max |logits| 3.94: PARITY (the defect)

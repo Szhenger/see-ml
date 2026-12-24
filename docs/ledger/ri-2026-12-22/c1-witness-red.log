@@ -1,0 +1,8 @@
+ERROR: test_a_registry_byte_that_is_not_utf8_cannot_fail_the_probe (gpu_state_test.ProbeTest.test_a_registry_byte_that_is_not_utf8_cannot_fail_the_probe)
+UnicodeDecodeError: 'utf-8' codec can't decode byte 0xe4 in position 31: invalid continuation byte
+ERROR: test_a_reading_with_no_numbered_state_is_still_described (gpu_state_test.SummaryTest.test_a_reading_with_no_numbered_state_is_still_described)
+TypeError: unsupported format string passed to NoneType.__format__
+FAIL: test_a_probe_that_fails_is_a_reading_not_an_exception (gpu_state_test.MeterTest.test_a_probe_that_fails_is_a_reading_not_an_exception)
+AssertionError: 'RuntimeError: the registry moved' not found in 'IOReport GPU states unavailable: libIOReport not found'
+Ran 11 tests in 0.487s
+FAILED (failures=1, errors=2)

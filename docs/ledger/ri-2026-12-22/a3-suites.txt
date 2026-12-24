@@ -1,0 +1,11 @@
+C++ suites: 34 run, 0 failed, 749 tests passed
+engine and system suites at SEEML_THREADS=1: 0 failed
+engine and system suites at SEEML_THREADS=3: 0 failed
+engine and system suites at SEEML_THREADS=8: 0 failed
+gate 5c: digests equal to the baseline
+report fields of four uninterrupted runs: unchanged
+sweep [cpu]: sweep: 0 discrepancies
+sweep [metal]: sweep: 0 discrepancies
+killsweep [cpu]: killsweep: 0 discrepancies
+killsweep [metal]: killsweep: 0 discrepancies
+python rc=0

@@ -1,0 +1,8 @@
+# The run reports of gate_report.sh's four runs, main's build (report-base) against PR #288's first commit
+# (report-a3), every field of the JSON compared (2026-12-22, after the code review found that the script
+# printed no field for the noeval run). Fields that differ are timings, memory and the plan's path.
+plain: 57 fields, 46 equal, 11 differ (lifecycle.commit_s, lifecycle.data_s, lifecycle.eval_s, lifecycle.load_s, lifecycle.train_s, lifecycle.wall_s, plan.path, runtime.achieved_gflops, runtime.measured_step_ms, runtime.peak_rss_bytes, runtime.rss_over_planned); differing fields that are not a timing, memory or the path: 0 []
+patience: 57 fields, 48 equal, 9 differ (lifecycle.commit_s, lifecycle.eval_s, lifecycle.train_s, lifecycle.wall_s, plan.path, runtime.achieved_gflops, runtime.measured_step_ms, runtime.peak_rss_bytes, runtime.rss_over_planned); differing fields that are not a timing, memory or the path: 0 []
+offcadence: 57 fields, 47 equal, 10 differ (lifecycle.commit_s, lifecycle.eval_s, lifecycle.load_s, lifecycle.train_s, lifecycle.wall_s, plan.path, runtime.achieved_gflops, runtime.measured_step_ms, runtime.peak_rss_bytes, runtime.rss_over_planned); differing fields that are not a timing, memory or the path: 0 []
+noeval: 51 fields, 42 equal, 9 differ (lifecycle.commit_s, lifecycle.eval_s, lifecycle.train_s, lifecycle.wall_s, plan.path, runtime.achieved_gflops, runtime.measured_step_ms, runtime.peak_rss_bytes, runtime.rss_over_planned); differing fields that are not a timing, memory or the path: 0 []
+RESULT: no field of substance differs
