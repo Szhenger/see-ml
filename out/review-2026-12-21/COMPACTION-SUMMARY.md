@@ -233,7 +233,8 @@ All on main b9db6a4, in the fix worktree; evidence in `ri-2026-12-22/followup-20
   options were defined twice; `git merge-tree` on its parents reproduces the hunks, and outside them the
   file is git's own merge. The merge of main into #283's branch (55e013f) did the same to one hunk of
   `docs/usage.md`: two `--report` paragraphs. The fix keeps each hunk's two meanings once: draft pull
-  request #290, which runs the parser's 52 tests, and the Python suite's 473, green.
+  request #290, which runs the parser's 52 tests, and the Python suite's 473, green; its CI is 15 of 15
+  (one macOS job, cancelled with zero steps, re-run alone).
 - **Follow-up A4 (#289's code).** Six defects planted as the reader would see them in a written file
   and run through the command line (`a4-followup-cli.txt`, `plant_all.py`). On main, two of them exit 2
   and three raise, all five leaving the file, and the other two (a table 8 rows short, a header's
@@ -253,7 +254,8 @@ All on main b9db6a4, in the fix worktree; evidence in `ri-2026-12-22/followup-20
   adapters do not.
 - **Gate of the follow-up.** Full build; 34 suites, 761 tests, 0 failing (the C++ change is a
   comment); 60 digest lines equal the baseline; the Python suite 476 tests, no skip (main's 473 and
-  the three witnesses); ruff, mypy, clang-format clean (`followup-gate.txt`).
+  the three witnesses); ruff, mypy, clang-format clean (`followup-gate.txt`). At #291's last commit
+  (5a3a8d4) the Python suite again, 476 tests, and CI 15 of 15.
 
 ## 4. The control for A1 (loop step 7)
 

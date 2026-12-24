@@ -38,3 +38,8 @@ TOTAL suites=34 failing=0 passed=761
 fixture digests: 60 lines, equal to baseline-digests-46fd26c.txt
 Python tool suite: Ran 476 tests in 345.498s | OK
 ruff check tool test: All checks passed! | mypy: no issues found in 7 source files | clang-format 19: clean
+
+# At #291's last commit (5a3a8d4, the embedding check):
+Python tool suite: Ran 476 tests in 351.582s | OK
+CI run 51638379549 (pull_request, head 5a3a8d4): success, 15 of 15 checks
+#290's CI run 51632449883: 15 of 15 after its macOS test job, cancelled with 0 steps, was re-run alone
