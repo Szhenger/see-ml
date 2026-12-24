@@ -15,6 +15,8 @@ For an uninterrupted run, no accepted model's plan or committed bits move. What 
 - #288 changes which state a continued run commits, when a continuation stops for patience, and the
   bytes of a call's last-step checkpoint.
 - #286 is tests; #284 and #289 are Python tools.
+- #291, not merged: `--hf-parity` withdraws exports it used to leave on disk or certify, and the tools
+  refuse a package that cannot name its stream rule where they used to assume `sum`.
 
 The review's own files (`REPORT.md`, `SUBPROJECT.md`, `findings/`, this file) are committed locally on
 `worktree-review-2026-12-21` and were not pushed.
@@ -145,7 +147,7 @@ roadmap line struck; neither is written for any item.
   returns `sum` without a word, and `frontier_run.py torch --lora-init seeml` draws every start A of an
   independent package under the wrong rule (all 2,176 elements of a 15-adapter demo package differ; found
   by the code review of this folder, 2026-12-23). Only `--seeml-checkpoint` holds the draw to the plan.
-  #287 does not fix this.
+  #287 does not fix this; #291 does.
 - **Gate, new rule.** Keys all distinct, narrowest gap 249,223,804 draws, so no two streams of up to
   2^26 elements share a draw. Plans at seeds 42 and 43 share no start matrix. The twin accepts the
   plan's own rule and refuses the other. The new rule's plans commit one hash at 1, 3 and 8 threads
@@ -236,9 +238,10 @@ All on main b9db6a4, in the fix worktree; evidence in `ri-2026-12-22/followup-20
   request #290, which runs the parser's 52 tests, and the Python suite's 473, green; its CI is 15 of 15
   (one macOS job, cancelled with zero steps, re-run alone).
 - **Follow-up A4 (#289's code).** Six defects planted as the reader would see them in a written file
-  and run through the command line (`a4-followup-cli.txt`, `plant_all.py`). On main, two of them exit 2
-  and three raise, all five leaving the file, and the other two (a table 8 rows short, a header's
-  `seq_len` wrong) exit 0 certified. With the change all six exit 2 and withdraw the export; the
+  and run through the command line (`a4-followup-cli.txt`, `plant_all.py`). On main, one of them exits
+  2 and three raise, all four leaving the file, and the other two (a table 8 rows short, a header's
+  `seq_len` wrong) exit 0 certified. (#291's first commit message says "2 of the 6 exit 2 and 3 raise,
+  all 5"; that count is wrong.) With the change all six exit 2 and withdraw the export; the
   unplanted control is parity at 2.67e-06 on both. The file forward checks each op before running it and
   turns any other arithmetic failure into a refusal; the parity takes its vocabulary from the checkpoint
   and its length from `--seq-len`. Its test is red with each of three parts reverted. A seventh defect,
@@ -307,7 +310,8 @@ either pattern.
 - **The control found a claim of mine that was wrong.** I wrote in #287 that PR #282's tools would read
   an independent-stream run unchanged. `tool/lora_dynamics.py` draws a run's step-0 A itself, with the
   default rule: on the real 211-adapter package every element would have been wrong. The fix is one
-  argument; the file exists only on #282, so it is in neither pull request. #287 now says so.
+  argument; the file existed only on #282, so it was in no pull request when #282 merged. #287 says so,
+  and #291 carries the fix.
 - **A3's invariant has two halves, and off the cadence they part.** A call that ends on a step the
   evaluation cadence does not name scores a state the uninterrupted run never scores. Over nine distinct
   (cadence, cut) cases of one training trajectory under four evaluation cadences (`offcadence.cc` lists
@@ -363,6 +367,16 @@ because running it rebuilds the merge tree; the control itself was not run again
 The B1 row of an earlier version of this file said the emit-alignment mutant was only killed after the
 change; the run above shows it survived at 46fd26c like the other three.
 
+### In this record: the owner's second code review
+
+`/code-review max --fix`, run by the owner on 2026-12-23, ran as two agents splitting this folder; each
+listed 15 findings, with overlap. In this folder they fixed false or untested claims and gates that
+could pass falsely, and I verified each fix and re-ran what could be run here
+(`scripts-exercised-2026-12-24.txt`, `b-mutation-gate-control-46fd26c.log`). Where a finding left a
+value derived or unlogged, I measured it: the checkpoint bytes, the patience test at three thread
+counts, the kept checkpoint's header, the shared start matrices. Five findings were defects in merged
+code; four are fixed in #291 and the file forward's memory growth is open (section 7).
+
 ### In my own procedure
 
 - **The shell slip recurred twice.** An unquoted variable holding a list is one word in this shell. It
@@ -383,7 +397,8 @@ change; the run above shows it survived at 46fd26c like the other three.
 
 Merge overlap, checked with `git merge-tree` and a control: the six branches merge cleanly with each
 other and with PR #282. All but #287 merge cleanly with PR #283; #287 conflicts with it in
-`tool/frontier_run.py`, where both edit option help texts.
+`tool/frontier_run.py`, where both edit option help texts. That conflict's resolution, keeping both
+sides, is what broke main on 2026-12-23 (section 3, "After the merge").
 
 ## 7. Not done
 
@@ -449,7 +464,10 @@ other and with PR #282. All but #287 merge cleanly with PR #283; #287 conflicts 
   written when the rule is `independent`, not when it is off the default. It also has to move three
   other places that say `sum`: the recipe comment that calls the line "off the default", the tools'
   no-package default (`twin_streams` answers `sum` when no package is named), and the `streams="sum"`
-  parameter defaults of `seeml_stream_key` and `seeml_lora_a`.
+  parameter defaults of `seeml_stream_key` and `seeml_lora_a`. And a recipe file stored before the flip
+  has no `lora_streams` line, which means the default: a bare flip would compile every such recipe to
+  `independent`. The flip must read a line-less recipe as `sum`, or old recipes stop giving their plans
+  (their hash moves, so a plan comparison would catch it).
 - **E2, accumulation under a mask.** The exact effective-batch mean, or the mean of means with the claim
   narrowed.
 - **E3, the certificate.** The any-order bound enters the verdict, or the schedule-independence claim is
