@@ -17,3 +17,8 @@ swapped       exit 2 | smf left no  | report left no  | parity checked       | e
 one_operand   exit 2 | smf left no  | report left no  | parity checked       | export_model.py: --hf: cli2_fixed_one_operand.smf: op 'l0.mm_wq' reads 1 values where its kind reads 2; the export is withdrawn
 short_table   exit 2 | smf left no  | report left no  | parity checked       | export_model.py: --hf: cli2_fixed_short_table.smf: its embedding has 32 rows; the checkpoint's vocabulary is 40; the export is withdrawn
 short_header  exit 2 | smf left no  | report left no  | parity checked       | export_model.py: --hf: cli2_fixed_short_header.smf declares sequences of 8; the export asked for 16; the export is withdrawn
+
+# Added after the advisor's check (5a3a8d4): an embedding that reads one value.
+embedding_one_operand on main: IndexError: list index out of range
+embedding_one_operand on 547e0f9: IndexError: list index out of range
+embedding_one_operand on 5a3a8d4: export_model.py: --hf: emb1_fixed.smf: embedding 'embed' reads 1 values where its kind reads 2; the export is withdrawn

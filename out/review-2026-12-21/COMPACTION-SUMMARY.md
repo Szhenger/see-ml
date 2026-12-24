@@ -240,7 +240,9 @@ All on main b9db6a4, in the fix worktree; evidence in `ri-2026-12-22/followup-20
   `seq_len` wrong) exit 0 certified. With the change all six exit 2 and withdraw the export; the
   unplanted control is parity at 2.67e-06 on both. The file forward checks each op before running it and
   turns any other arithmetic failure into a refusal; the parity takes its vocabulary from the checkpoint
-  and its length from `--seq-len`. Its test is red with each of three parts reverted.
+  and its length from `--seq-len`. Its test is red with each of three parts reverted. A seventh defect,
+  an embedding reading one value, escaped as an `IndexError` until a last commit checked it first (the
+  advisor's catch); the two real models of #289's gate pass unchanged (`real-models.txt`).
 - **Follow-up A1 (#287's and #282's code).** `package_streams` answered `sum` for a package with no
   report, and `lora_dynamics` drew step 0 under `sum` whatever the package said. Witnesses, red on main's
   tools: `'sum' is not None`; an independent run's step-0 A differs from its plan's start image in every
@@ -318,8 +320,9 @@ either pattern.
   "reproduction first" rule compares kept files byte for byte and would fail on that last file. #288
   now says both and tests the patience half.
 - **"Hold A3 until #282 merges" was replaced by a test.** `git merge-tree` with a control showed a clean
-  merge, and a local three-way build ran both sets of tests together, with #288's first commit only: the
-  patience test (ae6dd0e) has not run against #282's kept-checkpoint code.
+  merge, and a local three-way build ran both sets of tests together, with #288's first commit only.
+  The patience test (ae6dd0e) ran against #282's kept-checkpoint code once both had merged: main's engine
+  suite, 87 tests at 1, 3 and 8 threads (section 3, "After the merge").
 - **A7's rule was shaped by an existing test.** A zero-width constant that an existing test builds must
   still reach the output proof, so the rule is "declared size = payload = dims' bytes", not "dims
   positive".
@@ -384,8 +387,10 @@ other and with PR #282. All but #287 merge cleanly with PR #283; #287 conflicts 
 
 - No item is closed: on 2026-12-22 all six were draft pull requests and nothing was merged (all six
   merged on 2026-12-23), and step 6 lacks its ledger entry and roadmap line.
-- The six pull requests' diffs have had no independent code review. The advisor checked the plan and
-  this record; the owner's code review covered this folder.
+- Of the six pull requests' diffs, the second code review read the product code the patch scripts in
+  this folder carry (#286's tests, #288's engine change, #289's exporter, #287's first commit) and,
+  where a finding led it, #287's second commit; #284's and #285's diffs had no review beyond the gate
+  and the advisor's checks of the plan and this record.
 - A second code review of this folder (2026-12-23, `/code-review max`, after all six pull requests had
   merged) read the merged pull requests' code and found these defects. All but the third are fixed in
   draft pull request #291 (section 3, "After the merge"), not yet merged:
@@ -397,6 +402,11 @@ other and with PR #282. All but #287 merge cleanly with PR #283; #287 conflicts 
   - #289: its file forward keeps every activation live, so memory grows with depth (about 23 GB against
     10-11 GB for Qwen2.5-1.5B at `--seq-len 1024`, arithmetic).
   - #287: `package_streams` reads `sum` from a package that has no `report.json`.
+
+  The advisor's check of #291's first version found one more escape, an embedding with one operand
+  (`IndexError` before any check), fixed in #291's last commit. The two real models of #289's gate,
+  through #291's exporter with #289's settings, are not refused and give its figures (SmolLM-135M
+  6.39e-05, Qwen2.5-0.5B 2.17e-04; `followup-2026-12-24/real-models.txt`).
 
   Not a defect, noted for the owner beside E6: under #288 a call whose last evaluation spends the
   patience reports no stop (it ended anyway), while its checkpoint carries the spent patience, so a
@@ -418,6 +428,13 @@ other and with PR #282. All but #287 merge cleanly with PR #283; #287 conflicts 
   days.
 - Not reproduced by me: the two S13b simulations, S13a-2, S13a-3.
 - The mutation gate is a script in this folder (`mutation_gate.py`), not a tool in the tree (item B8).
+- Owed from the second code review and still open: `gate_report.sh` has no `--checkpoint` variant
+  (the checkpoint bytes were measured by hand, `a3-checkpoint-bytes.txt`); the edited merge check
+  `a3-with-pr282-check.sh` was never run (main's baseline replaces what it checked); the A3 and A4
+  controls.
+- Main's nightly could not see the merge break: its frontier job, the only one that runs
+  `tool/frontier_run.py`, is opt-in and was skipped at b9db6a4. Only the per-PR CI's Python suites
+  reach the parser, and the merges landed without waiting for theirs.
 - The roughly ninety LOW findings are untouched.
 
 ## 8. Decisions that are the owner's
@@ -427,8 +444,10 @@ other and with PR #282. All but #287 merge cleanly with PR #283; #287 conflicts 
   #287 alone (#288 then changes that arm's last kept file, as section 5 says). The 2026-12-18 leads
   hold under the new rule. The limit of that evidence is n = 3 starts on one model and one corpus.
   A flip keeps new packages distinguishable from old `sum` ones: the recipe line and the report row are
-  written when the rule is `independent`, not when it is off the default; only the recipe comment that
-  calls the line "off the default" would need rewording.
+  written when the rule is `independent`, not when it is off the default. It also has to move three
+  other places that say `sum`: the recipe comment that calls the line "off the default", the tools'
+  no-package default (`twin_streams` answers `sum` when no package is named), and the `streams="sum"`
+  parameter defaults of `seeml_stream_key` and `seeml_lora_a`.
 - **E2, accumulation under a mask.** The exact effective-batch mean, or the mean of means with the claim
   narrowed.
 - **E3, the certificate.** The any-order bound enters the verdict, or the schedule-independence claim is

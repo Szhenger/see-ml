@@ -20,6 +20,7 @@ def change(g):
     elif plant == "short_table":
         name = first(g, ns["OP_EMBEDDING"])["inputs"][1]; g["tensors"][name] = g["tensors"][name][:32]
     elif plant == "short_header": g["seq_len"] = 8
+    elif plant == "embedding_one_operand": first(g, ns["OP_EMBEDDING"])["inputs"].pop()
     elif plant != "none": raise SystemExit("unknown plant " + plant)
 def read(p):
     g = real(p); change(g); return g
